@@ -138,14 +138,6 @@ struct RootView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 2) {
-                    sidebarSectionTitle("Workspace")
-                    navigationRow("Apps", symbol: "square.grid.2x2", destination: .apps)
-                    navigationRow("Connections", symbol: "point.3.connected.trianglepath.dotted", destination: .connections)
-                    navigationRow("Extensions", symbol: "puzzlepiece.extension", destination: .extensions)
-                    navigationRow("Models", symbol: "shippingbox", destination: .models)
-                    navigationRow("Server", symbol: "server.rack", destination: .server)
-                    navigationRow("Settings", symbol: "gearshape", destination: .settings)
-
                     sidebarSectionTitle("Chats")
                     if filteredConversations.isEmpty {
                         Text(search.isEmpty ? "No chats yet" : "No matching chats")
@@ -177,6 +169,21 @@ struct RootView: View {
                 .padding(.bottom, 8)
             }
             .scrollIndicators(.never)
+
+            VStack(alignment: .leading, spacing: 2) {
+                sidebarSectionTitle("Workspace")
+                navigationRow("Apps", symbol: "square.grid.2x2", destination: .apps)
+                navigationRow("Connections", symbol: "point.3.connected.trianglepath.dotted", destination: .connections)
+                navigationRow("Extensions", symbol: "puzzlepiece.extension", destination: .extensions)
+                navigationRow("Models", symbol: "shippingbox", destination: .models)
+                navigationRow("Server", symbol: "server.rack", destination: .server)
+                navigationRow("Settings", symbol: "gearshape", destination: .settings)
+            }
+            .padding(.top, 4)
+            .padding(.bottom, 10)
+            .overlay(alignment: .top) {
+                Rectangle().fill(AppStyle.line).frame(height: 1)
+            }
 
             Button {
                 selection = .connections
