@@ -60,7 +60,7 @@ struct SettingsView: View {
                             } label: {
                                 Label(updates.downloadTitle, systemImage: "arrow.down.circle")
                             }
-                            .buttonStyle(.borderedProminent)
+                            .buttonStyle(.appPrimary)
                             .accessibilityIdentifier("download-update")
                         }
                     }
@@ -93,7 +93,6 @@ struct SettingsView: View {
                     }
                 }
             }
-            .toggleStyle(.switch)
             .controlSize(.small)
             .font(.system(size: 13))
             .padding(28)
