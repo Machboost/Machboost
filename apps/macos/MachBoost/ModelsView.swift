@@ -80,10 +80,14 @@ struct ModelsView: View {
                     AppBadge("\(appState.loadedModels.count) loaded", symbol: "memorychip", color: AppStyle.accent)
                     AppBadge("\(onlineModels.count) online", symbol: "cloud")
                 }
-                Picker("Model source", selection: $source) {
-                    ForEach(Source.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }
-                .pickerStyle(.segmented)
+                AppSegmentedPicker(
+                    "Model source",
+                    selection: $source,
+                    options: [
+                        .init(value: Source.local, title: Source.local.rawValue, symbol: "desktopcomputer"),
+                        .init(value: Source.online, title: Source.online.rawValue, symbol: "cloud"),
+                    ]
+                )
                 .frame(maxWidth: 300)
             }
             .padding(24)
@@ -223,7 +227,7 @@ struct ModelsView: View {
                         Text(model.providerName).font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 8)
-                    AppBadge(model.hasSecret ? "Configured" : "API key required", color: model.hasSecret ? AppStyle.accent : .orange)
+                    AppBadge(model.hasSecret ? "Configured" : "API key required", color: model.hasSecret ? AppStyle.green : AppStyle.amber)
                     Button {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(model.model, forType: .string)
@@ -300,7 +304,7 @@ struct ModelsView: View {
                 .font(.headline)
             HStack {
                 TextField("mlx-community/model-name", text: $advancedRepository)
-                    .textFieldStyle(.roundedBorder)
+                    .textFieldStyle(AppTextFieldStyle())
                 Button {
                     let repository = advancedRepository.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !repository.isEmpty else { return }
@@ -467,7 +471,7 @@ private struct ModelRow: View {
                 if model.support != "ready", let reason = model.supportReason {
                     Text(reason)
                         .font(.caption)
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(AppStyle.amber)
                         .lineLimit(2)
                 }
                 if let sourceRepository = model.sourceRepository {
@@ -570,9 +574,9 @@ private struct ActiveDownloadRow: View {
             .help("Cancel download")
         }
         .padding(16)
-        .background(AppStyle.surface, in: RoundedRectangle(cornerRadius: 8))
+        .background(AppStyle.surface, in: RoundedRectangle(cornerRadius: AppStyle.cardRadius, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 8)
+            RoundedRectangle(cornerRadius: AppStyle.cardRadius, style: .continuous)
                 .stroke(AppStyle.accent.opacity(0.25), lineWidth: 1)
         }
     }
@@ -662,7 +666,7 @@ struct ModelOnboardingView: View {
                     Button("Continue") {
                         appState.showOnboarding = false
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.appPrimary)
                 } else if let recommendedModel {
                     Button {
                         pendingDownload = recommendedModel
@@ -673,7 +677,7 @@ struct ModelOnboardingView: View {
                         )
                     }
                     .accessibilityIdentifier("onboarding-download-model")
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.appPrimary)
                 }
             }
             .padding(20)
