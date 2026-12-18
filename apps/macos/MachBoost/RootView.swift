@@ -18,11 +18,13 @@ struct RootView: View {
     var body: some View {
         NavigationSplitView {
             sidebar
-                .navigationSplitViewColumnWidth(min: 200, ideal: 244, max: 300)
+                .navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 320)
         } detail: {
             detail
                 .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
                 .background(AppStyle.canvas)
+                .toolbarBackground(AppStyle.canvas, for: .windowToolbar)
+                .modifier(HiddenWindowTitle())
         }
         .tint(AppStyle.accent)
         .frame(minWidth: 760, minHeight: 560)
@@ -37,6 +39,11 @@ struct RootView: View {
             } else if selection == nil, let first = conversations.first {
                 selection = .conversation(first.id)
             }
+#if DEBUG
+            if let destination = uiTestDestination {
+                selection = destination
+            }
+#endif
         }
         .sheet(isPresented: onboardingBinding) {
             ModelOnboardingView()
@@ -73,113 +80,176 @@ struct RootView: View {
     }
 
     private var sidebar: some View {
-        VStack(spacing: 0) {
+        VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 10) {
                 Image(nsImage: NSImage(named: NSImage.applicationIconName) ?? NSImage())
                     .resizable()
                     .scaledToFit()
                     .frame(width: 30, height: 30)
                     .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 1) {
                     Text("MachBoost")
-                        .font(.system(size: 15, weight: .semibold))
-                    Text("Your workspace")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(AppStyle.ink)
+                    Text("Local AI workspace")
+                        .font(.system(size: 11))
+                        .foregroundStyle(AppStyle.inkMuted)
                 }
-                Spacer()
-                Button(action: newConversation) {
-                    Image(systemName: "square.and.pencil")
-                }
-                .buttonStyle(AppIconButtonStyle())
-                .accessibilityLabel("New chat")
-                .help("New chat")
+                Spacer(minLength: 0)
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 14)
+            .padding(.horizontal, 6)
+            .padding(.top, 4)
+            .padding(.bottom, 14)
 
-            List(selection: $selection) {
-                Section("Chats") {
+            Button(action: newConversation) {
+                Label("New chat", systemImage: "plus")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.appPrimary)
+            .controlSize(.large)
+            .keyboardShortcut("n", modifiers: .command)
+            .help("New chat")
+
+            HStack(spacing: 7) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(AppStyle.inkFaint)
+                TextField("Search chats", text: $search)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12))
+                if !search.isEmpty {
+                    Button {
+                        search = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(AppStyle.inkFaint)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Clear search")
+                }
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 30)
+            .background(AppStyle.inset, in: RoundedRectangle(cornerRadius: AppStyle.controlRadius, style: .continuous))
+            .padding(.top, 10)
+            .padding(.bottom, 6)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 2) {
+                    sidebarSectionTitle("Workspace")
+                    navigationRow("Apps", symbol: "square.grid.2x2", destination: .apps)
+                    navigationRow("Connections", symbol: "point.3.connected.trianglepath.dotted", destination: .connections)
+                    navigationRow("Extensions", symbol: "puzzlepiece.extension", destination: .extensions)
+                    navigationRow("Models", symbol: "shippingbox", destination: .models)
+                    navigationRow("Server", symbol: "server.rack", destination: .server)
+                    navigationRow("Settings", symbol: "gearshape", destination: .settings)
+
+                    sidebarSectionTitle("Chats")
+                    if filteredConversations.isEmpty {
+                        Text(search.isEmpty ? "No chats yet" : "No matching chats")
+                            .font(.system(size: 12))
+                            .foregroundStyle(AppStyle.inkFaint)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 6)
+                    }
                     ForEach(filteredConversations) { conversation in
-                        HStack(spacing: 9) {
-                            Image(systemName: "bubble.left")
-                                .font(.system(size: 12))
-                                .foregroundStyle(.secondary)
-                                .frame(width: 18)
-                            Text(conversation.title)
-                                .font(.system(size: 12))
-                                .lineLimit(1)
+                        SidebarRow(
+                            title: conversation.title,
+                            symbol: "bubble.left",
+                            trailing: Self.relativeAge(conversation.updatedAt),
+                            selected: selection == .conversation(conversation.id),
+                            showsTile: false
+                        ) {
+                            selection = .conversation(conversation.id)
                         }
-                            .padding(.vertical, 4)
-                            .tag(SidebarDestination.conversation(conversation.id))
-                            .contextMenu {
-                                Button("Rename") { beginRename(conversation) }
-                                Button("Export") { export(conversation) }
-                                Divider()
-                                Button("Delete", role: .destructive) {
-                                    delete(conversation)
-                                }
+                        .contextMenu {
+                            Button("Rename") { beginRename(conversation) }
+                            Button("Export") { export(conversation) }
+                            Divider()
+                            Button("Delete", role: .destructive) {
+                                delete(conversation)
                             }
+                        }
                     }
                 }
-
-                Section("Workspace") {
-                    navigationLabel("Apps", symbol: "square.grid.2x2", destination: .apps)
-                    navigationLabel("Connections", symbol: "point.3.connected.trianglepath.dotted", destination: .connections)
-                    navigationLabel("Extensions", symbol: "puzzlepiece.extension", destination: .extensions)
-                    navigationLabel("Models", symbol: "shippingbox", destination: .models)
-                    navigationLabel("Server", symbol: "server.rack", destination: .server)
-                    navigationLabel("Settings", symbol: "gearshape", destination: .settings)
-                }
-
+                .padding(.bottom, 8)
             }
-            .listStyle(.sidebar)
-            .scrollContentBackground(.hidden)
-            .searchable(text: $search, placement: .sidebar, prompt: "Search chats")
-
-            Divider()
+            .scrollIndicators(.never)
 
             Button {
                 selection = .connections
             } label: {
                 HStack(spacing: 10) {
                     Circle()
-                        .fill(appState.serverIsRunning ? AppStyle.green : Color.orange)
-                        .frame(width: 7, height: 7)
-                    VStack(alignment: .leading, spacing: 3) {
+                        .fill(appState.serverIsRunning ? AppStyle.green : AppStyle.amber)
+                        .frame(width: 8, height: 8)
+                        .shadow(color: (appState.serverIsRunning ? AppStyle.green : AppStyle.amber).opacity(0.5), radius: 3)
+                    VStack(alignment: .leading, spacing: 2) {
                         Text(appState.inferenceStatusLabel)
-                            .font(.system(size: 11, weight: .medium))
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(AppStyle.ink)
                             .lineLimit(1)
-                        Text("\(appState.activeLoadedModels.count) models loaded")
-                            .font(.system(size: 10))
-                            .foregroundStyle(.secondary)
+                        Text(loadedModelsSummary)
+                            .font(.system(size: 11))
+                            .foregroundStyle(AppStyle.inkMuted)
                     }
                     Spacer(minLength: 4)
                     Image(systemName: "chevron.right")
                         .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(AppStyle.inkFaint)
                 }
-                .padding(12)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 11)
+                .background(AppStyle.inset, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .contentShape(Rectangle())
             }
-            .buttonStyle(AppRowButtonStyle())
+            .buttonStyle(.plain)
             .help("Open connections")
-            .padding(8)
         }
-        .background(AppStyle.sidebar)
+        .padding(12)
+        .background(AppStyle.sidebar, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(AppStyle.line, lineWidth: 1)
+        }
+        .padding(.horizontal, 8)
+        .padding(.bottom, 8)
+        .background(AppStyle.canvas)
     }
 
-    private func navigationLabel(_ title: String, symbol: String, destination: SidebarDestination) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: symbol)
-                .font(.system(size: 13))
-                .foregroundStyle(selection == destination ? AppStyle.accent : Color.secondary)
-                .frame(width: 18)
-            Text(title)
-                .font(.system(size: 12, weight: selection == destination ? .semibold : .regular))
+    private var loadedModelsSummary: String {
+        let count = appState.activeLoadedModels.count
+        return count == 1 ? "1 model loaded" : "\(count) models loaded"
+    }
+
+    private func sidebarSectionTitle(_ title: String) -> some View {
+        Text(title)
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(AppStyle.inkFaint)
+            .padding(.horizontal, 8)
+            .padding(.top, 14)
+            .padding(.bottom, 4)
+    }
+
+    private func navigationRow(_ title: String, symbol: String, destination: SidebarDestination) -> some View {
+        SidebarRow(
+            title: title,
+            symbol: symbol,
+            selected: selection == destination
+        ) {
+            selection = destination
         }
-        .padding(.vertical, 4)
-        .tag(destination)
+    }
+
+    private static func relativeAge(_ date: Date) -> String {
+        let seconds = max(0, Date.now.timeIntervalSince(date))
+        switch seconds {
+        case ..<60: return "now"
+        case ..<3_600: return "\(Int(seconds / 60))m"
+        case ..<86_400: return "\(Int(seconds / 3_600))h"
+        case ..<604_800: return "\(Int(seconds / 86_400))d"
+        default: return date.formatted(.dateTime.month(.abbreviated).day())
+        }
     }
 
     @ViewBuilder
@@ -273,6 +343,21 @@ struct RootView: View {
     }
 
 #if DEBUG
+    private var uiTestDestination: SidebarDestination? {
+        guard ProcessInfo.processInfo.environment["MACHBOOST_UI_TESTING"] == "1" else {
+            return nil
+        }
+        switch ProcessInfo.processInfo.environment["MACHBOOST_UI_TEST_DESTINATION"] {
+        case "apps": return .apps
+        case "connections": return .connections
+        case "extensions": return .extensions
+        case "models": return .models
+        case "server": return .server
+        case "settings": return .settings
+        default: return nil
+        }
+    }
+
     private func seedUITestAttachments(into conversation: Conversation) {
         guard ProcessInfo.processInfo.environment["MACHBOOST_UI_TESTING"] == "1" else {
             return
@@ -343,6 +428,75 @@ struct RootView: View {
             )
         } catch {
             appState.presentedError = error.localizedDescription
+        }
+    }
+}
+
+/// Sidebar navigation row. A tap target rather than a Button so the title
+/// stays a plain text element for accessibility and UI tests.
+private struct SidebarRow: View {
+    let title: String
+    let symbol: String
+    var trailing: String? = nil
+    let selected: Bool
+    var showsTile = true
+    let action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        HStack(spacing: 10) {
+            if showsTile {
+                Image(systemName: symbol)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(selected ? AppStyle.onGraphite : AppStyle.inkMuted)
+                    .frame(width: 24, height: 24)
+                    .background(
+                        selected ? AppStyle.graphite : AppStyle.inset,
+                        in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    )
+                    .accessibilityHidden(true)
+            } else {
+                Image(systemName: symbol)
+                    .font(.system(size: 11))
+                    .foregroundStyle(selected ? AppStyle.ink : AppStyle.inkFaint)
+                    .frame(width: 18)
+                    .accessibilityHidden(true)
+            }
+            Text(title)
+                .font(.system(size: 13, weight: selected ? .medium : .regular))
+                .foregroundStyle(selected ? AppStyle.ink : AppStyle.ink.opacity(0.82))
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            if let trailing {
+                Text(trailing)
+                    .font(.system(size: 10.5).monospacedDigit())
+                    .foregroundStyle(AppStyle.inkFaint)
+                    .accessibilityHidden(true)
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, showsTile ? 5 : 7)
+        .background(
+            selected ? AppStyle.inset : isHovered ? AppStyle.hover.opacity(0.6) : Color.clear,
+            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+        )
+        .contentShape(Rectangle())
+        .onHover { isHovered = $0 }
+        .onTapGesture(perform: action)
+        .animation(.easeOut(duration: 0.12), value: isHovered)
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction(named: Text("Open"), action)
+    }
+}
+
+/// The sidebar already names the app, so the toolbar title only adds noise.
+private struct HiddenWindowTitle: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(macOS 15.0, *) {
+            content.toolbar(removing: .title)
+        } else {
+            content
         }
     }
 }
