@@ -71,13 +71,14 @@ struct AppsView: View {
             }
             .labelsHidden()
             .pickerStyle(.menu)
+            .buttonStyle(.automatic)
             .frame(width: 230)
             .accessibilityIdentifier("apps-host-picker")
         }
         .padding(16)
-        .background(AppStyle.surface, in: RoundedRectangle(cornerRadius: 8))
+        .background(AppStyle.surface, in: RoundedRectangle(cornerRadius: AppStyle.cardRadius, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 8)
+            RoundedRectangle(cornerRadius: AppStyle.cardRadius, style: .continuous)
                 .stroke(AppStyle.line, lineWidth: 1)
         }
     }
@@ -108,9 +109,9 @@ struct AppsView: View {
                     accessibilityID: "claude-desktop-toggle"
                 )
             }
-            .background(AppStyle.surface, in: RoundedRectangle(cornerRadius: 8))
+            .background(AppStyle.surface, in: RoundedRectangle(cornerRadius: AppStyle.cardRadius, style: .continuous))
             .overlay {
-                RoundedRectangle(cornerRadius: 8)
+                RoundedRectangle(cornerRadius: AppStyle.cardRadius, style: .continuous)
                     .stroke(AppStyle.line, lineWidth: 1)
             }
         }
@@ -138,9 +139,9 @@ struct AppsView: View {
                     badgeColor: .orange
                 )
             }
-            .background(AppStyle.surface, in: RoundedRectangle(cornerRadius: 8))
+            .background(AppStyle.surface, in: RoundedRectangle(cornerRadius: AppStyle.cardRadius, style: .continuous))
             .overlay {
-                RoundedRectangle(cornerRadius: 8)
+                RoundedRectangle(cornerRadius: AppStyle.cardRadius, style: .continuous)
                     .stroke(AppStyle.line, lineWidth: 1)
             }
 
@@ -214,7 +215,6 @@ struct AppsView: View {
                     )
                 )
                 .labelsHidden()
-                .toggleStyle(.switch)
                 .accessibilityIdentifier(accessibilityID)
             }
         }
@@ -253,7 +253,7 @@ struct AppsView: View {
                     Image(systemName: "doc.on.doc")
                 }
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(.appSecondary)
             .help("Copy command")
         }
         .padding(18)
