@@ -7,7 +7,7 @@ final class MachBoostUITests: XCTestCase {
         let picker = app.buttons["chat-model-picker"]
         XCTAssertTrue(picker.waitForExistence(timeout: 15))
         picker.click()
-        let online = app.radioButtons["Online"]
+        let online = app.buttons["Online"]
         XCTAssertTrue(online.waitForExistence(timeout: 5))
         online.click()
         XCTAssertTrue(app.staticTexts["No online models"].waitForExistence(timeout: 5))
@@ -19,7 +19,7 @@ final class MachBoostUITests: XCTestCase {
         let app = launchApp()
         XCTAssertTrue(app.staticTexts["Models"].waitForExistence(timeout: 10))
         app.staticTexts["Models"].click()
-        let online = app.radioButtons["Online"]
+        let online = app.buttons["Online"]
         XCTAssertTrue(online.waitForExistence(timeout: 5))
         online.click()
         XCTAssertTrue(app.staticTexts["No online models"].waitForExistence(timeout: 5))
@@ -578,7 +578,7 @@ final class MachBoostUITests: XCTestCase {
         send(title, in: app)
         XCTAssertTrue(app.staticTexts["Fixture response."].waitForExistence(timeout: 8))
 
-        let search = app.searchFields["Search chats"]
+        let search = app.textFields["Search chats"]
         XCTAssertTrue(search.waitForExistence(timeout: 3))
         focus(search)
         search.typeText("roadmap needle")
