@@ -689,9 +689,18 @@ struct ChatView: View {
                         .foregroundStyle(AppStyle.inkMuted)
                 }
             }
+            .font(.system(size: 12.5, weight: .medium))
+            .foregroundStyle(AppStyle.ink)
+            .padding(.horizontal, compact ? 9 : 13)
+            .frame(height: 32)
+            .background(AppStyle.surface, in: Capsule())
+            .overlay(Capsule().strokeBorder(AppStyle.line, lineWidth: 1))
+            .contentShape(Capsule())
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Repository picker")
         }
         .menuStyle(.button)
-        .buttonStyle(.appSecondary)
+        .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .accessibilityLabel("Repository picker")
         .accessibilityIdentifier("repository-picker")
