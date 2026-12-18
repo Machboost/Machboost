@@ -1,4 +1,5 @@
 import AppKit
+import MachBoostDaemonClient
 import SwiftUI
 
 struct ServerView: View {
@@ -34,6 +35,7 @@ struct ServerView: View {
     @State private var providerModels = ""
     @State private var providerAPIKey = ""
     @State private var providerBudget = ""
+    @State private var pricingProvider: ProviderSummary?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -108,6 +110,9 @@ struct ServerView: View {
             }
         }
         .background(AppStyle.canvas)
+        .sheet(item: $pricingProvider) { provider in
+            ProviderPricingEditor(provider: provider)
+        }
         .onAppear {
             draftConfiguration = appState.configuration
             syncTeamSettings()
@@ -124,6 +129,7 @@ struct ServerView: View {
         .task {
             while !Task.isCancelled {
                 await appState.refreshMetrics()
+                if mode == .memory { await appState.refreshProviders() }
                 try? await Task.sleep(for: .seconds(2))
             }
         }
@@ -132,7 +138,7 @@ struct ServerView: View {
     private var statusLabel: some View {
         HStack(spacing: 6) {
             Circle()
-                .fill(appState.serverIsRunning ? AppStyle.accent : Color.red)
+                .fill(appState.serverIsRunning ? AppStyle.green : AppStyle.red)
                 .frame(width: 8, height: 8)
             Text(appState.serverIsRunning ? "Running" : "Stopped")
                 .font(.caption.weight(.medium))
@@ -251,8 +257,8 @@ struct ServerView: View {
             .help("Unload model")
         }
         .padding(14)
-        .background(AppStyle.surface, in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(AppStyle.line, lineWidth: 1))
+        .background(AppStyle.surface, in: RoundedRectangle(cornerRadius: AppStyle.cardRadius, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: AppStyle.cardRadius, style: .continuous).stroke(AppStyle.line, lineWidth: 1))
     }
 
     private var serverConfiguration: some View {
@@ -299,7 +305,7 @@ struct ServerView: View {
                 Button("Apply and restart") {
                     Task { await appState.applyConfiguration(draftConfiguration) }
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.appPrimary)
                 .disabled(draftConfiguration == appState.configuration)
                 Text("LAN mode binds all interfaces and requires the Keychain token.")
                     .font(.caption)
@@ -332,7 +338,7 @@ struct ServerView: View {
                     systemImage: appState.configuration.lanEnabled ? "checkmark.circle.fill" : "info.circle"
                 )
                 .font(.caption)
-                .foregroundStyle(appState.configuration.lanEnabled ? Color.green : Color.secondary)
+                .foregroundStyle(appState.configuration.lanEnabled ? AppStyle.green : Color.secondary)
             }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("developer-endpoint-section")
@@ -439,7 +445,7 @@ struct ServerView: View {
                     } label: {
                         Label("Create key", systemImage: "key.fill")
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.appPrimary)
                     .disabled(newKeyName.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
             }
@@ -465,7 +471,7 @@ struct ServerView: View {
                         .foregroundStyle(.secondary)
                 }
                 .padding(12)
-                .background(Color.green.opacity(0.1))
+                .background(AppStyle.green.opacity(0.1))
                 .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             }
 
@@ -479,7 +485,7 @@ struct ServerView: View {
                     ForEach(appState.teamKeys) { key in
                         HStack(spacing: 12) {
                             Image(systemName: key.enabled == false ? "key.slash" : "key.fill")
-                                .foregroundStyle(key.enabled == false ? .secondary : Color.green)
+                                .foregroundStyle(key.enabled == false ? .secondary : AppStyle.green)
                                 .frame(width: 24)
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(key.name)
@@ -525,7 +531,7 @@ struct ServerView: View {
                     ForEach(appState.teamClients) { client in
                         HStack(spacing: 12) {
                             Circle()
-                                .fill(client.online ? Color.green : Color.secondary)
+                                .fill(client.online ? AppStyle.green : Color.secondary)
                                 .frame(width: 8, height: 8)
                             Image(systemName: "laptopcomputer")
                                 .frame(width: 24)
@@ -548,7 +554,7 @@ struct ServerView: View {
                                     .font(.caption.monospacedDigit())
                                 Text(client.online ? "Online" : "Offline")
                                     .font(.caption2)
-                                    .foregroundStyle(client.online ? Color.green : Color.secondary)
+                                    .foregroundStyle(client.online ? AppStyle.green : Color.secondary)
                             }
                         }
                         .padding(.vertical, 6)
@@ -564,7 +570,7 @@ struct ServerView: View {
                     ForEach(pendingModelRequests) { request in
                         HStack(spacing: 12) {
                             Image(systemName: "shippingbox.and.arrow.backward")
-                                .foregroundStyle(.green)
+                                .foregroundStyle(AppStyle.green)
                                 .frame(width: 24)
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(request.model)
@@ -599,8 +605,8 @@ struct ServerView: View {
                             } label: {
                                 Label("Download", systemImage: "arrow.down.circle")
                             }
-                            .buttonStyle(.borderedProminent)
-                            .tint(.green)
+                            .buttonStyle(.appPrimary)
+                            .tint(AppStyle.green)
                         }
                         .padding(.vertical, 6)
                         Divider()
@@ -681,7 +687,7 @@ struct ServerView: View {
                         .font(.headline)
                     Spacer()
                     TextField("Search memories", text: $memorySearch)
-                        .textFieldStyle(.roundedBorder)
+                        .textFieldStyle(AppTextFieldStyle())
                         .frame(width: 280)
                 }
                 if filteredMemories.isEmpty {
@@ -695,7 +701,7 @@ struct ServerView: View {
                     ForEach(filteredMemories.prefix(100)) { memory in
                         HStack(alignment: .top, spacing: 12) {
                             Image(systemName: memory.scope == "team" ? "person.3.fill" : "lock.fill")
-                                .foregroundStyle(memory.scope == "team" ? Color.green : .secondary)
+                                .foregroundStyle(memory.scope == "team" ? AppStyle.green : .secondary)
                                 .frame(width: 24)
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack {
@@ -777,7 +783,7 @@ struct ServerView: View {
                     } label: {
                         Label("Add provider", systemImage: "plus")
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.appPrimary)
                     .disabled(
                         providerName.trimmingCharacters(in: .whitespaces).isEmpty
                             || providerURL.trimmingCharacters(in: .whitespaces).isEmpty
@@ -788,7 +794,7 @@ struct ServerView: View {
                 ForEach(appState.providers) { provider in
                     HStack(spacing: 12) {
                         Image(systemName: provider.hasSecret ? "checkmark.shield.fill" : "exclamationmark.triangle.fill")
-                            .foregroundStyle(provider.hasSecret ? Color.green : Color.orange)
+                            .foregroundStyle(provider.hasSecret ? AppStyle.green : AppStyle.amber)
                             .frame(width: 24)
                         VStack(alignment: .leading, spacing: 3) {
                             Text(provider.name)
@@ -797,11 +803,35 @@ struct ServerView: View {
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(2)
-                            Text("Spent $\(provider.spentThisMonthUSD.formatted(.number.precision(.fractionLength(4)))) this month")
+                            Text(provider.costEstimateLabel)
                                 .font(.caption)
-                                .foregroundStyle(.tertiary)
+                                .foregroundStyle(provider.estimatedCostAtCurrentRatesUSD == nil ? AppStyle.amber : .secondary)
+                            if let requests = provider.requestsThisMonth,
+                               let input = provider.promptTokensThisMonth,
+                               let output = provider.completionTokensThisMonth {
+                                Text("\(requests) requests · \(input) input tokens · \(output) output tokens this month")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                Text("Usage unavailable").font(.caption).foregroundStyle(.secondary)
+                            }
+                            if let missing = provider.missingUsageRequests, missing > 0 {
+                                Text("\(missing) requests have incomplete usage")
+                                    .font(.caption)
+                                    .foregroundStyle(AppStyle.amber)
+                            }
+                            ForEach(provider.modelUsage ?? [], id: \.model) { usage in
+                                Text("\(usage.model): \(usage.promptTokens) in / \(usage.completionTokens) out · \(usage.pricingConfigured ? "Pricing set" : "Pricing not set")")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                         Spacer()
+                        Button { pricingProvider = provider } label: {
+                            Image(systemName: "dollarsign.circle")
+                        }
+                        .help("Edit per-model token prices")
+                        .accessibilityIdentifier("provider-pricing-\(provider.id)")
                         Button(role: .destructive) {
                             Task { await appState.deleteProvider(id: provider.id) }
                         } label: {
@@ -820,13 +850,17 @@ struct ServerView: View {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Trace policy")
                     .font(.headline)
-                Picker("Content", selection: $traceMode) {
-                    Text("Off").tag("off")
-                    Text("Metadata").tag("metadata")
-                    Text("Redacted").tag("redacted")
-                    Text("Full").tag("full")
-                }
-                .pickerStyle(.segmented)
+                AppSegmentedPicker(
+                    "Content",
+                    selection: $traceMode,
+                    options: [
+                        .init(value: "off", title: "Off"),
+                        .init(value: "metadata", title: "Metadata"),
+                        .init(value: "redacted", title: "Redacted"),
+                        .init(value: "full", title: "Full"),
+                    ]
+                )
+                .frame(maxWidth: 420)
                 Toggle("Keep until storage limit", isOn: $keepTracesForever)
                 HStack(spacing: 18) {
                     Stepper("Retention \(retentionDays) days", value: $retentionDays, in: 1...365)
@@ -842,7 +876,7 @@ struct ServerView: View {
                             )
                         }
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.appPrimary)
                 }
             }
 
@@ -877,10 +911,10 @@ struct ServerView: View {
                                 Text(formatLatency(trace.durationSeconds))
                                     .font(.caption.monospacedDigit())
                                 Image(systemName: trace.status == "completed" ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
-                                    .foregroundStyle(trace.status == "completed" ? Color.green : Color.red)
+                                    .foregroundStyle(trace.status == "completed" ? AppStyle.green : AppStyle.red)
                             }
                         }
-                        .toggleStyle(.checkbox)
+                        .toggleStyle(AppCheckboxToggleStyle())
                         Divider()
                     }
                 }
@@ -899,7 +933,7 @@ struct ServerView: View {
                         selectedTraceIDs.removeAll()
                     }
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.appPrimary)
                 .disabled(selectedTraceIDs.isEmpty)
             }
 
@@ -1004,7 +1038,9 @@ struct ServerView: View {
                                     ? "eye.fill"
                                     : "memorychip.fill"
                             )
-                            .foregroundStyle(.green)
+                            .foregroundStyle(AppStyle.accent)
+                            .frame(width: 28, height: 28)
+                            .background(AppStyle.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(selectedLoadModel?.displayName ?? "Select model")
                                     .font(.body.weight(.medium))
@@ -1022,25 +1058,33 @@ struct ServerView: View {
                                 .foregroundStyle(.secondary)
                         }
                         .padding(.horizontal, 10)
-                        .frame(width: 340, height: 48)
-                        .background(Color(nsColor: .textBackgroundColor))
-                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .frame(width: 340, height: 52)
+                        .background(AppStyle.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                         .overlay {
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .stroke(Color(nsColor: .separatorColor), lineWidth: 1)
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(AppStyle.line, lineWidth: 1)
                         }
+                        .contentShape(Rectangle())
                     }
+                    .menuStyle(.button)
+                    .buttonStyle(.plain)
+                    .menuIndicator(.hidden)
                     .accessibilityIdentifier("resident-model-picker")
 
-                    Picker("Keep loaded", selection: $loadKeepAlive) {
-                        Text("15 minutes").tag("15m")
-                        Text("1 hour").tag("1h")
-                        Text("Forever").tag("forever")
-                    }
-                    .frame(width: 190)
+                    AppSegmentedPicker(
+                        "Keep loaded",
+                        selection: $loadKeepAlive,
+                        options: [
+                            .init(value: "15m", title: "15 min"),
+                            .init(value: "1h", title: "1 hour"),
+                            .init(value: "forever", title: "Forever"),
+                        ]
+                    )
+                    .frame(width: 250)
+                    .help("Keep loaded")
 
                     Toggle("Compile warm-up", isOn: $compileWarmup)
-                        .toggleStyle(.checkbox)
+                        .toggleStyle(AppCheckboxToggleStyle())
 
                     Spacer()
 
@@ -1063,7 +1107,7 @@ struct ServerView: View {
                             )
                         }
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.appPrimary)
                     .accessibilityIdentifier("load-resident-model")
                     .disabled(loadModel.isEmpty || appState.loadingModels.contains(loadModel))
                 }
@@ -1076,7 +1120,7 @@ struct ServerView: View {
                         systemImage: "checkmark.circle.fill"
                     )
                     .font(.caption.weight(.medium))
-                    .foregroundStyle(.green)
+                    .foregroundStyle(AppStyle.green)
                 }
             }
         }
@@ -1211,6 +1255,75 @@ struct ServerView: View {
     }
 }
 
+private struct ProviderPricingEditor: View {
+    @Environment(AppState.self) private var appState
+    @Environment(\.dismiss) private var dismiss
+    let provider: ProviderSummary
+    @State private var model = ""
+    @State private var inputRate = ""
+    @State private var outputRate = ""
+    @State private var saving = false
+    @State private var error: String?
+
+    private var validRates: Bool {
+        guard let input = Double(inputRate), let output = Double(outputRate) else { return false }
+        return input.isFinite && output.isFinite && input >= 0 && output >= 0 && !model.isEmpty
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Model pricing").font(.title3.weight(.semibold))
+            Text(provider.name).foregroundStyle(.secondary)
+            Form {
+                if provider.models.contains("*") {
+                    TextField("Model ID", text: $model)
+                } else {
+                    Picker("Model", selection: $model) {
+                        ForEach(provider.models.filter { $0 != "*" }, id: \.self) { Text($0).tag($0) }
+                    }
+                    .buttonStyle(.automatic)
+                }
+                TextField("Input USD / 1M tokens", text: $inputRate)
+                TextField("Output USD / 1M tokens", text: $outputRate)
+            }
+            Text("Estimates use these prices and reported token usage, not your provider invoice. Discounts, cached-token pricing, and taxes may differ. Interrupted requests can have incomplete usage.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            if let error { Text(error).foregroundStyle(AppStyle.red).font(.caption) }
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Save") {
+                    guard let input = Double(inputRate), let output = Double(outputRate) else { return }
+                    saving = true
+                    Task {
+                        defer { saving = false }
+                        do {
+                            try await appState.setProviderPricing(id: provider.id, model: model, inputRate: input, outputRate: output)
+                            dismiss()
+                        } catch { self.error = error.localizedDescription }
+                    }
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(!validRates || saving)
+            }
+        }
+        .padding(24)
+        .frame(width: 480)
+        .onAppear {
+            model = provider.models.first { $0 != "*" } ?? ""
+            loadRates()
+        }
+        .onChange(of: model) { loadRates() }
+    }
+
+    private func loadRates() {
+        let prices = provider.modelUsage?.first { $0.model == model }
+        if let rate = prices?.inputCostPerMillion { inputRate = String(rate) } else { inputRate = "" }
+        if let rate = prices?.outputCostPerMillion { outputRate = String(rate) } else { outputRate = "" }
+    }
+}
+
 private struct MetricTile: View {
     let title: String
     let value: String
@@ -1232,8 +1345,8 @@ private struct MetricTile: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, minHeight: 84)
-        .background(AppStyle.surface, in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(AppStyle.line, lineWidth: 1))
+        .background(AppStyle.surface, in: RoundedRectangle(cornerRadius: AppStyle.cardRadius, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: AppStyle.cardRadius, style: .continuous).stroke(AppStyle.line, lineWidth: 1))
     }
 }
 
@@ -1253,7 +1366,7 @@ private struct ReadinessItem: View {
     var body: some View {
         Label(title, systemImage: ready ? "checkmark.circle.fill" : "circle")
             .font(.callout.weight(.medium))
-            .foregroundStyle(ready ? AppStyle.accent : Color.secondary)
+            .foregroundStyle(ready ? AppStyle.green : Color.secondary)
     }
 }
 

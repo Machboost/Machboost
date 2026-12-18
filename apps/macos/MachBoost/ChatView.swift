@@ -238,7 +238,6 @@ struct ChatView: View {
     private var chatSurface: some View {
         VStack(spacing: 0) {
             header
-            Divider()
             messageList
             contextStrip
             composer
@@ -255,12 +254,17 @@ struct ChatView: View {
                     showsModelBrowser.toggle()
                 } label: {
                     HStack(spacing: 9) {
-                        AppIconTile(symbol: modelIcon(selectedModel), size: 32)
+                        AppIconTile(symbol: showsPaidModelSelection ? "cloud" : modelIcon(selectedModel), size: 32)
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(selectedModel?.displayName ?? conversation.model)
+                            Text(showsPaidModelSelection ? effectiveProviderModel : (selectedModel?.displayName ?? conversation.model))
                                 .font(.system(size: 13, weight: .semibold))
                                 .lineLimit(1)
-                            if let selectedModel {
+                            if showsPaidModelSelection, let selectedProvider {
+                                Text("\(selectedProvider.name) \u{00b7} Paid API")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            } else if let selectedModel {
                                 Text(modelSubtitle(selectedModel))
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
@@ -280,13 +284,18 @@ struct ChatView: View {
                     width: narrow ? min(220, geometry.size.width * 0.48) : (compact ? 270 : 320),
                     height: 48
                 )
+                .background(AppStyle.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(showsModelBrowser ? AppStyle.inkFaint : AppStyle.line, lineWidth: 1)
+                }
                 .accessibilityIdentifier("chat-model-picker")
                 .popover(isPresented: $showsModelBrowser, arrowEdge: .bottom) {
                     modelBrowser
                 }
 
                 workspaceMenu(compact: narrow)
-                    .frame(maxWidth: narrow ? 34 : 150)
+                    .frame(maxWidth: narrow ? 40 : 200)
 
                 Spacer(minLength: 0)
 
@@ -332,8 +341,9 @@ struct ChatView: View {
                 }
             }
             .padding(.horizontal, compact ? 10 : 16)
+            .frame(maxHeight: .infinity)
         }
-        .frame(height: 64)
+        .frame(height: 68)
         .background(AppStyle.canvas)
     }
 
@@ -341,9 +351,10 @@ struct ChatView: View {
         VStack(spacing: 0) {
             HStack {
                 Text("Choose a model")
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(AppStyle.display(20))
+                    .kerning(-0.4)
                 Spacer()
-                AppBadge("\(browsableModels.count) models")
+                AppBadge("\(browsableModels.count + browsablePaidModels.count) models")
             }
             .padding(.horizontal, 16)
             .padding(.top, 16)
@@ -354,12 +365,15 @@ struct ChatView: View {
                     accessibilityIdentifier: "model-search-field"
                 )
                 .frame(height: 30)
-                if isSearchingHub {
+                if isSearchingHub || (modelFilter == .online && appState.isRefreshingProviders) {
                     ProgressView()
                         .controlSize(.small)
                 } else {
                     Button {
-                        Task { await appState.refreshAll() }
+                        Task {
+                            await appState.refreshProviders()
+                            if modelFilter != .online { await appState.refreshAll() }
+                        }
                         scheduleHubSearch(modelSearch)
                     } label: {
                         Image(systemName: "arrow.clockwise")
@@ -370,24 +384,47 @@ struct ChatView: View {
             }
             .padding(14)
 
-            Picker("Model filter", selection: $modelFilter) {
-                ForEach(ModelBrowserFilter.allCases) { filter in
-                    Label(filter.title, systemImage: filter.icon).tag(filter)
-                }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .padding(.horizontal, 12)
-            .padding(.bottom, 10)
+            AppSegmentedPicker(
+                "Model filter",
+                selection: $modelFilter,
+                options: ModelBrowserFilter.allCases.map { .init(value: $0, title: $0.title) }
+            )
+            .controlSize(.small)
+            .padding(.horizontal, 14)
+            .padding(.bottom, 12)
 
             Divider()
 
-            if browsableModels.isEmpty {
-                ContentUnavailableView.search(text: modelSearch)
+            if browsableModels.isEmpty && browsablePaidModels.isEmpty {
+                if modelFilter == .online {
+                    ContentUnavailableView {
+                        Label(appState.isRefreshingProviders ? "Loading online models" : "No online models", systemImage: "cloud")
+                    } description: {
+                        Text(appState.providerError ?? (modelSearch.isEmpty ? "No configured provider models." : "No matching online models."))
+                    } actions: {
+                        Button("Refresh") { Task { await appState.refreshProviders() } }
+                    }
                     .frame(maxWidth: .infinity, minHeight: 260)
+                } else {
+                    ContentUnavailableView.search(text: modelSearch)
+                        .frame(maxWidth: .infinity, minHeight: 260)
+                }
             } else {
                 ScrollView {
                     LazyVStack(spacing: 4) {
+                        if !browsablePaidModels.isEmpty {
+                            AppSectionLabel("Paid API")
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(8)
+                            ForEach(browsablePaidModels) { choice in
+                                paidModelBrowserRow(choice)
+                            }
+                        }
+                        if !browsableModels.isEmpty {
+                            AppSectionLabel("Local & connected models")
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(8)
+                        }
                         ForEach(browsableModels) { model in
                             modelBrowserRow(model)
                         }
@@ -399,21 +436,81 @@ struct ChatView: View {
             Divider()
             HStack {
                 Label(
-                    "\(browsableModels.filter(\.cached).count) ready on \(appState.inferenceLabel)",
-                    systemImage: "checkmark.circle"
+                    modelFilter == .online ? "\(browsablePaidModels.count) online models" : "\(browsableModels.filter(\.cached).count) ready on \(appState.inferenceLabel)",
+                    systemImage: modelFilter == .online ? "cloud" : "checkmark.circle"
                 )
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 Spacer()
-                Text(hubModels.isEmpty ? "MLX" : "Hugging Face")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.green)
+                AppStatusChip(
+                    modelFilter == .online ? "API providers" : (hubModels.isEmpty ? "MLX" : "Hugging Face"),
+                    color: modelFilter == .online ? AppStyle.coral : AppStyle.green
+                )
             }
             .padding(.horizontal, 12)
             .frame(height: 38)
         }
         .frame(width: 480, height: 520)
         .background(AppStyle.canvas)
+        .task {
+            if routeMode == .externalOnly || routeMode == .externalFirst { modelFilter = .online }
+            await appState.refreshProviders()
+        }
+        .onChange(of: modelFilter) { _, value in
+            if value == .online {
+                hubSearchTask?.cancel()
+                hubModels = []
+                isSearchingHub = false
+                modelSearch = ""
+                Task { await appState.refreshProviders() }
+            }
+        }
+    }
+
+    private var showsPaidModelSelection: Bool {
+        routeMode.usesExternal && selectedProvider != nil
+    }
+
+    private var browsablePaidModels: [PaidModelChoice] {
+        guard modelFilter == .all || modelFilter == .ready || modelFilter == .online else { return [] }
+        return appState.providers.filter(\.enabled).flatMap { provider in
+            provider.models.filter { $0 != "*" }.map {
+                PaidModelChoice(providerID: provider.id, providerName: provider.name, model: $0, hasSecret: provider.hasSecret)
+            }
+        }.filter { $0.matches(modelSearch) }
+    }
+
+    private func paidModelBrowserRow(_ choice: PaidModelChoice) -> some View {
+        Button {
+            providerID = choice.providerID
+            providerModel = choice.model
+            if !routeMode.usesExternal {
+                routeModeValue = ChatRouteMode.externalOnly.rawValue
+            }
+            showsModelBrowser = false
+        } label: {
+            HStack(spacing: 12) {
+                AppIconTile(symbol: "cloud", size: 36)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(choice.model).font(.body.weight(.medium)).lineLimit(1)
+                    Text(choice.providerName).font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 8)
+                if !choice.hasSecret {
+                    Label("API key required", systemImage: "key")
+                        .font(.caption)
+                        .foregroundStyle(AppStyle.amber)
+                } else if showsPaidModelSelection,
+                   providerID == choice.providerID, effectiveProviderModel == choice.model {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(AppStyle.accent)
+                }
+            }
+            .padding(10)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(AppRowButtonStyle())
+        .disabled(!choice.hasSecret)
+        .accessibilityIdentifier("paid-model-\(choice.model)")
     }
 
     private func modelBrowserRow(_ model: CatalogModel) -> some View {
@@ -426,6 +523,9 @@ struct ChatView: View {
 
         return Button {
             if model.cached {
+                if routeMode == .externalOnly {
+                    routeModeValue = ChatRouteMode.localOnly.rawValue
+                }
                 conversation.model = model.name
                 conversation.updatedAt = .now
                 try? modelContext.save()
@@ -449,7 +549,7 @@ struct ChatView: View {
                         if model.recommended {
                             Text("Recommended")
                                 .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.green)
+                                .foregroundStyle(AppStyle.green)
                         }
                     }
                     Text(modelSubtitle(model))
@@ -494,10 +594,10 @@ struct ChatView: View {
                 } else if loaded {
                     Label("Loaded", systemImage: "memorychip.fill")
                         .font(.caption.weight(.medium))
-                        .foregroundStyle(.green)
+                        .foregroundStyle(AppStyle.green)
                 } else if selected {
                     Image(systemName: "checkmark")
-                        .foregroundStyle(.green)
+                        .foregroundStyle(AppStyle.green)
                 } else if model.cached {
                     Text("Ready")
                         .font(.caption)
@@ -581,13 +681,27 @@ struct ChatView: View {
                         .lineLimit(1)
                     if let workspace = selectedWorkspace {
                         Text("\(workspace.fileCount)")
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(AppStyle.inkMuted)
                             .monospacedDigit()
                     }
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 8, weight: .semibold))
+                        .foregroundStyle(AppStyle.inkMuted)
                 }
             }
+            .font(.system(size: 12.5, weight: .medium))
+            .foregroundStyle(AppStyle.ink)
+            .padding(.horizontal, compact ? 9 : 13)
+            .frame(height: 32)
+            .background(AppStyle.surface, in: Capsule())
+            .overlay(Capsule().strokeBorder(AppStyle.line, lineWidth: 1))
+            .contentShape(Capsule())
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Repository picker")
         }
-        .menuStyle(.borderlessButton)
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
         .accessibilityLabel("Repository picker")
         .accessibilityIdentifier("repository-picker")
         .frame(minWidth: 0)
@@ -598,11 +712,11 @@ struct ChatView: View {
         Form {
             LabeledContent("Request route", value: routeMode.title)
             if routeMode.usesExternal {
-                if appState.inferenceMode == .team {
-                    LabeledContent("Paid API", value: "Managed by host")
-                } else if let selectedProvider {
+                if let selectedProvider {
                     LabeledContent("Paid API", value: selectedProvider.name)
                     LabeledContent("API model", value: effectiveProviderModel)
+                } else if appState.teamIsConnected {
+                    LabeledContent("Paid API", value: "Managed by host")
                 }
             }
             Divider()
@@ -698,7 +812,7 @@ struct ChatView: View {
 
             if routeMode.usesExternal {
                 Divider()
-                if appState.inferenceMode == .team {
+                if availableProviders.isEmpty && appState.teamIsConnected {
                     Text("Paid API configured by host")
                 } else if availableProviders.isEmpty {
                     Text("Add an API in Server")
@@ -829,11 +943,13 @@ struct ChatView: View {
                                 .frame(width: 64, height: 64)
                                 .accessibilityHidden(true)
                             Text("What are we working on?")
-                                .font(.system(size: 25, weight: .medium))
-                            Text(selectedModel?.displayName ?? conversation.model)
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                                .multilineTextAlignment(.center)
+                                .font(AppStyle.display(34))
+                                .kerning(-1)
+                                .foregroundStyle(AppStyle.ink)
+                            AppStatusChip(
+                                selectedModel?.displayName ?? conversation.model,
+                                color: AppStyle.coral
+                            )
                             if let workspace = selectedWorkspace {
                                 AppBadge(workspace.name, symbol: "folder", color: AppStyle.accent)
                             }
@@ -899,12 +1015,11 @@ struct ChatView: View {
                         }
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("context-summary")
-                        .font(.caption)
-                        .foregroundStyle(.green)
-                        .padding(.horizontal, 8)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(AppStyle.green)
+                        .padding(.horizontal, 10)
                         .frame(height: 28)
-                        .background(Color.green.opacity(0.1))
-                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .background(AppStyle.green.opacity(0.1), in: Capsule())
                         .help("Older messages remain in chat history but the model receives this summary instead")
                         .popover(isPresented: $showsContextSummary) {
                             ScrollView {
@@ -930,15 +1045,18 @@ struct ChatView: View {
                             .help("Remove context")
                         }
                         .font(.caption)
-                        .padding(.horizontal, 8)
+                        .foregroundStyle(AppStyle.ink)
+                        .padding(.horizontal, 10)
                         .frame(height: 28)
-                        .background(Color(nsColor: .controlBackgroundColor))
-                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .background(AppStyle.surface, in: Capsule())
+                        .overlay(Capsule().strokeBorder(AppStyle.line, lineWidth: 1))
                     }
                 }
-                .padding(.horizontal, 12)
+                .padding(.horizontal, 24)
                 .padding(.top, 8)
             }
+            .frame(maxWidth: 900)
+            .frame(maxWidth: .infinity)
         }
     }
 
@@ -995,9 +1113,14 @@ struct ChatView: View {
                             stop()
                         } label: {
                             Image(systemName: "stop.fill")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(AppStyle.ink)
                                 .frame(width: 32, height: 32)
+                                .background(AppStyle.inset, in: Circle())
+                                .overlay(Circle().strokeBorder(AppStyle.line, lineWidth: 1))
+                                .contentShape(Circle())
                         }
-                        .buttonStyle(AppIconButtonStyle(selected: true))
+                        .buttonStyle(.plain)
                         .accessibilityLabel("Stop generation")
                         .accessibilityIdentifier("stop-generation")
                         .help("Stop generation")
@@ -1007,9 +1130,14 @@ struct ChatView: View {
                             send()
                         } label: {
                             Image(systemName: "arrow.up")
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundStyle(AppStyle.onGraphite)
                                 .frame(width: 32, height: 32)
+                                .background(AppStyle.graphite, in: Circle())
+                                .contentShape(Circle())
                         }
-                        .buttonStyle(AppIconButtonStyle(prominent: true))
+                        .buttonStyle(.plain)
+                        .opacity(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.3 : 1)
                         .disabled(
                             draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                         )
@@ -1023,12 +1151,13 @@ struct ChatView: View {
             .padding(.horizontal, 10)
             .padding(.bottom, 10)
         }
-        .background(AppStyle.surface, in: RoundedRectangle(cornerRadius: 8))
+        .background(AppStyle.surface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 8)
-                .stroke(composerIsFocused ? AppStyle.accent.opacity(0.5) : AppStyle.line, lineWidth: 1)
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(composerIsFocused ? AppStyle.inkFaint : AppStyle.line, lineWidth: 1)
         }
-        .shadow(color: .black.opacity(0.05), radius: 12, x: 0, y: 4)
+        .shadow(color: .black.opacity(0.06), radius: 18, x: 0, y: 6)
+        .animation(.easeOut(duration: 0.15), value: composerIsFocused)
         .padding(.horizontal, 22)
         .padding(.top, 10)
         .padding(.bottom, 18)
@@ -1123,7 +1252,6 @@ struct ChatView: View {
 
                 Divider()
                 Toggle("Show reasoning", isOn: $showReasoning)
-                    .toggleStyle(.switch)
                     .controlSize(.small)
                     .font(.caption)
             }
@@ -1260,6 +1388,8 @@ struct ChatView: View {
                     || (model.repository?.lowercased().contains(query) ?? false)
                 guard matchesSearch else { return false }
                 switch modelFilter {
+                case .online:
+                    return false
                 case .all:
                     return true
                 case .ready:
@@ -1285,7 +1415,7 @@ struct ChatView: View {
     private func scheduleHubSearch(_ value: String) {
         hubSearchTask?.cancel()
         let query = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard query.count >= 2, appState.inferenceMode == .local else {
+        guard modelFilter != .online, query.count >= 2, appState.inferenceMode == .local else {
             hubModels = []
             isSearchingHub = false
             return
@@ -1343,7 +1473,7 @@ struct ChatView: View {
     }
 
     private var externalRoutingAvailable: Bool {
-        appState.inferenceMode == .team || !availableProviders.isEmpty
+        appState.teamIsConnected || !availableProviders.isEmpty
     }
 
     private var effectiveProviderModel: String {
@@ -1356,7 +1486,7 @@ struct ChatView: View {
         let mode = routeMode.usesExternal && !externalRoutingAvailable
             ? ChatRouteMode.localOnly
             : routeMode
-        let remote = appState.inferenceMode == .team
+        let remote = appState.teamIsConnected && selectedProvider == nil
         return .init(
             route: .init(
                 mode: mode.rawValue,
@@ -2490,8 +2620,25 @@ struct ChatView: View {
     }
 }
 
+struct PaidModelChoice: Identifiable {
+    let providerID: String
+    let providerName: String
+    let model: String
+    var hasSecret: Bool = true
+
+    var id: String { "\(providerID):\(model)" }
+
+    func matches(_ search: String) -> Bool {
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        return query.isEmpty
+            || model.localizedCaseInsensitiveContains(query)
+            || providerName.localizedCaseInsensitiveContains(query)
+    }
+}
+
 private enum ModelBrowserFilter: String, CaseIterable, Identifiable {
     case all
+    case online
     case ready
     case loaded
     case vision
@@ -2502,6 +2649,7 @@ private enum ModelBrowserFilter: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .all: "All"
+        case .online: "Online"
         case .ready: "Ready"
         case .loaded: "Loaded"
         case .vision: "Vision"
@@ -2512,6 +2660,7 @@ private enum ModelBrowserFilter: String, CaseIterable, Identifiable {
     var icon: String {
         switch self {
         case .all: "square.grid.2x2"
+        case .online: "cloud"
         case .ready: "checkmark.circle"
         case .loaded: "memorychip"
         case .vision: "eye"
@@ -2546,14 +2695,25 @@ private struct ChatControlLabel: View {
                 }
             }
         }
-        .padding(.horizontal, 8)
-        .frame(height: 32)
-        .foregroundStyle(selected ? tint : Color.secondary)
+        .padding(.horizontal, compact ? 8 : 11)
+        .frame(height: 30)
+        .foregroundStyle(selected ? AppStyle.ink : AppStyle.inkMuted)
         .background(
-            selected ? tint.opacity(0.1) : isHovered ? AppStyle.hover : Color.clear,
-            in: RoundedRectangle(cornerRadius: 6)
+            selected ? AppStyle.surface : isHovered ? AppStyle.hover : Color.clear,
+            in: Capsule()
         )
-        .contentShape(Rectangle())
+        .overlay {
+            if selected {
+                Capsule().strokeBorder(AppStyle.line, lineWidth: 1)
+            }
+        }
+        .overlay(alignment: .topTrailing) {
+            if selected {
+                Circle().fill(tint).frame(width: 6, height: 6).offset(x: -3, y: 3)
+            }
+        }
+        .contentShape(Capsule())
+        .animation(.easeOut(duration: 0.12), value: isHovered)
         .onHover { isHovered = $0 }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)
@@ -2619,17 +2779,21 @@ private struct MessageRow: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            AppIconTile(
-                symbol: message.role == .user ? "person" : "bolt.fill",
-                color: message.role == .user ? .secondary : AppStyle.accent,
-                size: 28
-            )
+            Image(systemName: message.role == .user ? "person.fill" : "bolt.fill")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(message.role == .user ? AppStyle.inkMuted : AppStyle.onCoral)
+                .frame(width: 28, height: 28)
+                .background(
+                    message.role == .user ? AppStyle.inset : AppStyle.coral,
+                    in: Circle()
+                )
+                .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Text(message.role == .user ? "You" : "MachBoost")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(AppStyle.ink)
                     Spacer()
                     messageActions
                 }
@@ -2654,16 +2818,22 @@ private struct MessageRow: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(message.role == .user ? 14 : 0)
+            .background {
+                if message.role == .user {
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(AppStyle.surface)
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .strokeBorder(AppStyle.line, lineWidth: 1)
+                        }
+                }
+            }
         }
-        .padding(.horizontal, 22)
-        .padding(.vertical, 20)
+        .padding(.horizontal, 24)
+        .padding(.vertical, message.role == .user ? 10 : 16)
         .frame(maxWidth: 900, alignment: .leading)
         .frame(maxWidth: .infinity)
-        .background(
-            message.role == .user
-                ? AppStyle.surface.opacity(0.5)
-                : Color.clear
-        )
         .contextMenu {
             Button("Copy") { copyMessage() }
             if message.role == .user {
@@ -2986,7 +3156,7 @@ private struct MessageRow: View {
             }
             .buttonStyle(.plain)
             .font(.callout.weight(.semibold))
-            .foregroundStyle(.green)
+            .foregroundStyle(AppStyle.green)
             .accessibilityIdentifier("code-changes")
 
             if showsCodeChanges {
@@ -3035,7 +3205,7 @@ private struct MessageRow: View {
             }
         }
         .padding(10)
-        .background(Color.green.opacity(0.08))
+        .background(AppStyle.green.opacity(0.08))
         .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
     }
 

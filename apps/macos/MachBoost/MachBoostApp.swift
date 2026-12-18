@@ -40,6 +40,9 @@ struct MachBoostApp: App {
                     let environment = ProcessInfo.processInfo.environment
                     if environment["MACHBOOST_UI_TESTING"] == "1" {
                         await appState.startUITestMode()
+#if DEBUG
+                        await DebugSnapshot.captureIfRequested()
+#endif
                     } else if
                         environment["MACHBOOST_TESTING"] != "1",
                         environment["XCTestConfigurationFilePath"] == nil
@@ -78,6 +81,7 @@ struct MachBoostApp: App {
         Settings {
             SettingsView(updates: updates)
                 .environment(appState)
+                .appControlStyles()
                 .frame(width: 680, height: 540)
         }
     }
@@ -137,6 +141,39 @@ private struct MenuBarContent: View {
         .keyboardShortcut("q")
     }
 }
+
+#if DEBUG
+/// Writes the main window to a PNG and quits, for reviewing UI changes in
+/// UI-test mode without screen-recording permission. Debug builds only.
+@MainActor
+enum DebugSnapshot {
+    static func captureIfRequested() async {
+        let environment = ProcessInfo.processInfo.environment
+        if environment["MACHBOOST_UI_APPEARANCE"] == "dark" {
+            NSApplication.shared.appearance = NSAppearance(named: .darkAqua)
+        } else if environment["MACHBOOST_UI_APPEARANCE"] == "light" {
+            NSApplication.shared.appearance = NSAppearance(named: .aqua)
+        }
+        guard let path = environment["MACHBOOST_UI_SNAPSHOT"] else { return }
+        let delay = Double(environment["MACHBOOST_UI_SNAPSHOT_DELAY"] ?? "") ?? 4
+        try? await Task.sleep(for: .seconds(delay))
+        guard
+            let window = NSApplication.shared.windows
+                .filter({ $0.isVisible && $0.contentView != nil })
+                .max(by: { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }),
+            let content = window.contentView
+        else {
+            return
+        }
+        let view = content.superview ?? content
+        guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        try? bitmap.representation(using: .png, properties: [:])?
+            .write(to: URL(fileURLWithPath: path))
+        NSApplication.shared.terminate(nil)
+    }
+}
+#endif
 
 @MainActor
 final class MachBoostAppDelegate: NSObject, NSApplicationDelegate {

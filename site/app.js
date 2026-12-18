@@ -155,7 +155,7 @@ function initializeWorkflow() {
       description:
         "Keep files attached across follow-ups and your model resident between requests. Your next question doesn't have to start over.",
       link: "Meet the app",
-      href: "#product",
+      href: "#features",
     },
     code: {
       question: "Add a check for an empty search query.",
@@ -168,7 +168,7 @@ function initializeWorkflow() {
       description:
         "Use a model with tool support to inspect your repository and make focused edits. Choose access permissions and keep the changes in view.",
       link: "Explore coding in the app",
-      href: "#product",
+      href: "#features",
     },
     team: {
       question: "Use the team's Studio for this conversation.",
@@ -263,61 +263,6 @@ function initializeWorkflow() {
     };
     cycle();
     return () => settle();
-  });
-}
-
-function initializeInferenceExample() {
-  const flow = document.getElementById("compute-flow");
-  const output = document.getElementById("compute-answer");
-  const requestState = document.getElementById("request-state");
-  const modelState = document.getElementById("model-state");
-  const status = document.getElementById("inference-status");
-  const steps = [...flow.querySelectorAll("[data-compute-step]")];
-  const answer = output.textContent.replace(/\s+/g, " ").trim();
-  const activate = (step) => {
-    steps.forEach((item) => {
-      item.classList.toggle("is-active", item.dataset.computeStep === step);
-    });
-  };
-  const finish = () => {
-    activate(null);
-    output.textContent = answer;
-    modelState.textContent = "Model kept in memory for follow-ups";
-    status.textContent =
-      "Example complete. Illustrated playback, not live inference.";
-    flow.setAttribute("aria-busy", "false");
-  };
-  autoplayWhileVisible(document.getElementById("inference-demo"), (later) => {
-    const cycle = () => {
-      flow.setAttribute("aria-busy", "true");
-      requestState.textContent = "Request sent to the Studio";
-      modelState.textContent = "Model weights already loaded";
-      status.textContent =
-        "Illustrative playback: a resident model answers a request.";
-      output.textContent = "";
-      activate("request");
-      later(() => {
-        activate("model");
-        modelState.textContent = "Processing the prompt with MLX";
-      }, 650);
-      later(() => {
-        activate("answer");
-        modelState.textContent = "Streaming the generated answer";
-        let position = 0;
-        const write = () => {
-          position += 2;
-          output.textContent = answer.slice(0, position);
-          if (position < answer.length) later(write, 30);
-          else {
-            finish();
-            later(cycle, 3500);
-          }
-        };
-        write();
-      }, 1300);
-    };
-    cycle();
-    return finish;
   });
 }
 
@@ -418,6 +363,5 @@ initializeRepositoryLinks();
 initializeMobileNavigation();
 initializeTabs();
 initializeWorkflow();
-initializeInferenceExample();
 initializeCopyButtons();
 initializeRelease();

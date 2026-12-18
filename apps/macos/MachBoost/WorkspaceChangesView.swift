@@ -268,20 +268,20 @@ struct WorkspaceChangesView: View {
                     .foregroundStyle(.secondary)
                 Spacer()
                 if snapshot.additions > 0 {
-                    Text("+\(snapshot.additions)").foregroundStyle(AppStyle.accent)
+                    Text("+\(snapshot.additions)").foregroundStyle(AppStyle.green)
                 }
                 if snapshot.deletions > 0 {
-                    Text("−\(snapshot.deletions)").foregroundStyle(.red)
+                    Text("−\(snapshot.deletions)").foregroundStyle(AppStyle.red)
                 }
             }
 
-            Picker("Change scope", selection: $scope) {
-                ForEach(WorkspaceChangeScope.allCases) { value in
-                    Text(value.rawValue).tag(value)
-                }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
+            AppSegmentedPicker(
+                "Change scope",
+                selection: $scope,
+                options: WorkspaceChangeScope.allCases.map { .init(value: $0, title: $0.rawValue) }
+            )
+            .controlSize(.small)
+            .frame(maxWidth: 240)
             .accessibilityIdentifier("workspace-change-scope")
         }
         .font(.caption.monospacedDigit())
@@ -365,10 +365,10 @@ struct WorkspaceChangesView: View {
             }
             Spacer()
             if change.additions > 0 {
-                Text("+\(change.additions)").foregroundStyle(AppStyle.accent)
+                Text("+\(change.additions)").foregroundStyle(AppStyle.green)
             }
             if change.deletions > 0 {
-                Text("−\(change.deletions)").foregroundStyle(.red)
+                Text("−\(change.deletions)").foregroundStyle(AppStyle.red)
             }
         }
         .font(.caption.monospacedDigit())
@@ -414,7 +414,7 @@ struct WorkspaceChangesView: View {
 
     private func diffColor(_ line: String) -> Color {
         if line.hasPrefix("+++") || line.hasPrefix("---") { return .secondary }
-        if line.hasPrefix("+") { return AppStyle.accent }
+        if line.hasPrefix("+") { return AppStyle.green }
         if line.hasPrefix("-") { return .red }
         return .primary
     }

@@ -21,6 +21,16 @@
   version is retained above. Converted to WebP at quality 85. The prompt-flow
   animation below the artwork is illustrative playback, not an inference or
   performance measurement.
+- `machboost-classical-*.webp`: generated illustrations for the December 2026
+  landing page (hero, scholars, forge, messenger, council, observatory, and
+  rotunda), created with Google's `gemini-nano-banana-3` image model by
+  `scripts/generate_site_imagery.py`, which holds every prompt. The brief:
+  Renaissance fresco fused with white marble sculpture on deep ultramarine,
+  with plain silver computers. A second edit pass (`--clean`) blanked device
+  emblems on the hero, scholars, council, and rotunda images. No text, logos,
+  real people, or performance figures. They illustrate the product's themes,
+  not hardware sold by MachBoost or pooled memory. Converted to WebP at
+  quality 78.
 - `geist-latin.woff2`: Geist Latin variable font from
   `@fontsource-variable/geist` 5.2.6. License: `geist-LICENSE`.
 - `lucide.min.js`: Lucide 0.468.0 UMD bundle. License: `lucide-LICENSE`.
