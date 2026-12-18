@@ -81,6 +81,7 @@ struct MachBoostApp: App {
         Settings {
             SettingsView(updates: updates)
                 .environment(appState)
+                .appControlStyles()
                 .frame(width: 680, height: 540)
         }
     }
