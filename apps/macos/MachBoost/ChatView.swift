@@ -499,7 +499,7 @@ struct ChatView: View {
                 if !choice.hasSecret {
                     Label("API key required", systemImage: "key")
                         .font(.caption)
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(AppStyle.amber)
                 } else if showsPaidModelSelection,
                    providerID == choice.providerID, effectiveProviderModel == choice.model {
                     Image(systemName: "checkmark.circle.fill").foregroundStyle(AppStyle.accent)
@@ -549,7 +549,7 @@ struct ChatView: View {
                         if model.recommended {
                             Text("Recommended")
                                 .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.green)
+                                .foregroundStyle(AppStyle.green)
                         }
                     }
                     Text(modelSubtitle(model))
@@ -594,10 +594,10 @@ struct ChatView: View {
                 } else if loaded {
                     Label("Loaded", systemImage: "memorychip.fill")
                         .font(.caption.weight(.medium))
-                        .foregroundStyle(.green)
+                        .foregroundStyle(AppStyle.green)
                 } else if selected {
                     Image(systemName: "checkmark")
-                        .foregroundStyle(.green)
+                        .foregroundStyle(AppStyle.green)
                 } else if model.cached {
                     Text("Ready")
                         .font(.caption)
@@ -1243,7 +1243,6 @@ struct ChatView: View {
 
                 Divider()
                 Toggle("Show reasoning", isOn: $showReasoning)
-                    .toggleStyle(.switch)
                     .controlSize(.small)
                     .font(.caption)
             }
@@ -3148,7 +3147,7 @@ private struct MessageRow: View {
             }
             .buttonStyle(.plain)
             .font(.callout.weight(.semibold))
-            .foregroundStyle(.green)
+            .foregroundStyle(AppStyle.green)
             .accessibilityIdentifier("code-changes")
 
             if showsCodeChanges {
@@ -3197,7 +3196,7 @@ private struct MessageRow: View {
             }
         }
         .padding(10)
-        .background(Color.green.opacity(0.08))
+        .background(AppStyle.green.opacity(0.08))
         .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
     }
 
