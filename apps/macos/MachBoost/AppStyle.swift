@@ -461,8 +461,8 @@ private struct AppFieldChrome: ViewModifier {
 
 // MARK: - Segmented control
 
-/// Pill segmented control with a sliding graphite thumb. A native segmented
-/// picker is its accessibility representation, so segments stay radio buttons.
+/// Pill segmented control with a sliding graphite thumb. Each segment is a
+/// button that reports the selected trait.
 struct AppSegmentedPicker<Value: Hashable>: View {
     struct Option: Identifiable {
         let value: Value
@@ -494,14 +494,8 @@ struct AppSegmentedPicker<Value: Hashable>: View {
         .background(AppStyle.inset, in: Capsule())
         .overlay(Capsule().strokeBorder(AppStyle.line, lineWidth: 1))
         .opacity(isEnabled ? 1 : 0.45)
-        .accessibilityRepresentation {
-            Picker(label, selection: $selection) {
-                ForEach(options) { option in
-                    Text(option.title).tag(option.value)
-                }
-            }
-            .pickerStyle(.segmented)
-        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(label)
     }
 
     private func segment(_ option: Option) -> some View {
@@ -534,6 +528,7 @@ struct AppSegmentedPicker<Value: Hashable>: View {
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
