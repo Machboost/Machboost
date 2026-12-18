@@ -537,6 +537,19 @@ struct AppSegmentedPicker<Value: Hashable>: View {
     }
 }
 
+// MARK: - Defaults
+
+extension View {
+    /// App-wide control defaults: pill buttons and capsule switches wherever a
+    /// view does not choose its own style.
+    func appControlStyles() -> some View {
+        self
+            .buttonStyle(.appSecondary)
+            .toggleStyle(AppSwitchToggleStyle())
+            .tint(AppStyle.accent)
+    }
+}
+
 // MARK: - Layout
 
 // Wrap compact controls and metadata without letting them widen the chat column.
