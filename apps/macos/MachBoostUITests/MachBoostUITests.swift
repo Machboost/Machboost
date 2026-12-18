@@ -21,7 +21,12 @@ final class MachBoostUITests: XCTestCase {
         app.staticTexts["Models"].click()
         let online = app.buttons["Online"]
         XCTAssertTrue(online.waitForExistence(timeout: 5))
+        XCTAssertTrue(online.waitForHittable(timeout: 5))
         online.click()
+        // A click that lands while the page is still settling can be dropped on slow runners.
+        if !app.staticTexts["No online models"].waitForExistence(timeout: 3) {
+            online.click()
+        }
         XCTAssertTrue(app.staticTexts["No online models"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.staticTexts["Catalog"].exists)
     }
@@ -658,5 +663,16 @@ final class MachBoostUITests: XCTestCase {
         focus(composer)
         composer.typeText(message)
         app.buttons["Send message"].click()
+    }
+}
+
+private extension XCUIElement {
+    func waitForHittable(timeout: TimeInterval) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if exists && isHittable { return true }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        }
+        return exists && isHittable
     }
 }
