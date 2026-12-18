@@ -111,7 +111,7 @@ struct ConnectionsView: View {
         Button { showsAddressConnection = true } label: {
             Label("Connect device", systemImage: "plus")
         }
-        .buttonStyle(.borderedProminent)
+        .buttonStyle(.appPrimary)
         .tint(AppStyle.accent)
         .controlSize(.large)
     }
@@ -136,7 +136,7 @@ struct ConnectionsView: View {
                     systemImage: "arrow.triangle.branch"
                 )
                 .font(.caption.weight(.medium))
-                .foregroundStyle(.green)
+                .foregroundStyle(AppStyle.green)
             }
 
             LazyVGrid(
@@ -155,7 +155,6 @@ struct ConnectionsView: View {
     private var localBackupToggle: some View {
         Toggle("Use this Mac as backup", isOn: includeLocalBinding)
             .font(.caption)
-            .toggleStyle(.switch)
             .controlSize(.small)
             .help("Route work here when connected devices are busy")
     }
@@ -205,10 +204,10 @@ struct ConnectionsView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 9) {
                 Image(systemName: "laptopcomputer")
-                    .foregroundStyle(client.online ? Color.green : Color.secondary)
+                    .foregroundStyle(client.online ? AppStyle.green : Color.secondary)
                     .frame(width: 28, height: 28)
                     .background(
-                        client.online ? Color.green.opacity(0.12) : Color.secondary.opacity(0.08)
+                        client.online ? AppStyle.green.opacity(0.12) : Color.secondary.opacity(0.08)
                     )
                     .clipShape(RoundedRectangle(cornerRadius: 6))
                 VStack(alignment: .leading, spacing: 2) {
@@ -245,9 +244,9 @@ struct ConnectionsView: View {
         .padding(14)
         .frame(minHeight: 112, alignment: .topLeading)
         .background(AppStyle.surface)
-        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .clipShape(RoundedRectangle(cornerRadius: AppStyle.cardRadius, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 8)
+            RoundedRectangle(cornerRadius: AppStyle.cardRadius, style: .continuous)
                 .stroke(AppStyle.line, lineWidth: 1)
         }
     }
@@ -362,15 +361,15 @@ struct ConnectionsView: View {
                     Button(action: reconnectAction) {
                         Label("Sign in", systemImage: "key")
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.green)
+                    .buttonStyle(.appPrimary)
+                    .tint(AppStyle.green)
                     .controlSize(.small)
                 } else if let useAction {
                     Button(
                         appState.inferenceMode == .local ? "Enable Pool" : "Use This Mac",
                         action: useAction
                     )
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.appSecondary)
                         .controlSize(.small)
                 } else {
                     Text(selected ? "Active route" : online ? "Ready for requests" : "Waiting for device")
@@ -390,9 +389,9 @@ struct ConnectionsView: View {
         .padding(16)
         .frame(maxWidth: .infinity, minHeight: 180, alignment: .topLeading)
         .background(AppStyle.surface)
-        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .clipShape(RoundedRectangle(cornerRadius: AppStyle.cardRadius, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 8)
+            RoundedRectangle(cornerRadius: AppStyle.cardRadius, style: .continuous)
                 .stroke(selected ? AppStyle.accent.opacity(0.55) : AppStyle.line, lineWidth: 1)
         }
     }
@@ -436,9 +435,9 @@ struct ConnectionsView: View {
                         VStack(alignment: .leading, spacing: 12) {
                             HStack(spacing: 10) {
                                 Image(systemName: "desktopcomputer.and.arrow.down")
-                                    .foregroundStyle(.green)
+                                    .foregroundStyle(AppStyle.green)
                                     .frame(width: 28, height: 28)
-                                    .background(Color.green.opacity(0.1))
+                                    .background(AppStyle.green.opacity(0.1))
                                     .clipShape(RoundedRectangle(cornerRadius: 6))
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(host.name)
@@ -460,14 +459,14 @@ struct ConnectionsView: View {
                                 Label("Connect", systemImage: "link.badge.plus")
                                     .frame(maxWidth: .infinity)
                             }
-                            .buttonStyle(.borderedProminent)
-                            .tint(.green)
+                            .buttonStyle(.appPrimary)
+                            .tint(AppStyle.green)
                         }
                         .padding(14)
                         .background(AppStyle.surface)
-                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                        .clipShape(RoundedRectangle(cornerRadius: AppStyle.cardRadius, style: .continuous))
                         .overlay {
-                            RoundedRectangle(cornerRadius: 8)
+                            RoundedRectangle(cornerRadius: AppStyle.cardRadius, style: .continuous)
                                 .stroke(AppStyle.line, lineWidth: 1)
                         }
                     }
@@ -482,12 +481,12 @@ struct ConnectionsView: View {
                 Text("Host address")
                     .font(.caption.weight(.medium))
                 TextField("192.168.1.20:11435", text: $endpoint)
-                    .textFieldStyle(.roundedBorder)
+                    .textFieldStyle(AppTextFieldStyle())
                     .controlSize(.large)
                 Text("API key")
                     .font(.caption.weight(.medium))
                 SecureField("API key from the host", text: $apiKey)
-                    .textFieldStyle(.roundedBorder)
+                    .textFieldStyle(AppTextFieldStyle())
                     .controlSize(.large)
                 HStack {
                     Button {
@@ -501,8 +500,8 @@ struct ConnectionsView: View {
                             Label("Connect", systemImage: "link.badge.plus")
                         }
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.green)
+                    .buttonStyle(.appPrimary)
+                    .tint(AppStyle.green)
                     .disabled(
                         endpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                             || apiKey.isEmpty
@@ -525,7 +524,7 @@ struct ConnectionsView: View {
                 ForEach(appState.teamCatalog) { model in
                     HStack(spacing: 10) {
                         Image(systemName: model.supportsVision ? "eye" : "text.bubble")
-                            .foregroundStyle(.green)
+                            .foregroundStyle(AppStyle.green)
                             .frame(width: 20)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(model.displayName).font(.body.weight(.medium))
@@ -539,7 +538,7 @@ struct ConnectionsView: View {
                         }) {
                             Label("Loaded", systemImage: "bolt.fill")
                                 .font(.caption.weight(.medium))
-                                .foregroundStyle(.green)
+                                .foregroundStyle(AppStyle.green)
                         }
                     }
                     .padding(.vertical, 5)
@@ -610,7 +609,7 @@ struct ConnectionsView: View {
 
     private func statusIndicator(active: Bool) -> some View {
         Circle()
-            .fill(active ? Color.green : Color.secondary.opacity(0.55))
+            .fill(active ? AppStyle.green : Color.secondary.opacity(0.55))
             .frame(width: 9, height: 9)
             .accessibilityLabel(active ? "Available" : "Unavailable")
     }
@@ -649,9 +648,9 @@ struct ConnectionsView: View {
     @ViewBuilder
     private var modelRequestFields: some View {
         TextField("MLX repository or model alias", text: $requestedModel)
-            .textFieldStyle(.roundedBorder)
+            .textFieldStyle(AppTextFieldStyle())
         TextField("Reason (optional)", text: $requestNote)
-            .textFieldStyle(.roundedBorder)
+            .textFieldStyle(AppTextFieldStyle())
         Button {
             let model = requestedModel
             let note = requestNote
@@ -678,7 +677,7 @@ private struct HostConnectionSheet: View {
             HStack(spacing: 12) {
                 Image(systemName: "desktopcomputer.and.arrow.down")
                     .font(.title2)
-                    .foregroundStyle(.green)
+                    .foregroundStyle(AppStyle.green)
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Connect to \(name)")
                         .font(.title3.weight(.semibold))
@@ -688,7 +687,7 @@ private struct HostConnectionSheet: View {
                 }
             }
             SecureField("API key from the host", text: $apiKey)
-                .textFieldStyle(.roundedBorder)
+                .textFieldStyle(AppTextFieldStyle())
             Text("Find the key in MachBoost Settings on the host Mac.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -704,8 +703,8 @@ private struct HostConnectionSheet: View {
                         Text("Connect")
                     }
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(.green)
+                .buttonStyle(.appPrimary)
+                .tint(AppStyle.green)
                 .disabled(apiKey.isEmpty || isConnecting)
             }
         }
