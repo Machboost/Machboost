@@ -129,7 +129,8 @@ struct AppSectionLabel: View {
     }
 
     var body: some View {
-        Text(text.uppercased())
+        Text(text)
+            .textCase(.uppercase)
             .font(.system(size: 10, weight: .semibold))
             .kerning(0.8)
             .foregroundStyle(AppStyle.inkFaint)
