@@ -30,8 +30,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 STYLE = (
     "Painted in the manner of an Italian Renaissance fresco fused with "
-    "photoreal carved white Carrara marble sculpture. Deep ultramarine lapis "
-    "blue dominates the background, with warm ivory marble, soft daylight, "
+    "photoreal carved white Carrara marble sculpture. Deep malachite and "
+    "verdigris green dominate the background, with warm ivory marble, soft daylight, "
     "subtle gilded accents, fine craquelure texture, and rich museum-quality "
     "detail. Any modern computers are plain brushed-aluminium silver; their "
     "lids and bezels are completely blank, with no emblem, fruit shape, or "
@@ -46,7 +46,7 @@ PROMPTS: dict[str, tuple[str, int, str]] = {
         "16:9",
         2000,
         "A grand marble portico whose rear walls are painted a saturated deep "
-        "ultramarine, under an ultramarine sky. A seated marble "
+        "malachite green, beneath a pale sage sky. A seated marble "
         "philosopher in a draped toga gestures toward a slim open silver "
         "laptop resting on a carved plinth; its screen glows softly. Around "
         "him, a semicircle of marble students lean in to watch. A frieze of "
@@ -58,7 +58,7 @@ PROMPTS: dict[str, tuple[str, int, str]] = {
         900,
         "Four marble scholars in flowing robes crowd around a single open "
         "silver laptop on a stone table, one pointing at the softly glowing "
-        "screen, scrolls and an hourglass beside them, ultramarine wall "
+        "screen, scrolls and an hourglass beside them, deep green fresco wall "
         "behind.",
     ),
     "forge": (
@@ -66,14 +66,14 @@ PROMPTS: dict[str, tuple[str, int, str]] = {
         900,
         "A Renaissance fresco of a classical forge: muscular marble smiths "
         "with hammers shape a luminous square silicon chip on an anvil, warm "
-        "sparks rising against a deep ultramarine vaulted ceiling.",
+        "sparks rising against a deep verdigris-green vaulted ceiling.",
     ),
     "messenger": (
         "3:4",
         900,
         "A dynamic marble statue of a winged-sandalled messenger god in mid "
         "stride, holding aloft a small glowing square microchip like a "
-        "torch, a silver cable trailing from his hand, ultramarine sky and "
+        "torch, a silver cable trailing from his hand, olive-green hills and "
         "distant temples behind.",
     ),
     "council": (
@@ -87,7 +87,7 @@ PROMPTS: dict[str, tuple[str, int, str]] = {
     "observatory": (
         "3:4",
         900,
-        "A domed Renaissance library-observatory painted ultramarine with "
+        "A domed Renaissance library-observatory painted deep malachite green with "
         "golden stars; instead of books, its carved shelves hold neat rows of "
         "small silver computers with tiny status lights, a marble astronomer "
         "studying them with a brass instrument.",
@@ -96,7 +96,7 @@ PROMPTS: dict[str, tuple[str, int, str]] = {
         "4:3",
         1400,
         "A sunlit classical rotunda with columns and a coffered dome open to "
-        "an ultramarine sky. A marble orator on a raised step presents an "
+        "a pale sage-green sky. A marble orator on a raised step presents an "
         "open silver laptop to an attentive seated audience of marble "
         "figures in togas.",
     ),
