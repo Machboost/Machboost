@@ -18,11 +18,13 @@ struct RootView: View {
     var body: some View {
         NavigationSplitView {
             sidebar
+                .appControlStyles()
                 .navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 320)
         } detail: {
             detail
                 .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
                 .background(AppStyle.canvas)
+                .appControlStyles()
                 .toolbarBackground(AppStyle.canvas, for: .windowToolbar)
                 .modifier(HiddenWindowTitle())
         }
