@@ -24,12 +24,11 @@ struct ExtensionsView: View {
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    Picker("Extension type", selection: $section) {
-                        ForEach(ExtensionSection.allCases) { section in
-                            Text(section.rawValue).tag(section)
-                        }
-                    }
-                    .pickerStyle(.segmented)
+                    AppSegmentedPicker(
+                        "Extension type",
+                        selection: $section,
+                        options: ExtensionSection.allCases.map { .init(value: $0, title: $0.rawValue) }
+                    )
                     .frame(maxWidth: 360)
 
                     if section == .connectors {
@@ -105,7 +104,7 @@ struct ExtensionsView: View {
             } label: {
                 Label(section == .connectors ? "Add connector" : "Add instructions", systemImage: "plus")
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(.appPrimary)
             .controlSize(.large)
         }
         .padding(24)
@@ -141,10 +140,10 @@ struct ExtensionsView: View {
                     Text(connector.name).fontWeight(.medium)
                     if connector.lastStatus == "ready" {
                         Label("Ready", systemImage: "checkmark.circle.fill")
-                            .foregroundStyle(.green)
+                            .foregroundStyle(AppStyle.green)
                     } else if connector.lastStatus == "error" {
                         Label("Needs attention", systemImage: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(AppStyle.amber)
                     } else if !connector.enabled {
                         Text("Disabled").foregroundStyle(.secondary)
                     }
@@ -154,7 +153,7 @@ struct ExtensionsView: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                 if let error = connector.lastError, !error.isEmpty {
-                    Text(error).font(.caption).foregroundStyle(.orange).lineLimit(2)
+                    Text(error).font(.caption).foregroundStyle(AppStyle.amber).lineLimit(2)
                 } else if connector.toolCount > 0 {
                     Text("\(connector.toolCount) tools available")
                         .font(.caption)
@@ -204,7 +203,7 @@ struct ExtensionsView: View {
                     HStack(spacing: 14) {
                         Image(systemName: "text.book.closed")
                             .font(.title3)
-                            .foregroundStyle(skill.enabled ? Color.green : Color.secondary)
+                            .foregroundStyle(skill.enabled ? AppStyle.green : Color.secondary)
                             .frame(width: 28)
                         VStack(alignment: .leading, spacing: 4) {
                             Text(skill.name).fontWeight(.medium)
@@ -246,7 +245,7 @@ struct ExtensionsView: View {
                     if skill.id != appState.skills.last?.id { Divider() }
                 }
             }
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(.separator))
+            .overlay(RoundedRectangle(cornerRadius: AppStyle.cardRadius, style: .continuous).stroke(.separator))
         }
     }
 
@@ -360,7 +359,7 @@ private struct MCPConnectorEditor: View {
                 if !validationMessage.isEmpty {
                     Label(validationMessage, systemImage: "exclamationmark.triangle.fill")
                         .font(.caption)
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(AppStyle.amber)
                 }
                 Toggle("Enabled", isOn: $enabled)
             }
@@ -479,7 +478,7 @@ private struct SkillEditor: View {
             Divider()
             VStack(alignment: .leading, spacing: 12) {
                 TextField("Name", text: $name)
-                    .textFieldStyle(.roundedBorder)
+                    .textFieldStyle(AppTextFieldStyle())
                 Text("Instructions")
                     .font(.headline)
                 TextEditor(text: $instructions)
