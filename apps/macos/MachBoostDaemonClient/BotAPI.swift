@@ -3,7 +3,9 @@ import Foundation
 /// Bot calls, kept apart so that clients without bots need not implement them.
 public protocol MachBoostBotAPI: Sendable {
     func bots() async throws -> BotsOverview
-    func saveBot(_ draft: BotDraft) async throws
+    /// Returns the saved bot's ID.
+    @discardableResult
+    func saveBot(_ draft: BotDraft) async throws -> String?
     func setBotEnabled(id: String, enabled: Bool) async throws
     func deleteBot(id: String) async throws
     func runBot(id: String) async throws
@@ -17,6 +19,10 @@ public protocol MachBoostBotAPI: Sendable {
     func botTools() async throws -> BotToolsResponse
     func setBotsPaused(_ paused: Bool) async throws
     func setBotInferencePolicy(_ policy: BotSettings.InferencePolicy) async throws
+    func botMessages(botID: String, limit: Int) async throws -> [BotMessage]
+    func sendBotMessage(botID: String, content: String) async throws -> BotMessageReceipt
+    func clearBotMessages(botID: String) async throws
+    func botEvents(after id: Int, limit: Int) async throws -> BotEventsResponse
 }
 
 extension MachBoostAPI: MachBoostBotAPI {
@@ -28,8 +34,14 @@ extension MachBoostAPI: MachBoostBotAPI {
         try await get("/api/bots")
     }
 
-    public func saveBot(_ draft: BotDraft) async throws {
-        let _: Accepted = try await post("/api/bots", body: draft)
+    @discardableResult
+    public func saveBot(_ draft: BotDraft) async throws -> String? {
+        struct Saved: Decodable {
+            struct Bot: Decodable { let id: String? }
+            let bot: Bot
+        }
+        let saved: Saved = try await post("/api/bots", body: draft)
+        return saved.bot.id
     }
 
     public func setBotEnabled(id: String, enabled: Bool) async throws {
@@ -100,6 +112,27 @@ extension MachBoostAPI: MachBoostBotAPI {
         )
     }
 
+    public func botMessages(botID: String, limit: Int) async throws -> [BotMessage] {
+        struct Response: Decodable { let messages: [BotMessage] }
+        let response: Response = try await get(
+            "/api/bots/messages?bot_id=\(Self.escaped(botID))&limit=\(limit)"
+        )
+        return response.messages
+    }
+
+    public func sendBotMessage(botID: String, content: String) async throws -> BotMessageReceipt {
+        try await post("/api/bots/message", jsonObject: ["bot_id": botID, "content": content])
+    }
+
+    public func clearBotMessages(botID: String) async throws {
+        struct Cleared: Decodable { let status: String }
+        let _: Cleared = try await post("/api/bots/messages/clear", jsonObject: ["bot_id": botID])
+    }
+
+    public func botEvents(after id: Int, limit: Int) async throws -> BotEventsResponse {
+        try await get("/api/bots/events?after=\(id)&limit=\(limit)")
+    }
+
     private func post<Response: Decodable>(
         _ path: String,
         body: some Encodable
@@ -111,7 +144,10 @@ extension MachBoostAPI: MachBoostBotAPI {
         return try await post(path, jsonObject: object)
     }
 
+    /// Leaves the characters that never need escaping alone: the server matches run
+    /// IDs, which contain underscores, against the path as it was sent.
     private static func escaped(_ value: String) -> String {
-        value.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+        return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
     }
 }
