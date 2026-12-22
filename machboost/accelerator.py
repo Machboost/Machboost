@@ -77,6 +77,7 @@ class Accelerator:
         self.candidate_limit = max(1, int(candidate_limit))
         self.reentry_probe_tokens = max(0, int(reentry_probe_tokens))
         self.boost_enabled = bool(boost_enabled)
+        self.on_stop: Optional[Callable[[], None]] = None
         self.context_tokens = self._encode_many(self.context_texts)
 
     @classmethod
@@ -232,13 +233,19 @@ class Accelerator:
                     on_text(delta.content)
 
         streamer = ChatTextStreamer(emit_split, chat_stop_strings)
+
+        def push(text: str) -> None:
+            streamer.push(text)
+            if streamer.stopped and self.on_stop is not None:
+                self.on_stop()
+
         result = self.generate_result(
             prompt,
             max_tokens=max_tokens,
             context=context,
             stop_tokens=stop_tokens,
             stop_strings=chat_stop_strings,
-            on_text=streamer.push,
+            on_text=push,
             generation_options=generation_options,
         )
         streamer.finish()
