@@ -69,6 +69,13 @@ from .protocols import (
     responses_tools,
     select_anthropic_tools,
 )
+from .batching import (
+    BatchCancelled,
+    BatchedAccelerator,
+    PromptCacheSettings,
+    default_max_batch,
+    validate_max_batch,
+)
 from .scheduler import ReplicaPool, RequestAdmissionError
 from .team import (
     TeamAccessError,
@@ -84,6 +91,8 @@ DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 11435
 DEFAULT_KEEP_ALIVE = 300.0
 DEFAULT_REPLICAS = 1
+DEFAULT_PROMPT_CACHE_SIZE = 32
+LISTEN_BACKLOG = 512
 DEFAULT_MAX_QUEUE = 64
 DEFAULT_QUEUE_TIMEOUT = 300.0
 MAX_REPLICAS = 8
@@ -402,6 +411,9 @@ class LoadedModel:
             self.replica_accelerators,
             max_queue=self.max_queue,
             queue_timeout=self.queue_timeout,
+            capacity=getattr(self.accelerator, "concurrency", 1)
+            if isinstance(self.accelerator, BatchedAccelerator)
+            else 1,
         )
 
     @property
@@ -435,6 +447,8 @@ class LoadedModel:
             result["draft_model"] = self.config.draft_model
             result["draft_quant"] = self.config.draft_quant
             result["verify_mode"] = self.config.verify_mode
+        if isinstance(self.accelerator, BatchedAccelerator):
+            result["batching"] = self.accelerator.batch_info()
         cache_info = getattr(self.accelerator, "cache_info", None)
         if callable(cache_info):
             result["vision_cache"] = cache_info()
@@ -511,8 +525,12 @@ class RuntimeManager:
         replicas: int = DEFAULT_REPLICAS,
         max_queue: int = DEFAULT_MAX_QUEUE,
         queue_timeout: float = DEFAULT_QUEUE_TIMEOUT,
+        max_batch: Optional[int] = None,
     ) -> None:
         self.loader = loader or load_accelerator
+        self.max_batch = (
+            default_max_batch() if max_batch is None else validate_max_batch(max_batch)
+        )
         self.thread_bound_mlx = loader is None
         self.clock = clock
         self.default_keep_alive = float(default_keep_alive)
@@ -593,9 +611,9 @@ class RuntimeManager:
                 for replica_index in range(config.replicas):
                     if self.thread_bound_mlx and config.backend == "mlx":
                         accelerators.append(
-                            ThreadBoundAccelerator(
-                                self.loader,
-                                config,
+                            BatchedAccelerator(
+                                lambda: self.loader(config),
+                                max_batch=self.max_batch,
                                 worker_name=f"machboost-{replica_index}",
                             )
                         )
@@ -737,7 +755,9 @@ class RuntimeManager:
             if on_admitted is not None:
                 on_admitted()
             accelerator = lease.resource
-            configure_native_prompt_cache(accelerator, options)
+            batch_options = batch_request_options(accelerator, options, cancel_event)
+            if not batch_options:
+                configure_native_prompt_cache(accelerator, options)
             runtime_messages = [dict(message) for message in messages]
             if options.get("_system"):
                 runtime_messages = inject_system_instruction(
@@ -849,7 +869,9 @@ class RuntimeManager:
                     chat_kwargs["generation_options"] = generation_options
                 if options.get("_tools"):
                     chat_kwargs["tools"] = options["_tools"]
-                text, stats = accelerator.generate_chat(runtime_messages, **chat_kwargs)
+                text, stats = run_batched(
+                    accelerator.generate_chat, runtime_messages, **chat_kwargs, **batch_options
+                )
             if options.get("_format") is not None:
                 validate_structured_output(text, options["_format"])
             check_cancelled(cancel_event)
@@ -952,7 +974,9 @@ class RuntimeManager:
             if on_admitted is not None:
                 on_admitted()
             accelerator = lease.resource
-            configure_native_prompt_cache(accelerator, options)
+            batch_options = batch_request_options(accelerator, options, cancel_event)
+            if not batch_options:
+                configure_native_prompt_cache(accelerator, options)
             runtime_prompt = prompt
             if not bool(options.get("_raw", False)):
                 runtime_prompt = apply_generate_template(runtime_prompt, options)
@@ -1038,7 +1062,9 @@ class RuntimeManager:
                 generation_options = text_generation_options(options)
                 if generation_options:
                     generate_kwargs["generation_options"] = generation_options
-                text, stats = accelerator.generate(runtime_prompt, **generate_kwargs)
+                text, stats = run_batched(
+                    accelerator.generate, runtime_prompt, **generate_kwargs, **batch_options
+                )
             if options.get("_format") is not None:
                 validate_structured_output(text, options["_format"])
             check_cancelled(cancel_event)
@@ -1759,6 +1785,8 @@ def ollama_model_rows(
 
 class MachBoostHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
+    # The socketserver default of 5 drops connections during ordinary bursts.
+    request_queue_size = LISTEN_BACKLOG
     allow_reuse_address = True
 
     def __init__(
@@ -5661,30 +5689,52 @@ def scheduler_result(lease: Any, replicas: int) -> dict[str, Any]:
     }
 
 
+def run_batched(callback: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    try:
+        return callback(*args, **kwargs)
+    except BatchCancelled as exc:
+        raise RequestCancelled(str(exc)) from exc
+
+
+def batch_request_options(
+    accelerator: Any,
+    options: dict[str, Any],
+    cancel_event: Optional[threading.Event],
+) -> dict[str, Any]:
+    if not isinstance(accelerator, BatchedAccelerator):
+        return {}
+    return {
+        "prompt_cache": prompt_cache_settings(options),
+        "cancel_event": cancel_event,
+    }
+
+
 def configure_native_prompt_cache(
     accelerator: Any,
     options: dict[str, Any],
 ) -> None:
     service = getattr(accelerator, "service", None)
     configure = getattr(service, "configure_native_prompt_cache", None)
-    if not callable(configure):
-        return
+    if callable(configure):
+        configure(**asdict(prompt_cache_settings(options)))
+
+
+def prompt_cache_settings(options: dict[str, Any]) -> PromptCacheSettings:
+    """Reuse prompt prefixes unless a request opts out or asks for strict decoding."""
     explicit_setting = options.get("prompt_cache")
-    if explicit_setting is None:
-        enabled = bool(
-            options.get("workspace_prefix_cache", False)
-            or options.get("_tenant_key")
-        )
-    else:
-        enabled = bool(explicit_setting)
+    enabled = (
+        not bool(options.get("strict", False))
+        if explicit_setting is None
+        else bool(explicit_setting)
+    )
     tenant_namespace = (
         f"tenant:{options['_tenant_key']}"
         if options.get("_tenant_key")
         else "default"
     )
-    configure(
+    return PromptCacheSettings(
         enabled=enabled,
-        max_size=int(options.get("prompt_cache_size", 8)),
+        max_size=int(options.get("prompt_cache_size", DEFAULT_PROMPT_CACHE_SIZE)),
         max_bytes=int(
             options.get("prompt_cache_bytes", 2 * 1024 * 1024 * 1024)
         ),
@@ -6725,6 +6775,7 @@ def serve(
     api_token: Optional[str] = None,
     require_auth: bool = False,
     team_store: Optional[TeamStore] = None,
+    max_batch: Optional[int] = None,
 ) -> None:
     if manager is None:
         manager = RuntimeManager(
@@ -6734,6 +6785,7 @@ def serve(
             replicas=replicas,
             max_queue=max_queue,
             queue_timeout=queue_timeout,
+            max_batch=max_batch,
         )
     server = MachBoostHTTPServer(
         (host, int(port)),
