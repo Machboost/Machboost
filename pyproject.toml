@@ -73,3 +73,6 @@ machboost = "machboost.cli:main"
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["machboost*"]
+
+[tool.setuptools.package-data]
+machboost = ["connector_catalog.json"]
