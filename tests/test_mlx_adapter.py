@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 from machboost import machboost
 from machboost.adapters import MLXCausalLMService
+from machboost.adapters.mlx import _patch_gemma4_sanitize
 
 
 class Scalar:
@@ -684,6 +685,46 @@ class MLXAdapterTest(unittest.TestCase):
         self.assertEqual(service._cache[0].tokens, list(prompt + (1,)))
         self.assertEqual(service.next_token(prompt + (1,)), 2)
         self.assertEqual(service.forward_calls, 5)
+
+
+class Gemma4SanitizeTests(unittest.TestCase):
+    def sanitize(self, shared_layers):
+        class Model:
+            args = SimpleNamespace(
+                num_hidden_layers=4, num_kv_shared_layers=shared_layers
+            )
+
+            def sanitize(self, weights):
+                return dict(weights)
+
+        module = ModuleType("mlx_lm.models.gemma4_text")
+        module.Model = Model
+        weights = {
+            f"language_model.model.layers.{layer}.self_attn.{name}.weight": layer
+            for layer in range(4)
+            for name in ("q_proj", "k_proj", "v_proj", "k_norm")
+        }
+        with patch.dict("sys.modules", {"mlx_lm.models.gemma4_text": module}):
+            _patch_gemma4_sanitize()
+            patched = Model.sanitize
+            _patch_gemma4_sanitize()
+            self.assertIs(Model.sanitize, patched)
+        return weights, Model().sanitize(weights)
+
+    def test_unused_shared_layer_weights_are_dropped(self):
+        weights, sanitized = self.sanitize(shared_layers=2)
+        self.assertEqual(
+            set(weights) - set(sanitized),
+            {
+                f"language_model.model.layers.{layer}.self_attn.{name}.weight"
+                for layer in (2, 3)
+                for name in ("k_proj", "v_proj", "k_norm")
+            },
+        )
+
+    def test_models_without_shared_layers_are_unchanged(self):
+        weights, sanitized = self.sanitize(shared_layers=0)
+        self.assertEqual(weights, sanitized)
 
 
 if __name__ == "__main__":
