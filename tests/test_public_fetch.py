@@ -3,9 +3,12 @@ from __future__ import annotations
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import socket
 import threading
+from types import ModuleType
 import unittest
+from unittest.mock import Mock, patch
 from unittest.mock import patch
 
+from machboost import public_fetch
 from machboost.public_fetch import AddressDenied, FetchLimits, PublicFetcher, is_public
 from machboost.web_pages import PublicPageReader, checked_url
 
@@ -166,6 +169,25 @@ class PageReaderTests(PublicSiteTestCase):
             with self.subTest(url=url), self.assertRaises(ValueError):
                 checked_url(url)
         self.assertEqual(checked_url(" https://site.example/a?b=c "), "https://site.example/a?b=c")
+
+
+class CertificateTests(unittest.TestCase):
+    def test_bundled_certificates_extend_the_system_ones(self):
+        context = Mock()
+        certifi = ModuleType("certifi")
+        certifi.where = lambda: "/bundle.pem"
+        with (
+            patch.object(public_fetch.ssl, "create_default_context", return_value=context),
+            patch.dict("sys.modules", {"certifi": certifi}),
+        ):
+            self.assertIs(public_fetch._tls_context(), context)
+        context.load_verify_locations.assert_called_once_with("/bundle.pem")
+
+    def test_verification_stays_on_without_the_bundle(self):
+        with patch.dict("sys.modules", {"certifi": None}):
+            context = public_fetch._tls_context()
+        self.assertEqual(context.verify_mode, public_fetch.ssl.CERT_REQUIRED)
+        self.assertTrue(context.check_hostname)
 
 
 if __name__ == "__main__":
