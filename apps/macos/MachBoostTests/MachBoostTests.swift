@@ -6,6 +6,20 @@ import XCTest
 @testable import MachBoost
 
 final class MachBoostTests: XCTestCase {
+    func testSettingsSavedByEarlierVersionsStillLoad() throws {
+        let saved = Data(#"{"lanEnabled":true,"port":12000,"replicas":2,"maxQueue":8,"queueTimeout":30,"launchAtLogin":true}"#.utf8)
+        var configuration = try JSONDecoder().decode(ServerConfiguration.self, from: saved)
+        XCTAssertEqual(configuration.port, 12000)
+        XCTAssertTrue(configuration.lanEnabled)
+        XCTAssertFalse(configuration.poolEnabled)
+
+        configuration.poolEnabled = true
+        let restored = try JSONDecoder().decode(
+            ServerConfiguration.self, from: JSONEncoder().encode(configuration)
+        )
+        XCTAssertEqual(restored, configuration)
+    }
+
     func testServerErrorsAreShortenedForAlerts() {
         let short = MachBoostAPIError.server(status: 503, message: "busy")
         XCTAssertEqual(short.localizedDescription, "MachBoost server error 503: busy")
