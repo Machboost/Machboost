@@ -8,6 +8,12 @@ import time
 from typing import Any, Callable, Iterable, Optional, Sequence, Tuple
 
 from machboost.core import Token, TokenSeq
+from machboost.model_trust import (
+    is_trusted,
+    repository_code,
+    untrusted_code_message,
+    without_repository_code,
+)
 
 
 def _optional_float(value):
@@ -139,14 +145,19 @@ class MLXCausalLMService:
             raise ImportError("Install MLX support with `pip install machboost[mlx]`.") from exc
 
         _patch_gemma4_sanitize()
-        model, tokenizer = load(
-            model_name_or_path,
-            tokenizer_config=tokenizer_config,
-            model_config=model_config,
-            adapter_path=adapter_path,
-            lazy=lazy,
-            revision=revision,
-        )
+        try:
+            model, tokenizer = load(
+                model_name_or_path,
+                tokenizer_config=tokenizer_config,
+                model_config=without_repository_code(model_name_or_path, model_config),
+                adapter_path=adapter_path,
+                lazy=lazy,
+                revision=revision,
+            )
+        except ValueError as exc:
+            if not is_trusted(model_name_or_path) and repository_code(model_name_or_path):
+                raise ValueError(untrusted_code_message(model_name_or_path)) from exc
+            raise
         return cls(model, tokenizer, min_verify_margin=min_verify_margin, cache_enabled=cache_enabled)
 
     def encode(self, text: str, *, add_special_tokens: bool = False) -> Tuple[Token, ...]:
