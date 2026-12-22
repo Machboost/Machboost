@@ -39,6 +39,7 @@ final class AppState {
 
     let daemon = DaemonManager()
     let hostDiscovery = MachBoostHostDiscovery()
+    let bots = BotsModel()
     private let usesUITestAPI: Bool
     private(set) var configuration: ServerConfiguration
     private(set) var api: any MachBoostAPIProtocol
