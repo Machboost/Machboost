@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 import sqlite3
 import threading
 import uuid
@@ -11,6 +10,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, AsyncIterator, Iterable, Optional, Sequence
+
+from .storage import private_file
 
 
 def _utc_now() -> str:
@@ -54,7 +55,9 @@ class MCPServerConfig:
     created_at: str
     updated_at: str
 
-    def to_dict(self, *, include_secrets: bool = False) -> dict[str, Any]:
+    def to_dict(
+        self, *, include_secrets: bool = False, include_connection: bool = True
+    ) -> dict[str, Any]:
         result = {
             "id": self.id,
             "name": self.name,
@@ -71,6 +74,11 @@ class MCPServerConfig:
             "created_at": self.created_at,
             "updated_at": self.updated_at,
         }
+        if not include_connection:
+            # Users often put credentials in arguments and URLs.
+            result.update(
+                url=None, command=None, args=[], last_error=None, env_keys=[], header_names=[]
+            )
         if include_secrets:
             result["env"] = dict(self.env)
             result["headers"] = dict(self.headers)
@@ -101,16 +109,11 @@ class ExtensionStore:
     """Local MCP connector and reusable instruction persistence."""
 
     def __init__(self, path: Path | str) -> None:
-        self.path = Path(path).expanduser()
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path = private_file(Path(path).expanduser())
         self._connection = sqlite3.connect(self.path, check_same_thread=False)
         self._connection.row_factory = sqlite3.Row
         self._lock = threading.RLock()
         self._migrate()
-        try:
-            os.chmod(self.path, 0o600)
-        except OSError:
-            pass
 
     def _migrate(self) -> None:
         with self._lock, self._connection:
