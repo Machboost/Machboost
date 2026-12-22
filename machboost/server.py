@@ -9,6 +9,7 @@ import json
 import math
 import os
 import re
+import signal
 import resource
 import socket
 import sys
@@ -17,11 +18,12 @@ import time
 import uuid
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from functools import wraps
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Callable, Iterable, Optional, Sequence
+from typing import Any, Callable, Iterable, Iterator, Optional, Sequence
 from urllib.parse import parse_qs, unquote, urlparse
 
 from . import __version__
@@ -426,8 +428,11 @@ class ModelConfig:
     @property
     def repositories(self) -> tuple[str, ...]:
         """Weights this process would load. Ollama keeps its own in another process."""
-        if self.backend == "ollama-mlx":
-            return ()
+        return () if self.backend == "ollama-mlx" else self.weights
+
+    @property
+    def weights(self) -> tuple[str, ...]:
+        """Everything that occupies this Mac's memory, whichever process holds it."""
         return tuple(name for name in (self.model, self.draft_model) if name)
 
 
@@ -521,6 +526,14 @@ class LoadedModel:
         if self.keep_alive < 0:
             return None
         return self.last_used_at + self.keep_alive
+
+    def detach_accelerators(self) -> list[Any]:
+        """Hand over the accelerators, leaving no reference to the weights here."""
+        accelerators = list({id(item): item for item in self.replica_accelerators}.values())
+        self.accelerator = None
+        self.replica_accelerators = ()
+        self.scheduler.resources = tuple(None for _ in self.scheduler.resources)
+        return accelerators
 
     def to_dict(self, now: Optional[float] = None) -> dict[str, Any]:
         now = time.monotonic() if now is None else now
@@ -779,7 +792,7 @@ class RuntimeManager:
                 time.sleep(CAPACITY_POLL_SECONDS)
 
     def _size_of(self, config: ModelConfig) -> int:
-        return self.residency.size_of(config.repositories) * config.replicas
+        return self.residency.size_of(config.weights) * config.replicas
 
     def _reserve(self, config: ModelConfig, size: int) -> tuple[bool, list[LoadedModel]]:
         """Claim room for a load, detaching idle models. Requires the manager lock."""
@@ -873,8 +886,9 @@ class RuntimeManager:
                 else:
                     accelerators.append(self.loader(config))
         except Exception:
-            for loaded_accelerator in accelerators:
-                release_accelerator(loaded_accelerator)
+            while accelerators:
+                release_accelerator(accelerators.pop())
+            free_memory()
             raise
         return accelerators
 
@@ -1821,13 +1835,25 @@ def release_accelerator(accelerator: Any) -> None:
     close = getattr(accelerator, "close", None)
     if callable(close):
         close()
-    else:
-        reset_cache = getattr(accelerator, "reset_cache", None)
-        if not callable(reset_cache):
-            reset_cache = getattr(getattr(accelerator, "service", None), "reset_cache", None)
-        if callable(reset_cache):
-            reset_cache()
-    del accelerator
+        return
+    reset_cache = getattr(accelerator, "reset_cache", None)
+    if not callable(reset_cache):
+        reset_cache = getattr(getattr(accelerator, "service", None), "reset_cache", None)
+    if callable(reset_cache):
+        reset_cache()
+
+
+def release_entry_accelerators(entry: LoadedModel) -> None:
+    """Close an unloaded model and return its memory to the system."""
+    # Weights are freed only once nothing refers to them, and MLX keeps freed
+    # buffers until its cache is cleared, so the order of these steps matters.
+    for accelerator in entry.detach_accelerators():
+        release_accelerator(accelerator)
+    accelerator = None
+    free_memory()
+
+
+def free_memory() -> None:
     gc.collect()
     mx = sys.modules.get("mlx.core")
     if mx is not None:
@@ -1835,16 +1861,6 @@ def release_accelerator(accelerator: Any) -> None:
             mx.clear_cache()
         except (AttributeError, RuntimeError):
             pass
-
-
-def release_entry_accelerators(entry: LoadedModel) -> None:
-    released: set[int] = set()
-    for accelerator in entry.replica_accelerators:
-        identity = id(accelerator)
-        if identity in released:
-            continue
-        released.add(identity)
-        release_accelerator(accelerator)
 
 
 def stats_dict(stats: Any) -> dict[str, Any]:
@@ -6951,6 +6967,25 @@ def serve(
         ready(server)
     server.bots.start()
     try:
-        server.serve_forever(poll_interval=0.2)
+        with stop_on_terminate(server):
+            server.serve_forever(poll_interval=0.2)
     finally:
         server.server_close()
+
+
+@contextmanager
+def stop_on_terminate(server: ThreadingHTTPServer) -> Iterator[None]:
+    """Close normally on SIGTERM, so models held by Ollama are released too."""
+    if threading.current_thread() is not threading.main_thread():
+        yield  # Only the main thread may install signal handlers.
+        return
+
+    def stop(_signal: int, _frame: Any) -> None:
+        # shutdown() waits for the serving loop, which this handler interrupts.
+        threading.Thread(target=server.shutdown, daemon=True).start()
+
+    previous = signal.signal(signal.SIGTERM, stop)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, previous)
