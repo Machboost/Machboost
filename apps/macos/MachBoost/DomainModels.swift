@@ -6,6 +6,7 @@ enum SidebarDestination: Hashable {
     case conversation(UUID)
     case apps
     case bots
+    case bot(String)
     case connections
     case extensions
     case models
@@ -263,6 +264,7 @@ typealias MemoriesResponse = MachBoostDaemonClient.MemoriesResponse
 typealias CacheMetrics = MachBoostDaemonClient.CacheMetrics
 typealias ProviderSummary = MachBoostDaemonClient.ProviderSummary
 typealias ProvidersResponse = MachBoostDaemonClient.ProvidersResponse
+typealias ConnectorTemplate = MachBoostDaemonClient.ConnectorTemplate
 typealias WorkspaceSummary = MachBoostDaemonClient.WorkspaceSummary
 typealias WorkspaceResult = MachBoostDaemonClient.WorkspaceResult
 typealias ModelPreflightResponse = MachBoostDaemonClient.ModelPreflightResponse
