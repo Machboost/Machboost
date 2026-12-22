@@ -10,10 +10,19 @@ public enum MachBoostAPIError: LocalizedError {
         case .invalidResponse:
             "MachBoost returned an invalid response."
         case let .server(status, message):
-            "MachBoost server error \(status): \(message)"
+            "MachBoost server error \(status): \(Self.summary(message))"
         case let .stream(message):
-            message
+            Self.summary(message)
         }
+    }
+
+    private static let maximumMessageLength = 300
+
+    /// Backend errors can list every tensor in a model, which overflows an alert.
+    private static func summary(_ message: String) -> String {
+        guard message.count > maximumMessageLength else { return message }
+        return message.prefix(maximumMessageLength)
+            .trimmingCharacters(in: .whitespacesAndNewlines) + "…"
     }
 }
 
