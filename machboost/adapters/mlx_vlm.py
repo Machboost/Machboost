@@ -8,10 +8,13 @@ import threading
 import time
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional, Sequence
 
+from ..batched_vision import stream_text_rows, vision_batch_backend
+from ..batching import BatchEngine, PromptCacheSettings
 from ..reasoning import (
     ThinkingDelta,
     ThinkingProtocol,
@@ -202,6 +205,7 @@ class MLXVLMAccelerator:
         asset_cache_dir: Optional[Path],
         stream_generate_fn: Optional[Callable[..., Iterable[Any]]],
         apply_chat_template_fn: Optional[Callable[..., str]],
+        max_batch: Optional[int] = None,
     ) -> None:
         self.model_name = model_name
         self.revision: Optional[str] = None
@@ -209,7 +213,11 @@ class MLXVLMAccelerator:
         self._prompt_caches: OrderedDict[str, Any] = OrderedDict()
         self._apc_manager: Any = None
         self.assets = VisualAssetStore(asset_cache_dir)
-        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="machboost-vlm")
+        self._executor = (
+            ThreadPoolExecutor(max_workers=1, thread_name_prefix="machboost-vlm")
+            if max_batch is None
+            else BatchEngine(max_batch=max_batch, name="machboost-vlm")
+        )
         self._closed = False
         if stream_generate_fn is None or apply_chat_template_fn is None:
             try:
@@ -233,6 +241,7 @@ class MLXVLMAccelerator:
         revision: Optional[str] = None,
         vision_cache_size: int = 20,
         asset_cache_dir: Optional[Path] = None,
+        max_batch: Optional[int] = None,
         **load_kwargs: Any,
     ) -> "MLXVLMAccelerator":
         try:
@@ -248,6 +257,7 @@ class MLXVLMAccelerator:
             asset_cache_dir=asset_cache_dir,
             stream_generate_fn=None,
             apply_chat_template_fn=None,
+            max_batch=max_batch,
         )
         instance.revision = revision
         try:
@@ -264,7 +274,18 @@ class MLXVLMAccelerator:
             raise
         instance.model = model
         instance.processor = processor
+        if max_batch is not None:
+            instance._executor.enable(vision_batch_backend, model, processor)
         return instance
+
+    @property
+    def concurrency(self) -> int:
+        """Text-only turns this model can decode together."""
+        return getattr(self._executor, "max_batch", 1)
+
+    def batch_info(self) -> Optional[dict[str, Any]]:
+        snapshot = getattr(self._executor, "snapshot", None)
+        return snapshot() if callable(snapshot) else None
 
     def generate_chat(
         self,
@@ -288,6 +309,8 @@ class MLXVLMAccelerator:
         tool_choice: Any = "auto",
         reasoning_strength: Optional[str] = None,
         cache_key: Optional[str] = None,
+        prompt_cache: PromptCacheSettings = PromptCacheSettings(),
+        cancel_event: Optional[threading.Event] = None,
     ) -> tuple[str, VisionRunStats]:
         normalized, image_sources = normalize_multimodal_messages(messages)
         images = self.assets.materialize_all(image_sources)
@@ -326,6 +349,8 @@ class MLXVLMAccelerator:
             thinking_budget=(
                 _thinking_budget(reasoning_strength) if enable_thinking else None
             ),
+            prompt_cache=prompt_cache,
+            cancel_event=cancel_event,
         )
 
     def _format_chat_prompt(
@@ -416,6 +441,8 @@ class MLXVLMAccelerator:
         vision_token_bucket: Optional[int] = None,
         vision_calibration: Optional[dict[str, Any]] = None,
         cache_key: Optional[str] = None,
+        prompt_cache: PromptCacheSettings = PromptCacheSettings(),
+        cancel_event: Optional[threading.Event] = None,
     ) -> tuple[str, VisionRunStats]:
         materialized = self.assets.materialize_all(images or ())
         enable_thinking, reasoning_strength = _effective_reasoning(
@@ -453,6 +480,8 @@ class MLXVLMAccelerator:
             thinking_budget=(
                 _thinking_budget(reasoning_strength) if enable_thinking else None
             ),
+            prompt_cache=prompt_cache,
+            cancel_event=cancel_event,
         )
 
     def _generate(
@@ -477,12 +506,20 @@ class MLXVLMAccelerator:
         reasoning_echoes: Sequence[str],
         cache_key: Optional[str],
         thinking_budget: Optional[int],
+        prompt_cache: PromptCacheSettings,
+        cancel_event: Optional[threading.Event],
     ) -> tuple[str, VisionRunStats]:
         if self._closed:
             raise RuntimeError("MLX vision accelerator is closed")
-        future = self._executor.submit(
+        # Text turns share the decode batch; image turns own the model thread.
+        shared = not images and getattr(self._executor, "backend", None) is not None
+        run = _call_now if shared else self._executor.submit
+        result = run(
             self._generate_on_worker,
             prompt,
+            shared=shared,
+            prompt_cache=prompt_cache,
+            cancel_event=cancel_event,
             images=images,
             max_tokens=max_tokens,
             on_text=on_text,
@@ -502,7 +539,7 @@ class MLXVLMAccelerator:
             cache_key=cache_key,
             thinking_budget=thinking_budget,
         )
-        return future.result()
+        return result if shared else result.result()
 
     def _generate_on_worker(
         self,
@@ -526,9 +563,13 @@ class MLXVLMAccelerator:
         reasoning_echoes: Sequence[str],
         cache_key: Optional[str],
         thinking_budget: Optional[int],
+        shared: bool = False,
+        prompt_cache: PromptCacheSettings = PromptCacheSettings(),
+        cancel_event: Optional[threading.Event] = None,
     ) -> tuple[str, VisionRunStats]:
-        with self._generation_lock:
-            self._bind_thread_local_stream()
+        with nullcontext() if shared else self._generation_lock:
+            if not shared:
+                self._bind_thread_local_stream()
             cold_vision = choose_cold_vision(
                 policy_prompt,
                 images,
@@ -544,7 +585,7 @@ class MLXVLMAccelerator:
                 token_bucket=vision_token_bucket,
                 calibration=vision_calibration,
             )
-            post_fusion = configure_post_fusion_vision(
+            post_fusion = None if shared else configure_post_fusion_vision(
                 self.model,
                 mode=vision_token_decision.mode,
                 retain_ratio=vision_token_decision.retain_ratio,
@@ -604,7 +645,7 @@ class MLXVLMAccelerator:
             prompt_cache_enabled = False
             prompt_cache_prefix_tokens = 0
             module_name = str(getattr(self._stream_generate, "__module__", ""))
-            if not images and cache_key and module_name.startswith("mlx_vlm"):
+            if not shared and not images and cache_key and module_name.startswith("mlx_vlm"):
                 stream_options["prompt_cache_state"] = self._prompt_cache_for_key(
                     f"affinity:{cache_key}"
                 )
@@ -617,7 +658,7 @@ class MLXVLMAccelerator:
                     images,
                     resize_shape=cold_vision.resize_shape,
                 )
-                if effective_vision_cache
+                if effective_vision_cache and not shared
                 else None
             )
             if prepared is not None:
@@ -625,10 +666,11 @@ class MLXVLMAccelerator:
                 stream_options.update(prepared_options)
                 prompt_cache_enabled = True
                 apc_manager = prepared_options.get("apc_manager")
-            elif effective_vision_cache and cold_vision.resize_shape is None:
+            elif not shared and effective_vision_cache and cold_vision.resize_shape is None:
                 stream_options["vision_cache"] = self.vision_cache
             if (
-                apc_manager is None
+                not shared
+                and apc_manager is None
                 and module_name.startswith("mlx_vlm")
             ):
                 try:
@@ -646,13 +688,31 @@ class MLXVLMAccelerator:
                 )
             if prepared is None and cold_vision.resize_shape is not None:
                 stream_options["resize_shape"] = cold_vision.resize_shape
-            rows = self._stream_generate(
-                self.model,
-                self.processor,
-                prompt,
-                image=stream_image,
-                **stream_options,
-            )
+            if shared:
+                prompt_cache_enabled = prompt_cache.enabled
+                rows = stream_text_rows(
+                    self._executor,
+                    self.model,
+                    self.processor,
+                    prompt,
+                    max_tokens=max_tokens,
+                    generation_options={"temperature": temperature},
+                    prompt_cache=prompt_cache,
+                    cancel_event=cancel_event,
+                    **{
+                        key: value
+                        for key, value in stream_options.items()
+                        if key.startswith("thinking_")
+                    },
+                )
+            else:
+                rows = self._stream_generate(
+                    self.model,
+                    self.processor,
+                    prompt,
+                    image=stream_image,
+                    **stream_options,
+                )
             tokenizer = getattr(self.processor, "tokenizer", self.processor)
             thinking_protocol = resolve_thinking_protocol(
                 self.model.config,
@@ -1077,6 +1137,10 @@ def _token_int(token: Any) -> Optional[int]:
         return int(value)
     except (TypeError, ValueError):
         return None
+
+
+def _call_now(function: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    return function(*args, **kwargs)
 
 
 def _thinking_budget(reasoning_strength: Optional[str]) -> Optional[int]:
