@@ -11,8 +11,7 @@ private enum ExtensionSection: String, CaseIterable, Identifiable {
 struct ExtensionsView: View {
     @Environment(AppState.self) private var appState
     @State private var section = ExtensionSection.connectors
-    @State private var showsConnectorEditor = false
-    @State private var editingConnector: MCPServerSummary?
+    @State private var editingConnector: ConnectorEditing?
     @State private var showsSkillEditor = false
     @State private var editingSkill: SkillSummary?
     @State private var testingConnectorID: String?
@@ -43,10 +42,10 @@ struct ExtensionsView: View {
             }
         }
         .background(AppStyle.canvas)
-        .sheet(isPresented: $showsConnectorEditor) {
-            MCPConnectorEditor(connector: editingConnector) { draft in
+        .sheet(item: $editingConnector) { editing in
+            MCPConnectorEditor(connector: editing.connector, template: editing.template) { draft in
                 let saved = await appState.configureMCPServer(
-                    id: editingConnector?.id,
+                    id: editing.connector?.id,
                     name: draft.name,
                     transport: draft.transport,
                     url: draft.url,
@@ -56,9 +55,10 @@ struct ExtensionsView: View {
                     headers: draft.headers,
                     enabled: draft.enabled
                 )
-                if saved { showsConnectorEditor = false }
+                if saved { editingConnector = nil }
                 return saved
             }
+            .appControlStyles()
         }
         .sheet(isPresented: $showsSkillEditor) {
             SkillEditor(skill: editingSkill) { name, instructions, enabled in
@@ -72,6 +72,13 @@ struct ExtensionsView: View {
                 return saved
             }
         }
+        .task { await appState.refreshConnectorCatalog() }
+#if DEBUG
+        .onChange(of: appState.connectorCatalog, initial: true) {
+            guard UITestBotFixture.screen == "connector", let template = appState.connectorCatalog.first else { return }
+            add(template)
+        }
+#endif
         .alert("Connector test", isPresented: Binding(
             get: { !testResult.isEmpty },
             set: { if !$0 { testResult = "" } }
@@ -95,8 +102,7 @@ struct ExtensionsView: View {
             .help("Refresh extensions")
             Button {
                 if section == .connectors {
-                    editingConnector = nil
-                    showsConnectorEditor = true
+                    add(nil)
                 } else {
                     editingSkill = nil
                     showsSkillEditor = true
@@ -110,15 +116,28 @@ struct ExtensionsView: View {
         .padding(24)
     }
 
+    /// Opens the form for a new connector, filled in from the catalog if one was chosen.
+    private func add(_ template: ConnectorTemplate?) {
+        editingConnector = ConnectorEditing(template: template)
+    }
+
     @ViewBuilder
     private var connectors: some View {
+        yourConnectors
+        if !appState.connectorCatalog.isEmpty {
+            ConnectorCatalogView(connectors: appState.connectorCatalog, choose: add)
+        }
+    }
+
+    @ViewBuilder
+    private var yourConnectors: some View {
         if appState.mcpServers.isEmpty {
             ContentUnavailableView(
                 "No connectors",
                 systemImage: "puzzlepiece.extension",
                 description: Text("Connect a local command or a remote MCP server. Tools stay behind a compact gateway until a chat needs them.")
             )
-            .frame(maxWidth: .infinity, minHeight: 280)
+            .frame(maxWidth: .infinity, minHeight: appState.connectorCatalog.isEmpty ? 280 : 180)
         } else {
             VStack(spacing: 0) {
                 ForEach(appState.mcpServers) { connector in
@@ -173,8 +192,7 @@ struct ExtensionsView: View {
             .help("Test connector")
             Menu {
                 Button("Edit") {
-                    editingConnector = connector
-                    showsConnectorEditor = true
+                    editingConnector = ConnectorEditing(connector: connector)
                 }
                 Button("Delete", role: .destructive) {
                     Task { await appState.deleteMCPServer(id: connector.id) }
@@ -263,6 +281,13 @@ struct ExtensionsView: View {
     }
 }
 
+/// A saved connector to change, or a new one that may start from the catalog.
+private struct ConnectorEditing: Identifiable {
+    let id = UUID()
+    var connector: MCPServerSummary?
+    var template: ConnectorTemplate?
+}
+
 private struct MCPConnectorDraft {
     let name: String
     let transport: String
@@ -284,18 +309,27 @@ private struct MCPConnectorEditor: View {
     @State private var environment: String
     @State private var headers: String
     @State private var enabled: Bool
+    @State private var fieldValues: [String: String] = [:]
     @State private var isSaving = false
     @State private var validationMessage = ""
+    private let template: ConnectorTemplate?
     private let savedEnvironmentKeys: [String]
     private let savedHeaderNames: [String]
     let save: (MCPConnectorDraft) async -> Bool
 
-    init(connector: MCPServerSummary?, save: @escaping (MCPConnectorDraft) async -> Bool) {
-        _name = State(initialValue: connector?.name ?? "")
-        _transport = State(initialValue: connector?.transport ?? "http")
-        _url = State(initialValue: connector?.url ?? "")
-        _command = State(initialValue: connector?.command ?? "")
-        _arguments = State(initialValue: connector?.args.joined(separator: "\n") ?? "")
+    init(
+        connector: MCPServerSummary?,
+        template: ConnectorTemplate? = nil,
+        save: @escaping (MCPConnectorDraft) async -> Bool
+    ) {
+        _name = State(initialValue: connector?.name ?? template?.name ?? "")
+        _transport = State(initialValue: connector?.transport ?? template?.transport ?? "http")
+        _url = State(initialValue: connector?.url ?? template?.url ?? "")
+        _command = State(initialValue: connector?.command ?? template?.command ?? "")
+        _arguments = State(
+            initialValue: (connector?.args ?? template?.args ?? []).joined(separator: "\n")
+        )
+        self.template = template
         _environment = State(initialValue: "")
         _headers = State(initialValue: "")
         _enabled = State(initialValue: connector?.enabled ?? true)
@@ -311,12 +345,14 @@ private struct MCPConnectorEditor: View {
                 Spacer()
                 Button("Cancel") { dismiss() }
                 Button("Save") { saveConnector() }
+                    .buttonStyle(.appPrimary)
                     .keyboardShortcut(.defaultAction)
                     .disabled(!isValid || isSaving)
             }
             .padding(18)
             Divider()
             Form {
+                if let template { templateFields(template) }
                 TextField("Name", text: $name)
                 Picker("Connection", selection: $transport) {
                     Text("Remote URL").tag("http")
@@ -369,8 +405,35 @@ private struct MCPConnectorEditor: View {
         .frame(width: 560, height: 500)
     }
 
+    @ViewBuilder
+    private func templateFields(_ template: ConnectorTemplate) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(template.description)
+            Text(
+                template.transport == "http"
+                    ? "Nothing connects until you save. Chats and bots can then contact this address."
+                    : "Nothing starts until you save. MachBoost can then run the command below on this Mac."
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+        ForEach(template.fields) { field in
+            let value = Binding(
+                get: { fieldValues[field.id] ?? "" },
+                set: { fieldValues[field.id] = $0 }
+            )
+            let prompt = Text(field.required ? "Required" : "Optional")
+            if field.secret {
+                SecureField(field.label, text: value, prompt: prompt)
+            } else {
+                TextField(field.label, text: value, prompt: prompt)
+            }
+        }
+    }
+
     private var isValid: Bool {
         !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && ConnectorFields.missing(template?.fields ?? [], values: fieldValues).isEmpty
             && (transport == "http"
                 ? URL(string: url)?.scheme?.hasPrefix("http") == true
                 : !command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -401,8 +464,8 @@ private struct MCPConnectorEditor: View {
             url: transport == "http" ? url.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
             command: transport == "stdio" ? command.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
             args: lines(arguments),
-            environment: parsedEnvironment.values,
-            headers: parsedHeaders.values,
+            environment: ConnectorFields.merge(template?.fields ?? [], .env, fieldValues, into: parsedEnvironment.values),
+            headers: ConnectorFields.merge(template?.fields ?? [], .header, fieldValues, into: parsedHeaders.values),
             enabled: enabled
         )
         Task {
