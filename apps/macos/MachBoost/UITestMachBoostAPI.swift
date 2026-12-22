@@ -3,6 +3,7 @@ import Foundation
 import MachBoostDaemonClient
 
 final class UITestMachBoostAPI: MachBoostAPIProtocol, @unchecked Sendable {
+    let botFixture = UITestBotFixture()
     private let lock = NSLock()
     private var downloadedModels: Set<String> = []
     private var loadedRepositories: Set<String> = [
