@@ -1406,6 +1406,12 @@ def ollama_model_manifest(model: str) -> Optional[Path]:
     return path.resolve() if path.is_file() else None
 
 
+def ollama_model_bytes(model: str) -> int:
+    """Size of an Ollama model's files, or zero when it is not one."""
+    size = _ollama_manifest_size_gb(ollama_model_manifest(model))
+    return int((size or 0) * 1_000_000_000)
+
+
 def _ollama_manifest_size_gb(path: Optional[Path]) -> Optional[float]:
     if path is None:
         return None
@@ -1430,26 +1436,48 @@ def _resolution_capabilities(resolution: ModelResolution) -> list[str]:
 
 
 def cached_repo_path(model: Optional[str]) -> Optional[Path]:
+    """Return a local copy of a model that can be loaded without downloading."""
     if not model:
         return None
     path = Path(model).expanduser()
     if path.exists():
         return path.resolve()
-    snapshot_path = _cached_snapshot_path(model)
-    if snapshot_path is None or not _snapshot_has_weights(snapshot_path):
-        return None
-    return snapshot_path.resolve()
+    # An update may have cached only its config so far; an older complete copy
+    # still works.
+    for snapshot in _cached_snapshots(model):
+        if _snapshot_has_weights(snapshot):
+            return snapshot.resolve()
+    return None
 
 
 def _cached_snapshot_path(model: str) -> Optional[Path]:
-    """Return the cached snapshot with a config, even if its weights are absent."""
-    try:
-        from huggingface_hub import snapshot_download
+    """Return the current snapshot with a config, even if its weights are absent."""
+    return next(iter(_cached_snapshots(model)), None)
 
-        snapshot = Path(snapshot_download(repo_id=model, local_files_only=True))
-    except (ImportError, OSError, ValueError):
-        return None
-    return snapshot if (snapshot / "config.json").is_file() else None
+
+def _cached_snapshots(model: str) -> list[Path]:
+    """List snapshots that have a config, current revision first, then newest.
+
+    huggingface_hub's own lookup rejects a snapshot when any repository file is
+    missing, including ones MachBoost never downloads such as the README.
+    """
+    ranked: list[tuple[bool, float, Path]] = []
+    for cache_dir in default_hf_cache_dirs():
+        try:
+            repository = huggingface_repository_cache_dir(model, cache_dir)
+        except ValueError:
+            return []
+        try:
+            current = (repository / "refs" / "main").read_text(encoding="utf-8").strip()
+        except OSError:
+            current = ""
+        try:
+            for item in (repository / "snapshots").iterdir():
+                if (item / "config.json").is_file():
+                    ranked.append((item.name != current, -item.stat().st_mtime, item))
+        except OSError:
+            continue
+    return [item for _, _, item in sorted(ranked)]
 
 
 def _validate_mlx_architecture(
