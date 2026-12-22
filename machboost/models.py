@@ -434,7 +434,9 @@ def looks_like_vision_model(model: str) -> bool:
 def cached_model_is_vision(model: str) -> bool:
     path = Path(model).expanduser()
     if not path.is_dir():
-        cached_path = cached_repo_path(model)
+        # The config alone identifies the architecture. A newer revision can be
+        # cached as metadata before its weights, and must keep the same backend.
+        cached_path = _cached_snapshot_path(model)
         if cached_path is None:
             return False
         path = cached_path
@@ -1381,18 +1383,21 @@ def cached_repo_path(model: Optional[str]) -> Optional[Path]:
     path = Path(model).expanduser()
     if path.exists():
         return path.resolve()
+    snapshot_path = _cached_snapshot_path(model)
+    if snapshot_path is None or not _snapshot_has_weights(snapshot_path):
+        return None
+    return snapshot_path.resolve()
+
+
+def _cached_snapshot_path(model: str) -> Optional[Path]:
+    """Return the cached snapshot with a config, even if its weights are absent."""
     try:
         from huggingface_hub import snapshot_download
 
-        snapshot = snapshot_download(repo_id=model, local_files_only=True)
+        snapshot = Path(snapshot_download(repo_id=model, local_files_only=True))
     except (ImportError, OSError, ValueError):
         return None
-    snapshot_path = Path(snapshot)
-    if not (snapshot_path / "config.json").is_file() or not _snapshot_has_weights(
-        snapshot_path
-    ):
-        return None
-    return snapshot_path.resolve()
+    return snapshot if (snapshot / "config.json").is_file() else None
 
 
 def _validate_mlx_architecture(
