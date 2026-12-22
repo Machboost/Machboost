@@ -231,6 +231,66 @@ GPU-throughput increase. MLX-VLM remains one replica per model because its
 mutable visual state is not replica-safe. MachBoost does not implement
 continuous batching. Simultaneous clients queue around each native replica.
 
+## Pool Several Macs
+
+One Mac can act as the gateway for several. Save each peer, then start the
+gateway with `--pool`:
+
+```sh
+machboost connect studio.local:11435 --name studio
+machboost connect mini.local:11435 --name mini
+machboost serve --pool
+machboost pool status
+```
+
+Clients keep using the gateway's address and key. The gateway runs each request
+on its own engine or forwards it to a peer, and devices connected or removed
+later are picked up without a restart. The `X-MachBoost-Host` response header
+names the peer that answered a forwarded request.
+
+`/api/chat`, `/api/generate`, `/v1/chat/completions`, `/v1/completions`,
+`/v1/responses`, and `/v1/messages` are pooled. `/v1/models` and `/api/tags` list
+the models of every online host, and `/api/cancel` reaches the host running the
+request. `GET /api/pool/status` is limited to administrators.
+
+A request goes to the host expected to finish it first, considering whether the
+model is resident, measured tokens per second, free batch slots, and queue
+length. Later turns of a conversation return to the host that holds their prompt
+cache unless waiting there costs more than evaluating the prompt again.
+
+### What Happens When A Host Fails
+
+| Failure | Result |
+|---|---|
+| Before any answer text | The request moves to another host and the client sees nothing |
+| During a streamed answer | The stream ends with an error event. It is never replayed |
+| Host accepts connections but hangs | Treated as a failure after about ten seconds of silence and failed health checks |
+| Model does not fit in memory | Another host is tried |
+| Invalid request | Returned to the client. The host stays available |
+| Client disconnects | The request is cancelled on the host running it |
+
+A failed host rests for 10 seconds, doubling to 60 with repeated failures. Only a
+completed request clears the count.
+
+### Limits
+
+- Requests that depend on the gateway's own data stay on it: repository
+  workspaces, team memory, external providers, `machboost create` aliases, and
+  enabled reusable instructions. `machboost pool status` counts them.
+- A peer sees one key for all gateway traffic. Give the gateway a key with a high
+  `max_concurrent`, because the default of 2 throttles the pool. Employee limits
+  still apply at the gateway, where the administrator key allows 64 concurrent
+  requests.
+- Traces for forwarded requests record timing and the host, not token counts.
+- The gateway is a single point of failure. Pooling spreads whole requests; it
+  does not split one model across Macs.
+- Keys and prompts cross the network in plain HTTP unless a peer is saved with an
+  HTTPS address. Use a trusted network or a VPN.
+
+Timeouts and margins are defined in `machboost/pool_settings.py`. Override any of
+them with `MACHBOOST_POOL_` and the setting name, for example
+`MACHBOOST_POOL_HANG_TIMEOUT=20`.
+
 ## What Repository Sharing Actually Reuses
 
 Registering a repository and retrieving relevant files is not, by itself, a
@@ -468,6 +528,7 @@ print(report["summary"])
 | `GET`, `POST` | `/api/providers` | List or configure external providers |
 | `POST` | `/api/providers/secret` | Restore one process-only provider key |
 | `POST` | `/api/providers/delete` | Remove provider metadata and in-memory key |
+| `GET` | `/api/pool/status` | Pooled hosts and load; administrator only, with `serve --pool` |
 | `GET` | `/api/providers/usage` | Monthly provider token and cost accounting |
 
 Existing `/api/chat`, `/api/generate`, `/v1/chat/completions`, model lifecycle,
