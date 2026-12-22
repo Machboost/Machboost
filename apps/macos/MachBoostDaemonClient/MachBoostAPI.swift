@@ -20,6 +20,12 @@ public enum MachBoostAPIError: LocalizedError {
         }
     }
 
+    /// An older server lacks the endpoint. A missing bot is also a 404, but carries a code.
+    public var isMissingEndpoint: Bool {
+        guard case let .server(status, _, code) = self else { return false }
+        return status == 404 && code == nil
+    }
+
     private static let maximumMessageLength = 300
 
     /// Backend errors can list every tensor in a model, which overflows an alert.
