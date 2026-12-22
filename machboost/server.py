@@ -41,6 +41,7 @@ from .claude_desktop import (
     resolve_claude_desktop_model,
 )
 from .generation import ContextWindowError, context_window, output_token_limit
+from .connector_catalog import CATALOG_PATH, FileConnectorCatalog
 from .extensions import ExtensionStore, MCPConnectorManager, MCP_GATEWAY_TOOLS
 from .memory import CacheNamespace, MemorySearch, TeamMemoryStore, exchange_memory
 from .model_store import ModelStore, StoredModel, apply_stored_model
@@ -3012,6 +3013,13 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
             return
         if is_bot_path(path):
             self.handle_bots(path, query=parse_qs(parsed.query))
+            return
+        if path == CATALOG_PATH:
+            if self.require_scope("models:read"):
+                connectors = [item.to_dict() for item in FileConnectorCatalog().connectors()]
+                self.send_json(
+                    {"schema": "machboost.connector-catalog.v1", "connectors": connectors}
+                )
             return
         if path == "/api/memory/status":
             if not self.require_scope("workspaces:read"):
