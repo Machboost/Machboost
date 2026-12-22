@@ -906,7 +906,7 @@ public final class MachBoostAPI: MachBoostAPIProtocol, @unchecked Sendable {
         }
     }
 
-    private func get<Response: Decodable>(
+    func get<Response: Decodable>(
         _ path: String,
         authenticated: Bool = true
     ) async throws -> Response {
@@ -918,7 +918,7 @@ public final class MachBoostAPI: MachBoostAPIProtocol, @unchecked Sendable {
         return try await perform(request)
     }
 
-    private func post<Response: Decodable>(
+    func post<Response: Decodable>(
         _ path: String,
         jsonObject: [String: Any]
     ) async throws -> Response {
