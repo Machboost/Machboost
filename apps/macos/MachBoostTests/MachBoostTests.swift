@@ -6,6 +6,16 @@ import XCTest
 @testable import MachBoost
 
 final class MachBoostTests: XCTestCase {
+    func testServerErrorsAreShortenedForAlerts() {
+        let short = MachBoostAPIError.server(status: 503, message: "busy")
+        XCTAssertEqual(short.localizedDescription, "MachBoost server error 503: busy")
+
+        let long = String(repeating: "layer.weight, ", count: 500)
+        let description = MachBoostAPIError.server(status: 400, message: long).localizedDescription
+        XCTAssertTrue(description.hasSuffix("…"))
+        XCTAssertLessThan(description.count, 350)
+    }
+
     func testMCPConnectorHeadersAcceptStandardAndEnvironmentSyntax() {
         let result = MCPConnectorFieldParser.parse(
             "Authorization: Bearer secret\nX-Workspace=demo",
