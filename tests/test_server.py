@@ -78,9 +78,9 @@ class ThreadBoundAcceleratorTests(unittest.TestCase):
 
 
 class ToolCallParsingTests(unittest.TestCase):
-    def test_anthropic_tool_budget_defaults_to_cold_prefill_limit(self):
+    def test_anthropic_tool_trimming_is_opt_in(self):
         with patch.dict("os.environ", {}, clear=True):
-            self.assertEqual(anthropic_tool_limit(), 12)
+            self.assertEqual(anthropic_tool_limit(), 0)
 
         with patch.dict(
             "os.environ",
@@ -1928,7 +1928,7 @@ class HTTPServerTests(unittest.TestCase):
                 },
             )
         self.assertEqual(raised.exception.code, 400)
-        self.assertIn("requires 5 tokens", raised.exception.read().decode("utf-8"))
+        self.assertIn("prompt is too long: 5 tokens", raised.exception.read().decode("utf-8"))
 
     def test_ollama_system_template_thinking_and_stop_are_forwarded(self):
         self.request(
@@ -2480,91 +2480,6 @@ class HTTPServerTests(unittest.TestCase):
         self.assertEqual([call["name"] for call in calls], ["read_file", "search_repo"])
         self.assertEqual(calls[0]["input"]["path"], "a.py")
 
-    def test_claude_code_stops_a_third_identical_successful_tool_call(self):
-        messages = [{"role": "user", "content": "Inspect the repository"}]
-        for index in range(2):
-            call_id = f"tool_{index}"
-            messages.extend(
-                [
-                    {
-                        "role": "assistant",
-                        "content": [
-                            {
-                                "type": "tool_use",
-                                "id": call_id,
-                                "name": "read_file",
-                                "input": {"path": "a.py"},
-                            },
-                            {
-                                "type": "tool_use",
-                                "id": f"search_{index}",
-                                "name": "search_repo",
-                                "input": {"query": "cancel"},
-                            },
-                        ],
-                    },
-                    {
-                        "role": "user",
-                        "content": [
-                            {
-                                "type": "tool_result",
-                                "tool_use_id": call_id,
-                                "content": "file contents",
-                            },
-                            {
-                                "type": "tool_result",
-                                "tool_use_id": f"search_{index}",
-                                "content": "search results",
-                            },
-                        ],
-                    },
-                ]
-            )
-
-        payload = {
-            "model": "mlx-community/tool-calling",
-            "messages": messages,
-            "max_tokens": 64,
-            "tools": [
-                {"name": "read_file", "input_schema": {"type": "object"}},
-                {"name": "search_repo", "input_schema": {"type": "object"}},
-            ],
-        }
-        _, _, body = self.request(
-            "/v1/messages",
-            payload,
-            headers={"User-Agent": "claude-cli/2.0"},
-        )
-
-        response = json.loads(body)
-        self.assertEqual(response["stop_reason"], "end_turn")
-        self.assertEqual(
-            [block["type"] for block in response["content"]],
-            ["text"],
-        )
-        self.assertIn("stopped an unchanged tool call", response["content"][0]["text"])
-        forwarded_messages, _, _, forwarded_tools = self.loaded[-1][1].chat_calls[0]
-        self.assertFalse(forwarded_tools)
-        self.assertIn("Tool-loop recovery", forwarded_messages[0]["content"])
-
-        _, _, body = self.request(
-            "/v1/messages",
-            {**payload, "stream": True},
-            headers={"User-Agent": "claude-cli/2.0"},
-        )
-        events = [
-            json.loads(line.removeprefix("data: "))
-            for line in body.splitlines()
-            if line.startswith("data: ")
-        ]
-        block_types = [
-            event["content_block"]["type"]
-            for event in events
-            if event["type"] == "content_block_start"
-        ]
-        self.assertEqual(block_types, ["text"])
-        self.assertNotIn("tool_use", block_types)
-
     def test_anthropic_messages_endpoint_accepts_prior_thinking_blocks(self):
         status, _, _ = self.request(
             "/v1/messages",
@@ -2707,7 +2622,11 @@ class HTTPServerTests(unittest.TestCase):
         self.assertEqual(second["stop_reason"], "end_turn")
         self.assertEqual(second["content"][-1]["text"], "Finished after the tool result.")
 
-    def test_claude_code_uses_compact_session_scoped_agent_cache_lane(self):
+    @patch.dict(
+        "os.environ",
+        {"MACHBOOST_ANTHROPIC_TOOL_LIMIT": "12", "MACHBOOST_COMPACT_AGENT_PROMPTS": "1"},
+    )
+    def test_claude_code_can_opt_in_to_a_compact_agent_prompt(self):
         payload = {
             "model": "qwen2.5-vl:3b",
             "system": [
