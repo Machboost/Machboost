@@ -157,6 +157,11 @@ final class MachBoostUITests: XCTestCase {
 
         let load = app.buttons["load-resident-model"]
         XCTAssertTrue(load.waitForExistence(timeout: 3))
+        // The button can start below the fold at a small remembered window size.
+        let page = app.scrollViews.containing(.button, identifier: "load-resident-model").firstMatch
+        for _ in 0..<10 where !load.isHittable {
+            page.scroll(byDeltaX: 0, deltaY: -150)
+        }
         load.click()
 
         XCTAssertTrue(app.staticTexts["Resident model ready"].waitForExistence(timeout: 3))
