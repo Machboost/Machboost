@@ -77,6 +77,7 @@ from .batching import (
     validate_max_batch,
 )
 from .scheduler import ReplicaPool, RequestAdmissionError
+from .tool_calls import ToolAwareTextStream, extract_tool_calls
 from .team import (
     TeamAccessError,
     TeamAdmissionController,
@@ -3389,7 +3390,9 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
                 self.send_json(body)
                 return
             result = routed
-            content, tool_calls = result_content_and_tool_calls(result)
+            content, tool_calls = result_content_and_tool_calls(
+                result, options.get("_tools") or ()
+            )
             self.remember_exchange(
                 memory_context,
                 workspace,
@@ -3476,7 +3479,7 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
                 }
             )
 
-        tool_stream = ToolAwareTextStream(emit, emit_tool)
+        tool_stream = ToolAwareTextStream(emit, emit_tool, tools=options.get("_tools"))
 
         try:
             result = self.run_traced_operation(
@@ -3525,7 +3528,9 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
                 {"request_id": request_id, "error": str(exc), "done": True}
             )
             return
-        content, tool_calls = result_content_and_tool_calls(result)
+        content, tool_calls = result_content_and_tool_calls(
+            result, options.get("_tools") or ()
+        )
         self.remember_exchange(
             memory_context,
             workspace,
@@ -3908,7 +3913,9 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
                 ),
                 input_data=prepared.messages,
             )
-            content, tool_calls = result_content_and_tool_calls(result)
+            content, tool_calls = result_content_and_tool_calls(
+                result, prepared.options.get("_tools") or ()
+            )
             self.remember_exchange(
                 prepared.memory,
                 prepared.workspace,
@@ -3987,7 +3994,7 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
                 logprobs=[],
             )
 
-        tool_stream = ToolAwareTextStream(emit)
+        tool_stream = ToolAwareTextStream(emit, tools=prepared.options.get("_tools"))
 
         try:
             result = self.run_traced_operation(
@@ -4022,7 +4029,9 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
             )
             return
 
-        content, tool_calls = result_content_and_tool_calls(result)
+        content, tool_calls = result_content_and_tool_calls(
+            result, prepared.options.get("_tools") or ()
+        )
         if remaining := stream_remainder(content, streamed_text):
             emit(remaining)
         completed = response_body(
@@ -4238,7 +4247,9 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
                 ),
                 input_data=prepared.messages,
             )
-            content, tool_calls = result_content_and_tool_calls(result)
+            content, tool_calls = result_content_and_tool_calls(
+                result, prepared.options.get("_tools") or ()
+            )
             suppressed = [
                 call for call in tool_calls if tool_call_signature(call) in repeated_calls
             ]
@@ -4400,7 +4411,7 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
             )
             event("content_block_stop", index=index)
 
-        tool_stream = ToolAwareTextStream(emit, emit_tool)
+        tool_stream = ToolAwareTextStream(emit, emit_tool, tools=prepared.options.get("_tools"))
 
         try:
             result = self.run_traced_operation(
@@ -4430,7 +4441,9 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
             event("error", error={"type": "api_error", "message": str(exc)})
             return
 
-        content, tool_calls = result_content_and_tool_calls(result)
+        content, tool_calls = result_content_and_tool_calls(
+            result, prepared.options.get("_tools") or ()
+        )
         final_suppressed = [
             call for call in tool_calls if tool_call_signature(call) in repeated_calls
         ]
@@ -4500,7 +4513,7 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
                     context=prepared.context, cancel_event=cancel_event),
                 input_data=messages,
             )
-            summary, calls = result_content_and_tool_calls(result)
+            summary, calls = result_content_and_tool_calls(result, ())
             if calls or not summary.strip() or result.done_reason != "stop":
                 raise ValueError("compaction failed: invalid summary; original conversation is unchanged")
             usage = usage_from_result(result)
@@ -4628,7 +4641,9 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
                 user_text=user_query,
                 assistant_text=result.text,
             )
-            content, tool_calls = result_content_and_tool_calls(result)
+            content, tool_calls = result_content_and_tool_calls(
+                result, options.get("_tools") or ()
+            )
             message: dict[str, Any] = {
                 "role": "assistant",
                 "content": content if content else None,
@@ -4720,7 +4735,7 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
                 }
             )
 
-        tool_stream = ToolAwareTextStream(emit)
+        tool_stream = ToolAwareTextStream(emit, tools=options.get("_tools"))
 
         try:
             result = self.run_traced_operation(
@@ -4773,7 +4788,9 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
             self.wfile.write(b"data: [DONE]\n\n")
             self.wfile.flush()
             return
-        content, tool_calls = result_content_and_tool_calls(result)
+        content, tool_calls = result_content_and_tool_calls(
+            result, options.get("_tools") or ()
+        )
         self.remember_exchange(
             memory_context,
             workspace,
@@ -5932,529 +5949,14 @@ def inject_system_instruction(
     return result
 
 
-_TOOL_CALL_TAG = re.compile(
-    r"<tool_call\b(?P<attributes>[^>]*)>(?P<body>.*?)</tool_call>",
-    flags=re.S | re.I,
-)
-_GEMMA_TOOL_CALL_TAG = re.compile(
-    r"<\|tool_call>\s*call:(?P<name>[A-Za-z_][\w.-]*)\s*"
-    r"(?P<arguments>\{.*?\})\s*<tool_call\|>",
-    flags=re.S | re.I,
-)
-_ATEM_CALLS_TAG = re.compile(
-    r"<atem:function_calls>(?P<body>.*?)</atem:function_calls>",
-    flags=re.S | re.I,
-)
-_ATEM_INVOKE_TAG = re.compile(
-    r"<atem:invoke\s+name=([\"'])(?P<name>.*?)\1\s*>(?P<body>.*?)</atem:invoke>",
-    flags=re.S | re.I,
-)
-_ATEM_PARAMETER_TAG = re.compile(
-    r"<atem:parameter\s+name=([\"'])(?P<name>.*?)\1\s*>(?P<body>.*?)</atem:parameter>",
-    flags=re.S | re.I,
-)
-
-
-def _tool_call_attribute(attributes: str, name: str) -> Any:
-    match = re.search(
-        rf"\b{re.escape(name)}\s*=\s*([\"'])(.*?)\1",
-        attributes,
-        flags=re.S | re.I,
-    )
-    if match:
-        return match.group(2)
-    match = re.search(rf"\b{re.escape(name)}\s*=\s*", attributes, flags=re.I)
-    if not match:
-        return None
-    candidate = attributes[match.end() :].strip()
-    if not candidate:
-        return None
-    try:
-        value, _ = json.JSONDecoder().raw_decode(candidate)
-        return value
-    except json.JSONDecodeError:
-        return candidate.split()[0]
-
-
-def _normalized_tool_call(value: Any, *, fallback_name: str = "") -> dict[str, Any] | None:
-    function = value.get("function") if isinstance(value, dict) else None
-    function = function if isinstance(function, dict) else value
-    if not isinstance(function, dict):
-        return None
-    name = str(function.get("name") or fallback_name).strip().strip("\"'")
-    name = name.split("<|", 1)[0].strip()
-    if re.fullmatch(r"[A-Za-z_][\w.-]*", name) is None:
-        return None
-    arguments = function.get("arguments") or {}
-    if isinstance(arguments, str):
-        argument_text = arguments
-    else:
-        argument_text = json.dumps(arguments, separators=(",", ":"), ensure_ascii=True)
-    identifier = value.get("id") if isinstance(value, dict) else None
-    return {
-        "id": str(identifier or f"call_{uuid.uuid4().hex[:24]}"),
-        "type": "function",
-        "function": {"name": name, "arguments": argument_text},
-    }
-
-
-def _atem_value(raw: str) -> Any:
-    candidate = raw.strip()
-    if not candidate:
-        return ""
-    try:
-        return json.loads(candidate)
-    except json.JSONDecodeError:
-        return candidate
-
-
-class _GemmaValueParser:
-    """Parse Gemma's delimiter-safe tool argument notation."""
-
-    string_delimiter = '<|"|>'
-
-    def __init__(self, text: str) -> None:
-        self.text = text
-        self.index = 0
-
-    def parse(self) -> Any:
-        value = self._value()
-        self._whitespace()
-        if self.index != len(self.text):
-            raise ValueError("unexpected trailing Gemma tool arguments")
-        return value
-
-    def _value(self) -> Any:
-        self._whitespace()
-        if self.text.startswith(self.string_delimiter, self.index):
-            return self._delimited_string()
-        if self._current() == "{":
-            return self._object()
-        if self._current() == "[":
-            return self._array()
-        if self._current() == '"':
-            value, consumed = json.JSONDecoder().raw_decode(self.text[self.index :])
-            self.index += consumed
-            return value
-        return self._scalar()
-
-    def _object(self) -> dict[str, Any]:
-        self._consume("{")
-        result: dict[str, Any] = {}
-        self._whitespace()
-        if self._current() == "}":
-            self.index += 1
-            return result
-        while True:
-            key = self._key()
-            self._whitespace()
-            self._consume(":")
-            result[key] = self._value()
-            self._whitespace()
-            current = self._current()
-            if current == "}":
-                self.index += 1
-                return result
-            self._consume(",")
-
-    def _array(self) -> list[Any]:
-        self._consume("[")
-        result: list[Any] = []
-        self._whitespace()
-        if self._current() == "]":
-            self.index += 1
-            return result
-        while True:
-            result.append(self._value())
-            self._whitespace()
-            current = self._current()
-            if current == "]":
-                self.index += 1
-                return result
-            self._consume(",")
-
-    def _key(self) -> str:
-        self._whitespace()
-        if self.text.startswith(self.string_delimiter, self.index):
-            return self._delimited_string()
-        if self._current() == '"':
-            value, consumed = json.JSONDecoder().raw_decode(self.text[self.index :])
-            self.index += consumed
-            return str(value)
-        start = self.index
-        while self.index < len(self.text) and self.text[self.index] != ":":
-            self.index += 1
-        key = self.text[start : self.index].strip()
-        if not key:
-            raise ValueError("Gemma tool argument key is empty")
-        return key
-
-    def _delimited_string(self) -> str:
-        self.index += len(self.string_delimiter)
-        end = self.text.find(self.string_delimiter, self.index)
-        if end < 0:
-            raise ValueError("unterminated Gemma tool string")
-        value = self.text[self.index : end]
-        self.index = end + len(self.string_delimiter)
-        return value
-
-    def _scalar(self) -> Any:
-        start = self.index
-        while self.index < len(self.text) and self.text[self.index] not in ",]}":
-            self.index += 1
-        raw = self.text[start : self.index].strip()
-        if not raw:
-            raise ValueError("Gemma tool argument value is empty")
-        lowered = raw.lower()
-        if lowered == "true":
-            return True
-        if lowered == "false":
-            return False
-        if lowered in {"null", "none"}:
-            return None
-        try:
-            return int(raw)
-        except ValueError:
-            try:
-                return float(raw)
-            except ValueError:
-                return raw
-
-    def _current(self) -> str:
-        return self.text[self.index] if self.index < len(self.text) else ""
-
-    def _consume(self, expected: str) -> None:
-        self._whitespace()
-        if not self.text.startswith(expected, self.index):
-            raise ValueError(f"expected {expected!r} in Gemma tool arguments")
-        self.index += len(expected)
-
-    def _whitespace(self) -> None:
-        while self.index < len(self.text) and self.text[self.index].isspace():
-            self.index += 1
-
-
-def _gemma_tool_calls(raw: str) -> list[dict[str, Any]]:
-    calls: list[dict[str, Any]] = []
-    for match in _GEMMA_TOOL_CALL_TAG.finditer(raw):
-        try:
-            arguments = _GemmaValueParser(match.group("arguments")).parse()
-        except (TypeError, ValueError, json.JSONDecodeError):
-            continue
-        if not isinstance(arguments, dict):
-            continue
-        call = _normalized_tool_call(
-            {"name": match.group("name"), "arguments": arguments}
-        )
-        if call is not None:
-            calls.append(call)
-    return calls
-
-
-def _atem_tool_calls(raw: str) -> list[dict[str, Any]]:
-    calls: list[dict[str, Any]] = []
-    for block in _ATEM_CALLS_TAG.finditer(raw):
-        for invoke in _ATEM_INVOKE_TAG.finditer(block.group("body") or ""):
-            arguments = {
-                parameter.group("name"): _atem_value(parameter.group("body") or "")
-                for parameter in _ATEM_PARAMETER_TAG.finditer(
-                    invoke.group("body") or ""
-                )
-            }
-            call = _normalized_tool_call(
-                {"name": invoke.group("name"), "arguments": arguments}
-            )
-            if call is not None:
-                calls.append(call)
-    return calls
-
-
-def extract_tool_calls(text: str) -> tuple[str, list[dict[str, Any]]]:
-    raw = str(text or "")
-    tagged = list(_TOOL_CALL_TAG.finditer(raw))
-    gemma_tagged = list(_GEMMA_TOOL_CALL_TAG.finditer(raw))
-    wrapper_names = re.findall(
-        r"\bassistant\s+to\s*=\s*([A-Za-z_][\w.-]*)",
-        raw,
-        flags=re.I,
-    )
-    calls = [*_atem_tool_calls(raw), *_gemma_tool_calls(raw)]
-
-    for index, match in enumerate(tagged):
-        attributes = match.group("attributes") or ""
-        body = (match.group("body") or "").strip()
-        attribute_name = str(_tool_call_attribute(attributes, "name") or "").strip()
-        fallback_name = attribute_name or (
-            wrapper_names[index] if index < len(wrapper_names) else ""
-        )
-        attribute_arguments = _tool_call_attribute(attributes, "arguments")
-        value: Any = None
-        if body:
-            try:
-                value = json.loads(body)
-            except json.JSONDecodeError:
-                value = None
-        if value is None and fallback_name:
-            value = {"name": fallback_name, "arguments": attribute_arguments or {}}
-        call = _normalized_tool_call(value, fallback_name=fallback_name)
-        if call is not None:
-            calls.append(call)
-
-    direct_payload = False
-    if not tagged and not gemma_tagged and not calls:
-        candidate = raw.strip()
-        if candidate.startswith("```"):
-            candidate = re.sub(r"^```(?:json)?\s*|\s*```$", "", candidate, flags=re.I)
-        try:
-            value = json.loads(candidate)
-        except json.JSONDecodeError:
-            value = None
-        values: list[Any] = []
-        if isinstance(value, dict) and ("name" in value or "function" in value):
-            values = [value]
-        elif isinstance(value, list) and all(
-            isinstance(item, dict) and ("name" in item or "function" in item)
-            for item in value
-        ):
-            values = value
-        for item in values:
-            call = _normalized_tool_call(item)
-            if call is not None:
-                calls.append(call)
-        direct_payload = bool(calls)
-
-    if direct_payload:
-        return "", calls
-    content = _ATEM_CALLS_TAG.sub("", raw)
-    content = _TOOL_CALL_TAG.sub("", content)
-    content = _GEMMA_TOOL_CALL_TAG.sub("", content)
-    content = re.sub(
-        r"<\|start\|>assistant(?:\s+to\s*=\s*[A-Za-z_][\w.-]*)?<\|message\|>",
-        "",
-        content,
-        flags=re.I,
-    )
-    content = re.sub(
-        r"^\s*(?:assistant\s+)?to\s*=\s*[A-Za-z_][\w.-]*"
-        r"(?:<\|message\|>)?\s*",
-        "",
-        content,
-        flags=re.I,
-    )
-    content = re.sub(
-        r"<\|(?:start|message|end|call|channel|eom|eot|tool_response)\|?>",
-        "",
-        content,
-        flags=re.I,
-    )
-    content = re.sub(r"<(?:turn|end_turn)\|>", "", content, flags=re.I)
-    content = re.sub(r"<tool_call\b[^>]*(?:>.*)?$", "", content, flags=re.S | re.I)
-    content = re.sub(r"<\|tool_call>.*$", "", content, flags=re.S | re.I)
-    content = re.sub(
-        r"<(?:atem:)?(?:function_calls|invoke|parameter)\b[^>]*(?:>.*)?$",
-        "",
-        content,
-        flags=re.S | re.I,
-    )
-    return content.strip(), calls
-
-
-class ToolAwareTextStream:
-    """Consume protocol fragments once; never reparse already-emitted prose."""
-
-    _tool_markers = {
-        "<tool_call": "</tool_call>",
-        "<atem:function_calls>": "</atem:function_calls>",
-        "<|tool_call>": "<tool_call|>",
-    }
-    _tool_response_markers = ("<|tool_response>", "<|tool_response|>")
-    _bare_control_markers = ("<turn|>", "<end_turn|>")
-
-    def __init__(
-        self,
-        emit: Callable[[str], None],
-        emit_tool: Optional[Callable[[dict[str, Any]], None]] = None,
-    ) -> None:
-        self.emit = emit
-        self.emit_tool = emit_tool
-        self._parts: list[str] = []
-        self._pending = ""
-        self._space = ""
-        self._initial = True
-        self._deferred_json = False
-        self._tool_end: Optional[str] = None
-        self._tool_search_from = 0
-        self.calls: list[dict[str, Any]] = []
-
-    @property
-    def visible(self) -> str:
-        return "".join(self._parts)
-
-    def _prose(self, text: str) -> None:
-        text = self._space + text
-        if not self._parts:
-            text = text.lstrip()
-        ready = text.rstrip()
-        self._space = text[len(ready):]
-        if ready:
-            self._parts.append(ready)
-            self.emit(ready)
-
-    def feed(self, text: str) -> None:
-        if not text or self._deferred_json:
-            return
-        self._pending += text
-        while self._pending:
-            if self._tool_end:
-                end = self._pending.lower().find(self._tool_end, self._tool_search_from)
-                if end < 0:
-                    self._tool_search_from = max(0, len(self._pending) - len(self._tool_end))
-                    return
-                end += len(self._tool_end)
-                _, calls = extract_tool_calls(self._pending[:end])
-                self._pending = self._pending[end:]
-                self._tool_end = None
-                self._tool_search_from = 0
-                for call in calls:
-                    if self.emit_tool is not None:
-                        try:
-                            arguments = json.loads(call["function"]["arguments"])
-                        except (TypeError, ValueError):
-                            continue
-                        if not isinstance(arguments, dict):
-                            continue
-                        self.emit_tool(call)
-                        self.calls.append(call)
-                continue
-
-            if self._initial:
-                self._pending = self._pending.lstrip()
-                if not self._pending:
-                    return
-                lower = self._pending.lower()
-                # JSON calls are ambiguous until complete, but ordinary fenced
-                # source code should stream as soon as its language is known.
-                json_candidate = lower[0] in "{["
-                if lower.startswith("`"):
-                    if "```".startswith(lower):
-                        return
-                    if lower.startswith("```"):
-                        if "\n" not in lower:
-                            return
-                        language, body = lower[3:].split("\n", 1)
-                        if not language.strip() and not body.strip():
-                            return
-                        json_candidate = language.strip() == "json" or (
-                            not language.strip() and body.lstrip().startswith(("{", "["))
-                        )
-                if json_candidate:
-                    self._deferred_json = True
-                    self._pending = ""
-                    return
-                short_role = (
-                    "assistant".startswith(lower)
-                    or (lower.startswith("assistant ") and (
-                        "to=".startswith(lower[len("assistant "):])
-                        or lower[len("assistant "):].startswith("to=")
-                    ))
-                    or "to=".startswith(lower)
-                    or lower.startswith("to=")
-                )
-                if short_role:
-                    marker = lower.find("<|message|>")
-                    if marker >= 0:
-                        self._pending = self._pending[marker + len("<|message|>"):]
-                        self._initial = False
-                        continue
-                    if len(lower) < 256:
-                        return
-                self._initial = False
-
-            marker = self._pending.find("<")
-            if marker < 0:
-                self._prose(self._pending)
-                self._pending = ""
-                return
-            if marker:
-                self._prose(self._pending[:marker])
-                self._pending = self._pending[marker:]
-            lower = self._pending.lower()
-            matched_response_marker = next(
-                (
-                    marker
-                    for marker in self._tool_response_markers
-                    if lower.startswith(marker)
-                ),
-                None,
-            )
-            if matched_response_marker is not None:
-                self._pending = self._pending[len(matched_response_marker):]
-                continue
-            matched_bare_marker = next(
-                (
-                    marker
-                    for marker in self._bare_control_markers
-                    if lower.startswith(marker)
-                ),
-                None,
-            )
-            if matched_bare_marker is not None:
-                self._pending = self._pending[len(matched_bare_marker):]
-                continue
-            for start, end in self._tool_markers.items():
-                if lower.startswith(start):
-                    self._tool_end = end
-                    break
-            if self._tool_end:
-                continue
-            if any(
-                start.startswith(lower)
-                for start in (
-                    *self._tool_markers,
-                    *self._tool_response_markers,
-                    *self._bare_control_markers,
-                    "<|",
-                )
-            ):
-                return
-            if lower.startswith("<|"):
-                end = lower.find("|>")
-                if end < 0:
-                    return
-                control = lower[:end + 2]
-                self._pending = self._pending[end + 2:]
-                if control == "<|start|>":
-                    self._initial = True
-                continue
-            # Ordinary HTML, comparisons, and code are not tool protocol.
-            self._prose("<")
-            self._pending = self._pending[1:]
-
-    def remaining_calls(self, final: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        def key(call: dict[str, Any]) -> tuple[str, str]:
-            function = call.get("function") or {}
-            arguments = function.get("arguments") or "{}"
-            try:
-                arguments = json.dumps(json.loads(arguments), sort_keys=True)
-            except (TypeError, ValueError):
-                pass
-            return str(function.get("name") or ""), str(arguments)
-
-        emitted = [key(call) for call in self.calls]
-        remaining = []
-        for call in final:
-            signature = key(call)
-            if signature in emitted:
-                emitted.remove(signature)
-            else:
-                remaining.append(call)
-        return remaining
-
-
 def result_content_and_tool_calls(
     result: GenerationResult,
+    tools: Optional[Sequence[dict[str, Any]]] = None,
 ) -> tuple[str, list[dict[str, Any]]]:
-    content, extracted_calls = extract_tool_calls(result.text)
+    """Return visible text and tool calls. An empty tools list disables parsing."""
+    if tools is not None and not tools and not result.tool_calls:
+        return str(result.text or ""), []
+    content, extracted_calls = extract_tool_calls(result.text, tools or None)
     if not result.tool_calls:
         return content, extracted_calls
     calls: list[dict[str, Any]] = []
