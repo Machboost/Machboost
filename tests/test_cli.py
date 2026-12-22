@@ -1205,6 +1205,7 @@ class CLITests(unittest.TestCase):
             replicas=3,
             max_queue=12,
             queue_timeout=7.5,
+            max_batch=None,
             api_token="secret",
             require_auth=True,
             team_store=None,
