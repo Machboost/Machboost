@@ -8,7 +8,7 @@ from pathlib import Path
 import threading
 from typing import Any, Iterable, Optional, Protocol, Sequence
 
-from .models import cached_repo_path
+from .models import cached_repo_path, ollama_model_bytes
 
 
 MAX_MODELS_ENV = "MACHBOOST_MAX_MODELS"
@@ -61,7 +61,10 @@ class MemoryAwareResidency:
         self.memory_bytes = _memory_budget() if memory_bytes is None else int(memory_bytes)
 
     def size_of(self, repositories: Iterable[str]) -> int:
-        return sum(_weight_bytes(cached_repo_path(name)) for name in repositories)
+        return sum(
+            _weight_bytes(cached_repo_path(name)) or ollama_model_bytes(name)
+            for name in repositories
+        )
 
     def place(self, residents: Sequence[Resident], incoming_bytes: int) -> Placement:
         remaining = list(residents)
