@@ -6,6 +6,8 @@ import inspect
 from dataclasses import asdict, dataclass
 from typing import Any, Callable, Iterable, Optional, Sequence
 
+from machboost.model_trust import refuse_repository_code
+
 
 @dataclass(frozen=True)
 class DFlashRunStats:
@@ -86,6 +88,9 @@ class DFlashAccelerator:
                 "DFlash decoding requires `pip install machboost[dflash]`."
             ) from exc
 
+        for repository in (model_name, draft_model):
+            if repository:
+                refuse_repository_code(repository)
         runtime_context = _build_runtime_context_compat(
             build_offline_runtime_context,
             verify_mode=verify_mode,
