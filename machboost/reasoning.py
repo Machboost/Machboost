@@ -73,12 +73,16 @@ def _literal_response_marker(value: Any) -> Optional[str]:
 class ThinkingStreamSplitter:
     """Separate model reasoning markers without leaking partial tags."""
 
+    HARMONY_MARKERS = ("<|channel|>analysis<|message|>", "<|end|>")
     DEFAULT_MARKERS = (
         ("<|channel>thought", "<channel|>"),
         ("<think>", "</think>"),
         ("<|START_THINKING|>", "<|END_THINKING|>"),
+        HARMONY_MARKERS,
     )
     CONTENT_MARKERS = (
+        "<|start|>assistant<|channel|>final<|message|>",
+        "<|channel|>final<|message|>",
         "<|start|>assistant to=user<|message|>",
         "<|start|>assistant<|message|>",
         "assistant to=user<|message|>",
@@ -105,7 +109,11 @@ class ThinkingStreamSplitter:
         markers.extend(pair for pair in self.DEFAULT_MARKERS if pair not in markers)
         self.markers = tuple(markers)
         self.open_markers = tuple(pair[0] for pair in self.markers)
-        self.close_markers = tuple(pair[1] for pair in self.markers)
+        # Harmony ends every message the same way, so its end marker only closes
+        # reasoning that a harmony header opened.
+        self.close_markers = tuple(
+            pair[1] for pair in self.markers if pair != self.HARMONY_MARKERS
+        )
         self.in_thinking = starts_in_thinking
         self.thinking_done = False
         self.buffer = ""
@@ -154,6 +162,8 @@ class ThinkingStreamSplitter:
                 content.append(self._clean_content(self.buffer[:index]))
             self.buffer = self.buffer[index + len(marker) :].lstrip("\n")
             self.in_thinking = True
+            if marker == self.HARMONY_MARKERS[0]:
+                self.close_markers = (self.HARMONY_MARKERS[1],)
 
         return ThinkingDelta("".join(reasoning), "".join(content))
 
