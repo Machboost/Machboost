@@ -241,9 +241,9 @@ class BatchedAcceleratorTests(unittest.TestCase):
         accelerator = self.accelerator()
         backend = accelerator.engine.backend
         text, _ = accelerator.generate_chat(
-            [{"role": "user", "content": "@"}], max_tokens=1_000_000, stop_strings=["F"]
+            [{"role": "user", "content": "@"}], max_tokens=1_000_000, stop_strings=["Z"]
         )
-        self.assertNotIn("F", text)
+        self.assertEqual(text, "VWXY")
         deadline = time.monotonic() + 5
         while not backend.removed and time.monotonic() < deadline:
             time.sleep(0.005)
