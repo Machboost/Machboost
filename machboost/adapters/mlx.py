@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import copy
 import importlib
+import re
 import time
 from typing import Any, Callable, Iterable, Optional, Sequence, Tuple
 
@@ -26,6 +27,43 @@ def _embedding_layer(model):
             if callable(layer):
                 return layer
     return None
+
+
+_KV_WEIGHT = re.compile(
+    r"(?:^|\.)layers\.(\d+)\.self_attn\.(?:k_proj|v_proj|k_norm|v_norm)\."
+)
+
+
+def _drop_shared_kv_weights(weights: dict, first_shared_layer: int) -> dict:
+    """Remove KV weights for layers that reuse an earlier layer's KV states."""
+    if first_shared_layer <= 0:
+        return weights
+    return {
+        key: value
+        for key, value in weights.items()
+        if (match := _KV_WEIGHT.search(key)) is None
+        or int(match.group(1)) < first_shared_layer
+    }
+
+
+def _patch_gemma4_sanitize() -> None:
+    """mlx-lm omits shared-layer KV modules but does not drop their weights."""
+    try:
+        model_class = importlib.import_module("mlx_lm.models.gemma4_text").Model
+    except (ImportError, AttributeError):
+        return
+    original = model_class.sanitize
+    if getattr(original, "_machboost_shared_kv", False):
+        return
+
+    def sanitize(self, weights):
+        first_shared = self.args.num_hidden_layers - self.args.num_kv_shared_layers
+        if self.args.num_kv_shared_layers > 0:
+            weights = _drop_shared_kv_weights(weights, first_shared)
+        return original(self, weights)
+
+    sanitize._machboost_shared_kv = True
+    model_class.sanitize = sanitize
 
 
 @dataclass(frozen=True)
@@ -100,6 +138,7 @@ class MLXCausalLMService:
         except ImportError as exc:
             raise ImportError("Install MLX support with `pip install machboost[mlx]`.") from exc
 
+        _patch_gemma4_sanitize()
         model, tokenizer = load(
             model_name_or_path,
             tokenizer_config=tokenizer_config,
