@@ -418,7 +418,9 @@ class MLXCausalLMService:
                 if token not in stop_set and first_token_at is None:
                     first_token_at = time.perf_counter()
                 text = str(getattr(response, "text", "") or "")
-                if on_text is not None and text:
+                # Only the closing response excludes its own token from the text.
+                closing = getattr(response, "finish_reason", None) is not None
+                if on_text is not None and text and (closing or token not in stop_set):
                     on_text(text)
                 if token in stop_set:
                     break
