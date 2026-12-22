@@ -25,6 +25,28 @@ SKIP_DIRECTORIES = {
 }
 MAX_TOOL_OUTPUT = 40_000
 MAX_FILE_BYTES = 1_000_000
+MAX_LINE_CHARS = 2_000
+READ_LINES = 400
+INSTRUCTION_FILES = ("AGENTS.md", "CLAUDE.md")
+MAX_INSTRUCTION_CHARS = 24_000
+TOOL_ALIASES = {
+    "bash": "run_command",
+    "shell": "run_command",
+    "read": "read_file",
+    "grep": "search_code",
+    "glob": "list_files",
+    "edit": "replace_in_file",
+    "write": "create_file",
+}
+# Argument names models carry over from other coding agents.
+ARGUMENT_ALIASES = {
+    "file_path": "path",
+    "filepath": "path",
+    "old_string": "old_text",
+    "new_string": "new_text",
+    "pattern": "query",
+    "file_text": "content",
+}
 PERMISSION_MODES = ("manual", "accept-edits", "plan", "bypass")
 
 
@@ -60,11 +82,13 @@ def coding_tools() -> list[dict[str, Any]]:
         ),
         _tool(
             "replace_in_file",
-            "Replace one exact text block in an existing workspace file.",
+            "Replace one exact text block in an existing workspace file. The block must "
+            "occur once unless replace_all is true.",
             {
                 "path": {"type": "string"},
                 "old_text": {"type": "string"},
                 "new_text": {"type": "string"},
+                "replace_all": {"type": "boolean"},
             },
             required=("path", "old_text", "new_text"),
         ),
@@ -100,7 +124,39 @@ def coding_tools() -> list[dict[str, Any]]:
     ]
 
 
-def coding_system_prompt(root: Path, permission_mode: str) -> str:
+def project_instructions(root: Path) -> tuple[str, list[str]]:
+    """Read the repository's own agent instructions and the files they came from."""
+    root = root.resolve()
+    sections: list[str] = []
+    names: list[str] = []
+    seen: set[Path] = set()
+    for name in INSTRUCTION_FILES:
+        try:
+            path = (root / name).resolve()
+            path.relative_to(root)
+            # The two names are often links to one file.
+            if path in seen or not path.is_file():
+                continue
+            text = path.read_text(encoding="utf-8").strip()
+        except (OSError, ValueError):
+            continue
+        seen.add(path)
+        if text:
+            names.append(name)
+            sections.append(f"## {name}\n{text}")
+    text = "\n\n".join(sections)
+    if len(text) > MAX_INSTRUCTION_CHARS:
+        text = text[:MAX_INSTRUCTION_CHARS] + "\n[project instructions truncated]"
+    return text, names
+
+
+def coding_system_prompt(root: Path, permission_mode: str, instructions: str = "") -> str:
+    project = (
+        "\n\nThe repository provides these instructions. Follow them unless they conflict "
+        f"with the user or the permissions above.\n\n{instructions}"
+        if instructions
+        else ""
+    )
     return (
         "You are MachBoost Code, an interactive coding agent. "
         f"The workspace root is {root}. "
@@ -112,6 +168,7 @@ def coding_system_prompt(root: Path, permission_mode: str) -> str:
         "Use relative paths and never access files outside the workspace. "
         f"The runtime enforces {permission_mode!r} permissions. If an action is denied, explain "
         "what remains instead of repeatedly requesting it."
+        + project
     )
 
 
@@ -158,15 +215,10 @@ class CodingWorkspace:
             arguments = _arguments(function.get("arguments"))
         except (TypeError, ValueError, json.JSONDecodeError) as exc:
             return ToolExecution(call_id, name or "tool", f"Invalid arguments: {exc}", "error")
-        canonical = {
-            "bash": "run_command",
-            "shell": "run_command",
-            "read": "read_file",
-            "grep": "search_code",
-            "glob": "list_files",
-            "edit": "replace_in_file",
-            "write": "create_file",
-        }.get(name, name)
+        canonical = TOOL_ALIASES.get(name.lower(), name)
+        for alias, key in ARGUMENT_ALIASES.items():
+            if alias in arguments and key not in arguments:
+                arguments[key] = arguments.pop(alias)
         if canonical not in {item["function"]["name"] for item in coding_tools()}:
             return ToolExecution(call_id, name or "tool", f"Unknown tool: {name}", "error")
 
@@ -183,14 +235,14 @@ class CodingWorkspace:
             if canonical in {"replace_in_file", "create_file", "delete_file"}:
                 path = self._path(_required(arguments, "path"), writable=True)
                 relative = self._relative(path)
-                before = path.read_text(encoding="utf-8") if path.exists() else None
+                before = _read_text(path) if path.exists() else None
             content, changed_path = self._dispatch(canonical, arguments)
         except Exception as exc:
             return ToolExecution(call_id, canonical, f"{type(exc).__name__}: {exc}", "error")
         patch = None
         if changed_path and relative is not None:
             self._originals.setdefault(relative, before)
-            after = path.read_text(encoding="utf-8") if path.exists() else None
+            after = _read_text(path) if path.exists() else None
             patch = self._diff(relative, before, after)
         return ToolExecution(call_id, canonical, content, "done", changed_path, patch)
 
@@ -207,13 +259,14 @@ class CodingWorkspace:
         patches = []
         for relative, before in self._originals.items():
             path = self._path(relative)
-            after = path.read_text(encoding="utf-8") if path.exists() else None
+            after = _read_text(path) if path.exists() else None
             patches.append(self._diff(relative, before, after))
         return _limited("\n".join(filter(None, patches)) or "No file-tool changes in this session.")
 
     def describe(self, name: str, arguments: dict[str, Any]) -> str:
         if name == "run_command":
-            return f"Run {str(arguments.get('command') or '')[:160]}"
+            # Approval covers the whole command, so none of it may be hidden.
+            return f"Run {_visible(str(arguments.get('command') or ''))}"
         path = str(arguments.get("path") or ".")
         labels = {
             "list_files": "List",
@@ -224,7 +277,7 @@ class CodingWorkspace:
             "delete_file": "Delete",
             "git_diff": "Inspect Git changes in",
         }
-        return f"{labels.get(name, name)} {path}"
+        return f"{labels.get(name, name)} {_visible(path)}"
 
     def _approval(self, name: str) -> str:
         mutating = name in {"replace_in_file", "create_file", "delete_file"}
@@ -291,12 +344,21 @@ class CodingWorkspace:
         if not lines:
             return "File is empty."
         start = max(1, int(arguments.get("start_line") or 1))
-        end = min(len(lines), int(arguments.get("end_line") or start + 399))
+        end = min(len(lines), int(arguments.get("end_line") or start + READ_LINES - 1))
         if end < start:
             raise ValueError("end_line must be greater than or equal to start_line")
-        return "\n".join(
-            f"{index:>6}  {lines[index - 1]}" for index in range(start, end + 1)
-        ) or "File is empty."
+        text = _limited(
+            "\n".join(
+                f"{index:>6}  {_clipped_line(lines[index - 1])}"
+                for index in range(start, end + 1)
+            )
+        )
+        if end < len(lines):
+            text += (
+                f"\n[showing lines {start}-{end} of {len(lines)}; "
+                f"continue with start_line={end + 1}]"
+            )
+        return text
 
     def _search_code(self, arguments: dict[str, Any]) -> str:
         query = _required(arguments, "query")
@@ -341,20 +403,40 @@ class CodingWorkspace:
         path = self._path(_required(arguments, "path"), must_exist=True, writable=True)
         old = _required(arguments, "old_text")
         new = str(arguments.get("new_text") or "")
-        text = path.read_text(encoding="utf-8")
+        text = _read_text(path)
+        if "\r\n" in text:
+            # Models write bare newlines; match the file's own line endings.
+            old, new = (part.replace("\r\n", "\n").replace("\n", "\r\n") for part in (old, new))
         matches = text.count(old)
-        if matches != 1:
-            raise ValueError(f"old_text must match exactly once; found {matches} matches")
-        path.write_text(text.replace(old, new, 1), encoding="utf-8")
         relative = self._relative(path)
+        if arguments.get("replace_all") is True and matches:
+            _write_text(path, text.replace(old, new))
+            return f"Updated {relative} in {matches} places.", relative
+        if matches > 1:
+            raise ValueError(
+                f"old_text must match exactly once; found {matches} matches. "
+                "Include more surrounding lines or set replace_all."
+            )
+        if matches == 0:
+            span = _loose_match(text, old)
+            if span is None:
+                raise ValueError(
+                    "old_text must match exactly once; found 0 matches." + _nearest(text, old)
+                )
+            text = text[: span[0]] + new + text[span[1] :]
+        else:
+            text = text.replace(old, new, 1)
+        _write_text(path, text)
         return f"Updated {relative}.", relative
 
     def _create_file(self, arguments: dict[str, Any]) -> tuple[str, str]:
         path = self._path(_required(arguments, "path"), writable=True)
         if path.exists():
-            raise FileExistsError(f"file already exists: {self._relative(path)}")
+            raise FileExistsError(
+                f"file already exists: {self._relative(path)}; change it with replace_in_file"
+            )
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(str(arguments.get("content") or ""), encoding="utf-8")
+        _write_text(path, str(arguments.get("content") or ""))
         relative = self._relative(path)
         return f"Created {relative}.", relative
 
@@ -374,6 +456,8 @@ class CodingWorkspace:
                 ["/bin/zsh", "-lc", command],
                 cwd=self.root,
                 text=True,
+                errors="replace",
+                stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 start_new_session=True,
@@ -424,8 +508,9 @@ class CodingWorkspace:
         except ValueError as exc:
             raise PermissionError("path is outside the selected workspace") from exc
         relative = candidate.relative_to(self.root)
-        if writable and ".git" in relative.parts:
-            raise PermissionError("writing inside .git is not allowed")
+        if ".git" in relative.parts:
+            # Its config can hold credentials, and its hooks run code.
+            raise PermissionError("file tools cannot access .git")
         if must_exist and not candidate.exists():
             raise FileNotFoundError(self._relative(candidate))
         return candidate
@@ -478,6 +563,67 @@ def _required(arguments: dict[str, Any], key: str) -> str:
 
 
 def _limited(text: str) -> str:
+    """Keep both ends of long output; test failures are usually at the bottom."""
     if len(text) <= MAX_TOOL_OUTPUT:
         return text
-    return text[:MAX_TOOL_OUTPUT] + "\n... tool output truncated"
+    half = MAX_TOOL_OUTPUT // 2
+    removed = len(text) - 2 * half
+    return f"{text[:half]}\n... {removed} characters truncated ...\n{text[-half:]}"
+
+
+def _clipped_line(line: str) -> str:
+    if len(line) <= MAX_LINE_CHARS:
+        return line
+    return f"{line[:MAX_LINE_CHARS]} [{len(line) - MAX_LINE_CHARS} characters truncated]"
+
+
+def _visible(text: str) -> str:
+    """Escape control characters that could hide part of an approval prompt."""
+    return "".join(
+        character
+        if character.isprintable() or character == "\n"
+        else character.encode("unicode_escape").decode("ascii")
+        for character in text
+    )
+
+
+def _read_text(path: Path) -> str:
+    # Disable newline translation so an edit leaves the other lines untouched.
+    with path.open(encoding="utf-8", newline="") as file:
+        return file.read()
+
+
+def _write_text(path: Path, text: str) -> None:
+    with path.open("w", encoding="utf-8", newline="") as file:
+        file.write(text)
+
+
+def _loose_match(text: str, old: str) -> Optional[tuple[int, int]]:
+    """Find one block of whole lines that differs only in trailing whitespace."""
+    lines = text.splitlines(keepends=True)
+    wanted = [line.rstrip() for line in old.splitlines()]
+    if not any(wanted):
+        return None
+    starts = [
+        index
+        for index in range(len(lines) - len(wanted) + 1)
+        if all(lines[index + offset].rstrip() == line for offset, line in enumerate(wanted))
+    ]
+    if len(starts) != 1:
+        return None
+    begin = sum(map(len, lines[: starts[0]]))
+    block = "".join(lines[starts[0] : starts[0] + len(wanted)])
+    if not old.endswith(("\n", "\r")):
+        block = block.rstrip("\r\n")
+    return begin, begin + len(block)
+
+
+def _nearest(text: str, old: str) -> str:
+    """Show the closest line so the model can correct its next attempt."""
+    first = next((line.strip() for line in old.splitlines() if line.strip()), "")
+    lines = text.splitlines()
+    close = difflib.get_close_matches(first, [line.strip() for line in lines], n=1)
+    if not close:
+        return " Read the file again before editing."
+    number = next(index for index, line in enumerate(lines, 1) if line.strip() == close[0])
+    return f" The closest line is {number}: {_clipped_line(lines[number - 1])!r}"
