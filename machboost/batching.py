@@ -1,0 +1,637 @@
+"""Continuous batching for resident text models.
+
+One worker thread owns the model. Requests join and leave a shared decode batch
+between steps, so concurrent chats progress together instead of queueing behind
+one another. Work that cannot be batched runs on the same thread between steps.
+"""
+
+from __future__ import annotations
+
+from collections import deque
+from concurrent.futures import Future
+from dataclasses import dataclass, field
+import os
+import queue
+import threading
+import time
+from typing import Any, Callable, Iterable, Optional, Protocol, Sequence
+
+from machboost.accelerator import Accelerator
+
+
+DEFAULT_MAX_BATCH = 16
+MAX_BATCH_LIMIT = 64
+MAX_BATCH_ENV = "MACHBOOST_MAX_BATCH"
+MEMORY_FRACTION_ENV = "MACHBOOST_BATCH_MEMORY_FRACTION"
+DEFAULT_MEMORY_FRACTION = 0.85
+CANCEL_POLL_SECONDS = 0.1
+# Rotating and recurrent caches cannot rewind, so a reusable checkpoint is kept
+# before the final role header, which chat templates may rewrite on a follow-up.
+CHECKPOINT_TAIL_TOKENS = 64
+CHECKPOINT_MIN_TOKENS = 256
+
+
+class BatchCancelled(RuntimeError):
+    """The request was cancelled before it completed."""
+
+
+def default_max_batch() -> int:
+    return validate_max_batch(os.environ.get(MAX_BATCH_ENV, DEFAULT_MAX_BATCH))
+
+
+def validate_max_batch(value: Any) -> int:
+    batch = int(value)
+    if not 1 <= batch <= MAX_BATCH_LIMIT:
+        raise ValueError(f"max batch must be between 1 and {MAX_BATCH_LIMIT}")
+    return batch
+
+
+@dataclass(frozen=True)
+class PromptCacheSettings:
+    enabled: bool = False
+    max_size: int = 8
+    max_bytes: int = 2 * 1024 * 1024 * 1024
+    namespace: str = "default"
+
+
+@dataclass(frozen=True)
+class BatchRequest:
+    prompt: tuple[int, ...]
+    max_tokens: int
+    stop_tokens: tuple[int, ...] = ()
+    generation_options: dict[str, Any] = field(default_factory=dict)
+    prompt_cache: PromptCacheSettings = PromptCacheSettings()
+
+
+@dataclass(frozen=True)
+class BatchToken:
+    token: int
+    finish_reason: Optional[str] = None
+    cached_prompt_tokens: int = 0
+
+
+class BatchBackend(Protocol):
+    """The model-specific half of the engine. Called only on the worker thread."""
+
+    def insert(self, request: BatchRequest) -> int: ...
+
+    def step(self) -> list[tuple[int, BatchToken]]: ...
+
+    def remove(self, uids: Sequence[int]) -> None: ...
+
+    def has_room(self) -> bool: ...
+
+    def reset(self) -> None: ...
+
+    def close(self) -> None: ...
+
+
+class _Submission:
+    def __init__(self, request: BatchRequest) -> None:
+        self.request = request
+        self.events: queue.SimpleQueue[BatchToken | BaseException] = queue.SimpleQueue()
+        self.cancelled = threading.Event()
+
+
+class BatchEngine:
+    """Run a backend's decode loop on a dedicated thread."""
+
+    def __init__(self, *, max_batch: int, name: str = "machboost-batch") -> None:
+        self.max_batch = validate_max_batch(max_batch)
+        self.backend: Optional[BatchBackend] = None
+        self._inbox: queue.SimpleQueue[Any] = queue.SimpleQueue()
+        self._waiting: deque[_Submission] = deque()
+        self._active: dict[int, _Submission] = {}
+        self._closed = False
+        self._lock = threading.Lock()
+        self._steps = 0
+        self._decoded = 0
+        self._peak = 0
+        self._thread = threading.Thread(target=self._loop, name=name, daemon=True)
+        self._thread.start()
+
+    def call(self, function: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        """Run a function on the model thread, between decode steps."""
+        if threading.current_thread() is self._thread:
+            return function(*args, **kwargs)
+        future: Future[Any] = Future()
+        self._post((future, function, args, kwargs))
+        return future.result()
+
+    def stream(
+        self,
+        request: BatchRequest,
+        *,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> Iterable[BatchToken]:
+        submission = _Submission(request)
+        self._post(submission)
+        finished = False
+        try:
+            while True:
+                try:
+                    event = submission.events.get(
+                        timeout=None if cancel_event is None else CANCEL_POLL_SECONDS
+                    )
+                except queue.Empty:
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise BatchCancelled("request cancelled") from None
+                    continue
+                if isinstance(event, BaseException):
+                    finished = True
+                    raise event
+                finished = event.finish_reason is not None
+                yield event
+                if finished:
+                    return
+        finally:
+            if not finished:
+                submission.cancelled.set()
+
+    def snapshot(self) -> dict[str, int]:
+        return {
+            "max_batch": self.max_batch,
+            "active": len(self._active),
+            "waiting": len(self._waiting),
+            "peak_batch": self._peak,
+            "decode_steps": self._steps,
+            "decoded_tokens": self._decoded,
+        }
+
+    def close(self) -> None:
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            self._inbox.put(None)
+        self._thread.join()
+
+    def _post(self, item: Any) -> None:
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("accelerator worker is closed")
+            self._inbox.put(item)
+
+    def _loop(self) -> None:
+        while True:
+            busy = bool(self._active or self._waiting)
+            if not self._drain(block=not busy):
+                break
+            self._drop_cancelled()
+            self._admit()
+            if self._active:
+                self._step()
+        error = RuntimeError("accelerator worker is closed")
+        self._fail_all(error)
+        if self.backend is not None:
+            self.backend.close()
+
+    def _drain(self, *, block: bool) -> bool:
+        while True:
+            try:
+                item = self._inbox.get(block=block)
+            except queue.Empty:
+                return True
+            block = False
+            if item is None:
+                return False
+            if isinstance(item, _Submission):
+                self._waiting.append(item)
+                continue
+            future, function, args, kwargs = item
+            try:
+                future.set_result(function(*args, **kwargs))
+            except BaseException as exc:
+                future.set_exception(exc)
+
+    def _drop_cancelled(self) -> None:
+        if any(item.cancelled.is_set() for item in self._waiting):
+            self._waiting = deque(
+                item for item in self._waiting if not item.cancelled.is_set()
+            )
+        cancelled = [uid for uid, item in self._active.items() if item.cancelled.is_set()]
+        if cancelled:
+            for uid in cancelled:
+                del self._active[uid]
+            self._guard(lambda backend: backend.remove(cancelled))
+
+    def _admit(self) -> None:
+        while self._waiting and len(self._active) < self.max_batch:
+            # Always admit one request; otherwise wait for memory to free up.
+            if self._active and not self.backend.has_room():
+                return
+            submission = self._waiting.popleft()
+            try:
+                uid = self.backend.insert(submission.request)
+            except Exception as exc:
+                submission.events.put(exc)
+                continue
+            self._active[uid] = submission
+            self._peak = max(self._peak, len(self._active))
+
+    def _step(self) -> None:
+        results = self._guard(lambda backend: backend.step()) or ()
+        self._steps += 1
+        for uid, token in results:
+            submission = self._active.get(uid)
+            if submission is None:
+                continue
+            self._decoded += 1
+            if token.finish_reason is not None:
+                del self._active[uid]
+            submission.events.put(token)
+
+    def _guard(self, action: Callable[[BatchBackend], Any]) -> Any:
+        try:
+            return action(self.backend)
+        except Exception as exc:
+            # A failed step leaves the shared batch in an unknown state.
+            active, self._active = list(self._active.values()), {}
+            for submission in active:
+                submission.events.put(exc)
+            self.backend.reset()
+            return None
+
+    def _fail_all(self, error: BaseException) -> None:
+        for submission in (*self._active.values(), *self._waiting):
+            submission.events.put(error)
+        self._active.clear()
+        self._waiting.clear()
+
+
+class MLXBatchBackend:
+    """Batch text generation through mlx-lm's BatchGenerator."""
+
+    def __init__(self, service: Any, *, max_batch: int) -> None:
+        import mlx.core as mx
+        from mlx_lm import generate as _  # noqa: F401 - verifies the runtime
+        import importlib
+
+        self._mx = mx
+        self._generate = importlib.import_module("mlx_lm.generate")
+        self._cache_module = importlib.import_module("mlx_lm.models.cache")
+        self._sampling = importlib.import_module("mlx_lm.sample_utils")
+        self.service = service
+        self.max_batch = max_batch
+        self._stream = mx.new_thread_local_stream(mx.default_device())
+        self._prompt_caches: Any = None
+        self._cache_limits: tuple[int, int] = (0, 0)
+        self._requests: dict[int, tuple[BatchRequest, int]] = {}
+        self._reported: set[int] = set()
+        fraction = float(os.environ.get(MEMORY_FRACTION_ENV, DEFAULT_MEMORY_FRACTION))
+        limit = mx.device_info().get("max_recommended_working_set_size", 0)
+        self._memory_limit = int(limit * fraction)
+        probe = self._cache_module.make_prompt_cache(service.model)
+        for layer in probe:
+            if not hasattr(layer, "merge"):
+                raise ValueError(f"{type(layer).__name__} does not support batching")
+        self._trimmable = self._cache_module.can_trim_prompt_cache(probe)
+        self._batch = self._new_batch()
+
+    def _new_batch(self) -> Any:
+        return self._generate.BatchGenerator(
+            self.service.model,
+            completion_batch_size=self.max_batch,
+            prefill_batch_size=min(8, self.max_batch),
+            stream=self._stream,
+        )
+
+    def insert(self, request: BatchRequest) -> int:
+        prompt = list(request.prompt)
+        cache, rest = None, prompt
+        store = self._store(request.prompt_cache)
+        if store is not None:
+            cache, rest = store.fetch_nearest_cache(self._key(request), prompt)
+            if cache is not None and not rest:
+                # At least one token must be evaluated to produce logits.
+                if self._cache_module.can_trim_prompt_cache(cache):
+                    self._cache_module.trim_prompt_cache(cache, 1)
+                    rest = prompt[-1:]
+                else:
+                    cache, rest = None, prompt
+        cached = len(prompt) - len(rest)
+        segments = [rest]
+        if (
+            store is not None
+            and not self._trimmable
+            and len(rest) > CHECKPOINT_MIN_TOKENS
+        ):
+            segments = [rest[:-CHECKPOINT_TAIL_TOKENS], rest[-CHECKPOINT_TAIL_TOKENS:]]
+        sampler, processors = self._sampler(request, len(prompt))
+        machine = self._generate.SequenceStateMachine(
+            {"normal": [((token,), None) for token in request.stop_tokens]}
+            if request.stop_tokens
+            else {},
+            initial="normal",
+        )
+        (uid,) = self._batch.insert_segments(
+            segments=[segments],
+            max_tokens=[request.max_tokens],
+            caches=[cache],
+            all_tokens=[prompt[:cached]],
+            samplers=[sampler],
+            logits_processors=[processors],
+            state_machines=[machine],
+        )
+        self._requests[uid] = (request, cached)
+        return uid
+
+    def step(self) -> list[tuple[int, BatchToken]]:
+        prompt_responses, responses = self._batch.next()
+        checkpoints = [
+            response.uid
+            for response in prompt_responses
+            if response.end_of_segment and not response.end_of_prompt
+        ]
+        if checkpoints:
+            for uid, (cache, tokens) in self._batch.extract_cache(checkpoints).items():
+                self._remember(uid, tokens, cache)
+        results = []
+        for response in responses:
+            uid = response.uid
+            cached = 0
+            if uid not in self._reported:
+                self._reported.add(uid)
+                cached = self._requests[uid][1]
+            results.append(
+                (uid, BatchToken(int(response.token), response.finish_reason, cached))
+            )
+            if response.finish_reason is not None:
+                self._remember(uid, response.all_tokens, response.prompt_cache)
+                self._forget(uid)
+        return results
+
+    def remove(self, uids: Sequence[int]) -> None:
+        self._batch.remove(list(uids))
+        for uid in uids:
+            self._forget(uid)
+
+    def has_room(self) -> bool:
+        return not self._memory_limit or self._mx.get_active_memory() < self._memory_limit
+
+    def reset(self) -> None:
+        self._batch.close()
+        self._requests.clear()
+        self._reported.clear()
+        self._batch = self._new_batch()
+
+    def close(self) -> None:
+        self._batch.close()
+        self._requests.clear()
+        self._prompt_caches = None
+
+    def _forget(self, uid: int) -> None:
+        self._requests.pop(uid, None)
+        self._reported.discard(uid)
+
+    def _key(self, request: BatchRequest) -> tuple[Any, ...]:
+        return (id(self.service.model), request.prompt_cache.namespace)
+
+    def _store(self, settings: PromptCacheSettings) -> Any:
+        if not settings.enabled or settings.max_size <= 0 or settings.max_bytes <= 0:
+            return None
+        limits = (settings.max_size, settings.max_bytes)
+        if self._prompt_caches is None:
+            self._prompt_caches = self._cache_module.LRUPromptCache(
+                max_size=limits[0], max_bytes=limits[1]
+            )
+        elif limits != self._cache_limits:
+            self._prompt_caches.max_size, self._prompt_caches.max_bytes = limits
+            self._prompt_caches.trim_to(n_sequences=limits[0], n_bytes=limits[1])
+        self._cache_limits = limits
+        return self._prompt_caches
+
+    def _remember(self, uid: int, tokens: Sequence[int], cache: Any) -> None:
+        request, _ = self._requests[uid]
+        store = self._store(request.prompt_cache)
+        if store is not None and cache is not None:
+            store.insert_cache(self._key(request), list(tokens), cache)
+
+    def _sampler(self, request: BatchRequest, prompt_length: int) -> tuple[Any, list[Any]]:
+        options = request.generation_options
+        sampler = self._sampling.make_sampler(
+            temp=float(options.get("temperature") or 0.0),
+            top_p=float(options.get("top_p") or 0.0),
+            min_p=float(options.get("min_p") or 0.0),
+            top_k=int(options.get("top_k") or 0),
+        )
+        window = int(options.get("repeat_last_n", 64))
+        if window < 0:
+            window = prompt_length + request.max_tokens
+        processors = self._sampling.make_logits_processors(
+            repetition_penalty=_float(options.get("repeat_penalty")),
+            repetition_context_size=window,
+            presence_penalty=_float(options.get("presence_penalty")),
+            presence_context_size=window,
+            frequency_penalty=_float(options.get("frequency_penalty")),
+            frequency_context_size=window,
+        )
+        return sampler, processors
+
+
+class _BatchedService:
+    """Per-request view of a service whose decoding is shared with other requests."""
+
+    supports_native_text_streaming = True
+
+    def __init__(
+        self,
+        owner: "BatchedAccelerator",
+        *,
+        prompt_cache: PromptCacheSettings,
+        cancel_event: Optional[threading.Event],
+        stopped: Callable[[], bool],
+    ) -> None:
+        self._owner = owner
+        self._prompt_cache = prompt_cache
+        self._cancel_event = cancel_event
+        self._stopped = stopped
+        self.tokenizer = owner.service.tokenizer
+        self.model = owner.service.model
+        self.forward_calls = 0
+        self.last_native_metrics: dict[str, Any] = {}
+
+    def encode(self, text: str) -> tuple[int, ...]:
+        with self._owner.tokenizer_lock:
+            return self._owner.service.encode(text)
+
+    def decode(self, tokens: Iterable[int]) -> str:
+        with self._owner.tokenizer_lock:
+            return self._owner.service.decode(tokens)
+
+    def generate_tokens(
+        self,
+        prompt_tokens: Sequence[int],
+        *,
+        max_tokens: int,
+        stop_tokens: Optional[Iterable[int]] = None,
+        on_tokens: Optional[Callable[[Sequence[int]], None]] = None,
+        on_text: Optional[Callable[[str], None]] = None,
+        generation_options: Optional[dict[str, Any]] = None,
+    ) -> tuple[int, ...]:
+        if not prompt_tokens or max_tokens <= 0:
+            return ()
+        stops = tuple(sorted({int(token) for token in stop_tokens or ()}))
+        request = BatchRequest(
+            prompt=tuple(int(token) for token in prompt_tokens),
+            max_tokens=max_tokens,
+            stop_tokens=stops,
+            generation_options=dict(generation_options or {}),
+            prompt_cache=self._prompt_cache,
+        )
+        detokenizer = None if on_text is None else self.tokenizer.detokenizer
+        generated: list[int] = []
+        cached = 0
+        started = time.perf_counter()
+        first_at: Optional[float] = None
+        stream = self._owner.engine.stream(request, cancel_event=self._cancel_event)
+        try:
+            for event in stream:
+                if first_at is None:
+                    first_at = time.perf_counter()
+                    cached = event.cached_prompt_tokens
+                if event.token in stops:
+                    break
+                generated.append(event.token)
+                self.forward_calls += 1
+                if detokenizer is not None:
+                    detokenizer.add_token(event.token)
+                    segment = detokenizer.last_segment
+                    if segment:
+                        on_text(segment)
+                        if self._stopped():
+                            break
+                elif on_tokens is not None:
+                    on_tokens((event.token,))
+        finally:
+            stream.close()
+        if detokenizer is not None:
+            detokenizer.finalize()
+            if detokenizer.last_segment:
+                on_text(detokenizer.last_segment)
+        finished = time.perf_counter()
+        ttft = (first_at or finished) - started
+        decode_seconds = max(0.0, finished - started - ttft)
+        evaluated = len(request.prompt) - cached
+        self.last_native_metrics = {
+            "prompt_tokens": len(request.prompt),
+            "prompt_eval_tokens": evaluated,
+            "cached_prompt_tokens": cached,
+            "prompt_eval_seconds": ttft,
+            "generation_seconds": decode_seconds,
+            "time_to_first_token_seconds": ttft,
+            "prompt_tokens_per_second": evaluated / ttft if ttft > 0 else 0.0,
+            "generation_tokens_per_second": (
+                len(generated) / decode_seconds if decode_seconds > 0 else 0.0
+            ),
+            "prompt_cache_namespace": self._prompt_cache.namespace,
+        }
+        return tuple(generated)
+
+
+class BatchedAccelerator:
+    """Serve one loaded model to several requests at once."""
+
+    def __init__(
+        self,
+        loader: Callable[[], Accelerator],
+        *,
+        max_batch: int,
+        worker_name: str,
+        backend_factory: Callable[..., BatchBackend] = MLXBatchBackend,
+    ) -> None:
+        self.engine = BatchEngine(max_batch=max_batch, name=worker_name)
+        self.tokenizer_lock = threading.Lock()
+        try:
+            self._accelerator = self.engine.call(loader)
+            try:
+                self.engine.backend = self.engine.call(
+                    backend_factory, self._accelerator.service, max_batch=max_batch
+                )
+            except (AttributeError, ImportError, ValueError):
+                # Some architectures have caches that cannot be merged.
+                self.engine.max_batch = 1
+        except BaseException:
+            self.engine.close()
+            raise
+
+    @property
+    def service(self) -> Any:
+        return self._accelerator.service
+
+    @property
+    def concurrency(self) -> int:
+        return self.engine.max_batch
+
+    def generate(self, prompt: str, **options: Any) -> Any:
+        return self._run("generate", prompt, **options)
+
+    def generate_chat(self, messages: Sequence[dict[str, Any]], **options: Any) -> Any:
+        return self._run("generate_chat", messages, **options)
+
+    def batch_info(self) -> dict[str, int]:
+        return self.engine.snapshot()
+
+    def __getattr__(self, name: str) -> Any:
+        attribute = getattr(self._accelerator, name)
+        if not callable(attribute):
+            return attribute
+        return lambda *args, **kwargs: self.engine.call(attribute, *args, **kwargs)
+
+    def close(self) -> None:
+        self.engine.close()
+
+    def _run(
+        self,
+        method: str,
+        value: Any,
+        *,
+        prompt_cache: PromptCacheSettings = PromptCacheSettings(),
+        cancel_event: Optional[threading.Event] = None,
+        **options: Any,
+    ) -> Any:
+        if not self._can_batch(options):
+            return self.engine.call(
+                self._run_exclusive, method, value, prompt_cache, options
+            )
+        # The per-request accelerator reuses all prompt rendering, reasoning,
+        # and stop-string handling; only token generation is shared.
+        stopped = threading.Event()
+        service = _BatchedService(
+            self,
+            prompt_cache=prompt_cache,
+            cancel_event=cancel_event,
+            stopped=stopped.is_set,
+        )
+        accelerator = Accelerator(service)
+        accelerator.on_stop = stopped.set
+        return getattr(accelerator, method)(value, **options)
+
+    def _can_batch(self, options: dict[str, Any]) -> bool:
+        if self.engine.backend is None:
+            return False
+        generation = options.get("generation_options") or {}
+        if generation.get("seed") is not None and float(
+            generation.get("temperature") or 0.0
+        ):
+            return False  # The random state is global; run alone to stay repeatable.
+        return bool(generation) or not (
+            options.get("context") or self._accelerator.context_texts
+        )
+
+    def _run_exclusive(
+        self, method: str, value: Any, prompt_cache: PromptCacheSettings, options: dict[str, Any]
+    ) -> Any:
+        configure = getattr(self.service, "configure_native_prompt_cache", None)
+        if callable(configure):
+            configure(
+                enabled=prompt_cache.enabled,
+                max_size=prompt_cache.max_size,
+                max_bytes=prompt_cache.max_bytes,
+                namespace=prompt_cache.namespace,
+            )
+        return getattr(self._accelerator, method)(value, **options)
+
+
+def _float(value: Any) -> Optional[float]:
+    return None if value is None else float(value)
