@@ -1,0 +1,207 @@
+from __future__ import annotations
+
+from http.client import HTTPConnection
+import json
+from pathlib import Path
+import tempfile
+import threading
+import unittest
+
+from machboost.bot_api import BotEndpoints, is_bot_path
+from machboost.bots import BotReply
+from machboost.server import MachBoostHTTPServer, RuntimeManager
+from machboost.team import TeamStore
+from machboost.workspace import WorkspaceStore
+
+WAIT_SECONDS = 10.0
+TOKEN = "test-admin-token"
+BOT = {"name": "Brief", "instructions": "Summarise.", "model": "test-model"}
+
+
+class ReplyModel:
+    def complete(self, *_args, **_values) -> BotReply:
+        return BotReply("All clear.", tokens=3)
+
+
+class BotAPITestCase(unittest.TestCase):
+    team = False
+
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        self.teams = TeamStore(root / "team.sqlite3") if self.team else None
+        self.server = MachBoostHTTPServer(
+            ("127.0.0.1", 0),
+            manager=RuntimeManager(loader=lambda _config: self.fail("no model may load")),
+            workspace_store=WorkspaceStore(root / "workspaces"),
+            team_store=self.teams,
+            api_token=TOKEN if self.team else None,
+            require_auth=self.team,
+        )
+        self.service = self.server.bots
+        self.service.model = ReplyModel()
+        self.service.update_settings({"idle_grace_seconds": 0})
+        thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        thread.start()
+
+        def stop() -> None:
+            self.server.shutdown()
+            thread.join(WAIT_SECONDS)
+            self.server.server_close()
+
+        self.addCleanup(stop)
+
+    def request(self, method: str, path: str, payload=None, *, token=None):
+        connection = HTTPConnection("127.0.0.1", self.server.server_address[1], timeout=WAIT_SECONDS)
+        self.addCleanup(connection.close)
+        headers = {"Authorization": f"Bearer {token}"} if token else {}
+        body = None if payload is None else json.dumps(payload)
+        connection.request(method, path, body=body, headers=headers)
+        response = connection.getresponse()
+        return response.status, json.loads(response.read())
+
+
+class BotAPITests(BotAPITestCase):
+    def create(self, **values) -> dict:
+        status, body = self.request("POST", "/api/bots", {**BOT, **values})
+        self.assertEqual(status, 201, body)
+        return body["bot"]
+
+    def test_create_update_list_and_delete(self) -> None:
+        bot = self.create()
+
+        status, body = self.request("POST", "/api/bots", {"id": bot["id"], "enabled": False})
+        self.assertEqual((status, body["bot"]["enabled"]), (200, False))
+        status, body = self.request("GET", "/api/bots")
+        self.assertEqual((status, body["schema"]), (200, "machboost.bots.v1"))
+        self.assertEqual([item["name"] for item in body["bots"]], ["Brief"])
+        self.assertFalse(body["running"])
+
+        self.assertEqual(self.request("POST", "/api/bots/delete", {"bot_id": bot["id"]})[0], 200)
+        self.assertEqual(self.request("GET", "/api/bots")[1]["bots"], [])
+
+    def test_run_history_and_detail(self) -> None:
+        bot = self.create()
+        status, body = self.request("POST", "/api/bots/run", {"bot_id": bot["id"]})
+        run_id = body["run"]["id"]
+        self.assertEqual((status, body["run"]["state"]), (202, "queued"))
+        status, body = self.request("POST", "/api/bots/run", {"bot_id": bot["id"]})
+        self.assertEqual((status, body["code"]), (409, "bot_active"))
+
+        self.service.run_next()
+
+        _, body = self.request("GET", f"/api/bots/runs/{run_id}")
+        self.assertEqual((body["run"]["state"], body["run"]["result"]), ("succeeded", "All clear."))
+        self.assertEqual(len(body["steps"]), 2)
+        _, body = self.request("GET", f"/api/bots/runs?bot_id={bot['id']}&limit=1")
+        self.assertEqual([run["id"] for run in body["runs"]], [run_id])
+        _, body = self.request("POST", "/api/bots/cancel", {"run_id": run_id})
+        self.assertFalse(body["cancelled"])
+
+    def test_notes_settings_and_pause(self) -> None:
+        bot = self.create()
+        _, body = self.request("POST", "/api/bots/notes", {"bot_id": bot["id"], "content": "one"})
+        note_id = body["note"]["id"]
+        self.request(
+            "POST", "/api/bots/notes", {"bot_id": bot["id"], "content": "two", "note_id": note_id}
+        )
+        _, body = self.request("GET", f"/api/bots/notes?bot_id={bot['id']}")
+        self.assertEqual([note["content"] for note in body["notes"]], ["two"])
+        self.assertEqual(
+            self.request("POST", "/api/bots/notes/delete", {"note_id": note_id})[0], 200
+        )
+
+        _, body = self.request("POST", "/api/bots/settings", {"inference_policy": "shared"})
+        self.assertEqual(body["settings"]["inference_policy"], "shared")
+        self.assertEqual(self.request("POST", "/api/bots/pause", {})[0], 400)
+        self.assertEqual(self.request("POST", "/api/bots/pause", {"paused": True})[0], 200)
+        self.assertTrue(self.request("GET", "/api/bots")[1]["paused"])
+
+    def test_errors_have_useful_statuses(self) -> None:
+        cases = [
+            ("POST", "/api/bots", {"name": "x"}, 400),
+            ("POST", "/api/bots", {**BOT, "id": "bot_missing"}, 404),
+            ("POST", "/api/bots", {**BOT, "grants": [{"server_id": "s", "tool": "t"}]}, 502),
+            ("POST", "/api/bots/run", {}, 400),
+            ("POST", "/api/bots/run", {"bot_id": "bot_missing"}, 404),
+            ("POST", "/api/bots/settings", {"nope": 1}, 400),
+            ("POST", "/api/bots/unknown", {}, 404),
+            ("GET", "/api/bots/unknown", None, 404),
+            ("GET", "/api/bots/runs?limit=many", None, 400),
+            ("GET", "/api/bots/runs?limit=0", None, 400),
+            ("GET", "/api/bots/runs/run_missing", None, 404),
+            ("GET", "/api/bots/notes", None, 400),
+        ]
+        for method, path, payload, expected in cases:
+            with self.subTest(method=method, path=path):
+                status, body = self.request(method, path, payload)
+                self.assertEqual(status, expected, body)
+                self.assertTrue(body["error"])
+
+    def test_get_never_changes_state(self) -> None:
+        bot = self.create()
+        for action in ("delete", "run", "cancel", "pause", "approvals/resolve", "settings", "tools"):
+            with self.subTest(action=action):
+                path = f"/api/bots/{action}?bot_id={bot['id']}&paused=true"
+                self.assertEqual(self.request("GET", path)[0], 404)
+        overview = self.request("GET", "/api/bots")[1]
+        self.assertFalse(overview["paused"])
+        self.assertIsNone(overview["bots"][0]["status"]["last_run"])
+
+    def test_approvals_are_listed_and_resolved(self) -> None:
+        bot = self.create()
+        run = self.service.run_now(bot["id"])
+        store = self.service.store
+        store.claim_next(0)
+        store.request_approval(
+            run.id, "call", {"bot_id": bot["id"], "tool": "t"}, now=0, expires_at=1e12
+        )
+        _, body = self.request("GET", "/api/bots/approvals")
+        (approval,) = body["approvals"]
+        self.assertEqual(approval["call"]["tool"], "t")
+        answer = {"approval_id": approval["id"], "call_hash": "wrong", "decision": "approve"}
+
+        status, body = self.request("POST", "/api/bots/approvals/resolve", answer)
+        self.assertEqual((status, body["code"]), (409, "approval_mismatch"))
+        answer["call_hash"] = approval["call_hash"]
+        status, body = self.request("POST", "/api/bots/approvals/resolve", answer)
+        self.assertEqual((status, body["approval"]["state"]), (200, "approved"))
+
+    def test_tools_and_path_matching(self) -> None:
+        status, body = self.request("POST", "/api/bots/tools", {})
+        self.assertEqual((status, body["tools"], body["errors"]), (200, [], {}))
+        self.assertTrue(is_bot_path("/api/bots/runs"))
+        self.assertFalse(is_bot_path("/api/botstrap"))
+        self.assertEqual(BotEndpoints(self.service).get("/api/bots/runs/", {})[0], 404)
+
+    def test_shutdown_parks_bots_and_closes_the_store(self) -> None:
+        self.create()
+        self.assertTrue(self.service.start())
+        self.assertTrue(self.request("GET", "/api/bots")[1]["running"])
+        self.assertEqual(self.request("POST", "/api/shutdown", {})[0], 200)
+        self.assertFalse(self.service.running)
+
+
+class TeamBotAPITests(BotAPITestCase):
+    team = True
+
+    def test_only_administrators_reach_bots(self) -> None:
+        member = self.teams.create_key(
+            name="Member", scopes=("inference", "models:read")
+        ).token
+        for method, path, payload in (
+            ("GET", "/api/bots", None),
+            ("GET", "/api/bots/approvals", None),
+            ("POST", "/api/bots", BOT),
+            ("POST", "/api/bots/pause", {"paused": True}),
+        ):
+            with self.subTest(method=method, path=path):
+                self.assertEqual(self.request(method, path, payload)[0], 401)
+                self.assertEqual(self.request(method, path, payload, token=member)[0], 403)
+        self.assertEqual(self.request("GET", "/api/bots", token=TOKEN)[0], 200)
+        self.assertEqual(self.request("POST", "/api/bots", BOT, token=TOKEN)[0], 201)
+
+
+if __name__ == "__main__":
+    unittest.main()
