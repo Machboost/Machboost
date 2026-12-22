@@ -6,7 +6,7 @@ import json
 import re
 import time
 import uuid
-from typing import Any, Iterable, Sequence
+from typing import Any, Collection, Iterable, Sequence
 
 
 _TOOL_WORD = re.compile(r"[a-z0-9]+")
@@ -48,6 +48,11 @@ _CORE_AGENT_TOOLS = {
 }
 
 
+_SYSTEM_REMINDER = re.compile(r"(?is)<system-reminder>.*?</system-reminder>")
+REPEATED_CALL_NOTE = (
+    "[Note: this exact call already returned this same result. Use the result, or try "
+    "something different, instead of repeating it.]"
+)
 # Free-form tools take one string. Models call them through this argument.
 CUSTOM_TOOL_ARGUMENT = "input"
 
@@ -139,9 +144,10 @@ def responses_tools(tools: Any) -> list[dict[str, Any]]:
                 )
                 result.append(member)
             continue
-        if tool_type != "function":
-            continue
-        result.append(_responses_function_tool(tool))
+        if tool_type == "custom":
+            result.append(_responses_custom_tool(tool))
+        elif tool_type == "function":
+            result.append(_responses_function_tool(tool))
     return result
 
 
@@ -155,6 +161,45 @@ def _responses_function_tool(tool: dict[str, Any]) -> dict[str, Any]:
             or {"type": "object", "properties": {}},
         },
     }
+
+
+def _responses_custom_tool(tool: dict[str, Any]) -> dict[str, Any]:
+    """Present a free-form tool, such as apply_patch, as a one-argument function."""
+    description = str(tool.get("description") or "")
+    grammar = tool.get("format")
+    definition = grammar.get("definition") if isinstance(grammar, dict) else None
+    if definition:
+        description = f"{description}\n\nThe input must match this grammar:\n{definition}"
+    return {
+        "type": "function",
+        "function": {
+            "name": str(tool.get("name") or ""),
+            "description": description.strip(),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    CUSTOM_TOOL_ARGUMENT: {
+                        "type": "string",
+                        "description": "The complete free-form input for this tool.",
+                    }
+                },
+                "required": [CUSTOM_TOOL_ARGUMENT],
+            },
+        },
+    }
+
+
+def responses_custom_tool_names(tools: Any, namespace: str = "") -> set[str]:
+    names: set[str] = set()
+    for tool in tools if isinstance(tools, list) else ():
+        if not isinstance(tool, dict):
+            continue
+        name = str(tool.get("name") or "")
+        if tool.get("type") == "namespace":
+            names |= responses_custom_tool_names(tool.get("tools"), name)
+        elif tool.get("type") == "custom":
+            names.add(_qualified_responses_tool_name(namespace, name))
+    return names
 
 
 def _qualified_responses_tool_name(namespace: str, member: str) -> str:
@@ -440,6 +485,38 @@ def compact_claude_code_tools(
     return compacted
 
 
+def note_repeated_tool_calls(messages: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Tell the model when its last two rounds made the same calls with the same results.
+
+    Editing a file between two test runs is progress, so only consecutive rounds
+    count, and tools always stay available.
+    """
+    rounds: list[tuple[list[Any], list[Any]]] = []
+    last_result: int | None = None
+    for index, message in enumerate(messages):
+        role = message.get("role")
+        if role == "assistant" and message.get("tool_calls"):
+            calls = [
+                (call["function"]["name"], call["function"]["arguments"])
+                for call in message["tool_calls"]
+            ]
+            rounds.append((calls, []))
+        elif role == "tool" and rounds:
+            rounds[-1][1].append(message.get("content"))
+            last_result = index
+        elif role == "user" and not message.get("tool_images"):
+            text = _SYSTEM_REMINDER.sub(" ", _anthropic_text(message.get("content", "")))
+            if text.strip():
+                rounds.clear()
+    result = list(messages)
+    if len(rounds) >= 2 and rounds[-1] == rounds[-2] and last_result is not None:
+        result[last_result] = {
+            **result[last_result],
+            "content": f"{result[last_result]['content']}\n\n{REPEATED_CALL_NOTE}",
+        }
+    return result
+
+
 def _concise_tool_description(text: str, *, fallback: str) -> str:
     normalized = " ".join(text.split())
     if not normalized:
@@ -562,11 +639,7 @@ def _initial_anthropic_user_text(messages: Any) -> str:
         if not isinstance(message, dict) or message.get("role") != "user":
             continue
         text = _anthropic_text(message.get("content", ""))
-        text = re.sub(
-            r"(?is)<system-reminder>.*?</system-reminder>",
-            " ",
-            text,
-        )
+        text = _SYSTEM_REMINDER.sub(" ", text)
         return text[-16_000:]
     return ""
 
@@ -619,18 +692,24 @@ def response_body(
     usage: dict[str, int],
     metadata: dict[str, Any],
     status: str = "completed",
+    custom_tools: Collection[str] = (),
 ) -> dict[str, Any]:
     output: list[dict[str, Any]] = []
     if text:
         output.append(response_message_item(response_id, text, status=status))
-    output.extend(response_function_item(call, status=status) for call in tool_calls)
+    output.extend(
+        response_function_item(call, status=status, custom_tools=custom_tools)
+        for call in tool_calls
+    )
     return {
         "id": response_id,
         "object": "response",
         "created_at": int(time.time()),
         "status": status,
         "error": None,
-        "incomplete_details": None,
+        "incomplete_details": (
+            {"reason": "max_output_tokens"} if status == "incomplete" else None
+        ),
         "model": model,
         "output": output,
         "parallel_tool_calls": True,
@@ -662,16 +741,44 @@ def response_message_item(response_id: str, text: str, *, status: str) -> dict[s
     }
 
 
-def response_function_item(call: dict[str, Any], *, status: str) -> dict[str, Any]:
+def response_function_item(
+    call: dict[str, Any], *, status: str, custom_tools: Collection[str] = ()
+) -> dict[str, Any]:
     function = dict(call.get("function") or {})
-    return {
-        "id": f"fc_{uuid.uuid4().hex[:24]}",
-        "type": "function_call",
+    name = str(function.get("name") or "")
+    arguments = str(function.get("arguments") or "{}")
+    item = {
         "status": status,
         "call_id": str(call.get("id") or f"call_{uuid.uuid4().hex[:24]}"),
-        "name": str(function.get("name") or ""),
-        "arguments": str(function.get("arguments") or "{}"),
+        "name": name,
     }
+    if name in custom_tools:
+        return {
+            **item,
+            "id": f"ctc_{uuid.uuid4().hex[:24]}",
+            "type": "custom_tool_call",
+            "input": _custom_tool_input(arguments),
+        }
+    return {
+        **item,
+        "id": f"fc_{uuid.uuid4().hex[:24]}",
+        "type": "function_call",
+        "arguments": arguments,
+    }
+
+
+def _custom_tool_input(arguments: str) -> str:
+    try:
+        values = json.loads(arguments)
+    except json.JSONDecodeError:
+        return arguments
+    if not isinstance(values, dict):
+        return arguments
+    value = values.get(CUSTOM_TOOL_ARGUMENT)
+    if value is None and len(values) == 1:
+        # Models sometimes name the single argument after the tool.
+        value = next(iter(values.values()))
+    return value if isinstance(value, str) else arguments
 
 
 def anthropic_body(
