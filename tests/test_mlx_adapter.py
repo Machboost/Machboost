@@ -328,7 +328,7 @@ class MLXAdapterTest(unittest.TestCase):
         def stream_generate(model, tokenizer, prompt, *, max_tokens):
             yield SimpleNamespace(token=1, text="hello ")
             yield SimpleNamespace(token=2, text="world")
-            yield SimpleNamespace(token=99, text="!")
+            yield SimpleNamespace(token=99, text="!", finish_reason="stop")
 
         mlx_lm.stream_generate = stream_generate
         service = MLXCausalLMService(object(), object())
@@ -348,6 +348,21 @@ class MLXAdapterTest(unittest.TestCase):
         self.assertEqual(text_chunks, ["hello ", "world", "!"])
         self.assertEqual(token_chunks, [])
         self.assertTrue(service.supports_native_text_streaming)
+
+    def test_a_stop_token_unknown_to_mlx_is_not_streamed_as_text(self):
+        mlx_lm = ModuleType("mlx_lm")
+        mlx_lm.stream_generate = lambda *_args, **_options: iter(
+            [
+                SimpleNamespace(token=1, text="done", finish_reason=None),
+                SimpleNamespace(token=99, text="<eos>", finish_reason=None),
+            ]
+        )
+        chunks = []
+        with patch.dict("sys.modules", {"mlx_lm": mlx_lm}):
+            MLXCausalLMService(object(), object()).generate_tokens(
+                (100,), max_tokens=5, stop_tokens=(99,), on_text=chunks.append
+            )
+        self.assertEqual(chunks, ["done"])
 
     def test_native_mlx_stream_records_backend_timings(self):
         mlx_lm = ModuleType("mlx_lm")
