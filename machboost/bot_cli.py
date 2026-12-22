@@ -1,0 +1,514 @@
+"""`machboost bot` commands."""
+
+from __future__ import annotations
+
+import argparse
+from datetime import datetime
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import time
+from typing import Any, Callable, Optional, Sequence, TextIO
+from urllib.parse import urlencode
+
+from .bots import ACTIVE_STATES, BotBudget
+from .client import MachBoostAPIError, MachBoostClient, ensure_server
+
+WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+UNIT_SECONDS = {"m": 60, "h": 3_600, "d": 86_400}
+RUN_POLL_SECONDS = 1.0
+AWAKE_NOTICE = "Bots run while MachBoost is running and this computer is awake."
+
+Command = Callable[[MachBoostClient, argparse.Namespace, TextIO], int]
+
+
+def add_bot_commands(
+    subcommands: Any, add_connection_arguments: Callable[[argparse.ArgumentParser], None]
+) -> None:
+    bot = subcommands.add_parser(
+        "bot", help="Run local bots on a schedule.", description=AWAKE_NOTICE
+    )
+    commands = bot.add_subparsers(dest="bot_command", required=True)
+
+    def command(name: str, action: Command, help_text: str) -> argparse.ArgumentParser:
+        parser = commands.add_parser(name, help=help_text)
+        parser.set_defaults(bot_action=action)
+        add_connection_arguments(parser)
+        return parser
+
+    command("list", _list, "List bots.").add_argument("--json", action="store_true")
+
+    add = command("add", _add, "Create a bot. It can only save notes unless you grant more.")
+    add.add_argument("name")
+    add.add_argument("--model", required=True)
+    source = add.add_mutually_exclusive_group(required=True)
+    source.add_argument("--instructions", help="What the bot should do on each run.")
+    source.add_argument("--instructions-file", type=Path, help="Read instructions from a file.")
+    timing = add.add_mutually_exclusive_group()
+    timing.add_argument("--every", type=interval_seconds, metavar="30m", help="Repeat interval.")
+    timing.add_argument("--daily", metavar="08:30", help="Run at this local time.")
+    add.add_argument("--days", type=weekday_numbers, metavar="mon,tue", help="Days for --daily.")
+    add.add_argument("--timezone", help="Time zone for --daily, such as Europe/Madrid.")
+    add.add_argument("--folder", type=Path, help="Let the bot read files in this folder.")
+    add.add_argument(
+        "--ask",
+        action="append",
+        default=[],
+        metavar="CONNECTOR/TOOL",
+        help="Grant a connector tool that asks you before every call; repeat as needed.",
+    )
+    add.add_argument(
+        "--allow-read",
+        action="append",
+        default=[],
+        metavar="CONNECTOR/TOOL",
+        help="Grant a read-only connector tool that runs without asking; repeat as needed.",
+    )
+    add.add_argument("--max-steps", type=int, help=f"Default {BotBudget().max_steps}.")
+
+    show = command("show", _show, "Show a bot's configuration, notes, and recent runs.")
+    show.add_argument("bot", help="Bot name or ID.")
+    show.add_argument("--json", action="store_true")
+    run = command("run", _run, "Run a bot now.")
+    run.add_argument("bot", help="Bot name or ID.")
+    run.add_argument("--wait", action="store_true", help="Wait for the result and print it.")
+    runs = command("runs", _runs, "List recent runs.")
+    runs.add_argument("bot", nargs="?", help="Bot name or ID.")
+    runs.add_argument("--limit", type=int, default=20)
+    runs.add_argument("--json", action="store_true")
+    logs = command("logs", _logs, "Show every step of one run.")
+    logs.add_argument("run_id")
+    logs.add_argument("--json", action="store_true")
+    command("stop", _stop, "Stop a run.").add_argument("run_id")
+
+    command("approvals", _approvals, "List tool calls waiting for you.").add_argument(
+        "--json", action="store_true"
+    )
+    approve = command("approve", _approve, "Review and approve one tool call.")
+    approve.add_argument("approval_id")
+    approve.add_argument("--yes", action="store_true", help="Approve without confirmation.")
+    command("deny", _deny, "Deny one tool call.").add_argument("approval_id")
+
+    command("tools", _tools, "List connector tools that can be granted.").add_argument(
+        "--json", action="store_true"
+    )
+    command("enable", _enable, "Turn a bot's schedule on.").add_argument("bot")
+    command("disable", _disable, "Turn a bot's schedule off.").add_argument("bot")
+    command("pause", _pause, "Stop all bot work until resumed.")
+    command("resume", _resume, "Let paused bots continue.")
+    command("remove", _remove, "Delete a bot with its runs and notes.").add_argument("bot")
+    settings = command("settings", _settings, "Show or change bot settings.")
+    settings.add_argument("changes", nargs="*", metavar="NAME=VALUE")
+
+
+def run_bot(
+    args: argparse.Namespace,
+    *,
+    output_stream: Optional[TextIO] = None,
+    error_stream: Optional[TextIO] = None,
+) -> int:
+    output_stream = output_stream or sys.stdout
+    error_stream = error_stream or sys.stderr
+    try:
+        client, _ = ensure_server(args.endpoint, timeout=args.timeout)
+        return args.bot_action(client, args, output_stream)
+    except KeyboardInterrupt:
+        return 130
+    except (MachBoostAPIError, OSError, RuntimeError, ValueError) as exc:
+        print(f"machboost bot error: {printable(str(exc))}", file=error_stream)
+        return 2
+
+
+def interval_seconds(value: str) -> int:
+    match = re.fullmatch(r"([1-9][0-9]*)([mhd])", value.strip().lower())
+    if match is None:
+        raise argparse.ArgumentTypeError("use a number and a unit, such as 30m, 2h, or 1d")
+    return int(match.group(1)) * UNIT_SECONDS[match.group(2)]
+
+
+def weekday_numbers(value: str) -> list[int]:
+    names = [name.strip().lower()[:3] for name in value.split(",")]
+    if any(name not in WEEKDAYS for name in names):
+        raise argparse.ArgumentTypeError(f"use a comma-separated list of {', '.join(WEEKDAYS)}")
+    return sorted({WEEKDAYS.index(name) for name in names})
+
+
+def local_timezone(link: Path = Path("/etc/localtime")) -> str:
+    """The IANA name is needed so that a schedule follows daylight saving time."""
+    if name := os.environ.get("TZ", "").lstrip(":"):
+        return name
+    _, found, name = os.path.realpath(link).partition("/zoneinfo/")
+    return name if found else "UTC"
+
+
+def printable(text: str) -> str:
+    """Bots repeat text from files and the web, which must not control the terminal."""
+    return "".join(
+        character if character.isprintable() or character in "\n\t" else "\N{REPLACEMENT CHARACTER}"
+        for character in text
+    )
+
+
+def describe_schedule(schedule: dict[str, Any]) -> str:
+    if schedule["kind"] == "interval":
+        seconds = int(schedule["every_seconds"])
+        for unit in ("d", "h", "m"):
+            if seconds % UNIT_SECONDS[unit] == 0:
+                return f"every {seconds // UNIT_SECONDS[unit]}{unit}"
+        return f"every {seconds}s"
+    if schedule["kind"] == "daily":
+        days = schedule["weekdays"]
+        when = "daily" if len(days) == 7 else ",".join(WEEKDAYS[day] for day in days)
+        return f"{when} {schedule['at']} {schedule['timezone']}"
+    return "manual"
+
+
+def _print_json(value: Any, output: TextIO) -> int:
+    print(json.dumps(value, indent=2), file=output)
+    return 0
+
+
+def _time(value: Optional[float]) -> str:
+    return "-" if value is None else datetime.fromtimestamp(value).strftime("%Y-%m-%d %H:%M")
+
+
+def _find(client: MachBoostClient, reference: str) -> dict[str, Any]:
+    bots = client.get("/api/bots")["bots"]
+    for bot in bots:
+        if reference == bot["id"] or reference.casefold() == bot["name"].casefold():
+            return bot
+    raise ValueError(f"no bot is named {reference!r}")
+
+
+def _status(bot: dict[str, Any]) -> str:
+    latest = bot["status"]["last_run"]
+    if latest and latest["state"] in ACTIVE_STATES:
+        return str(latest["state"])
+    return "enabled" if bot["enabled"] else "disabled"
+
+
+def _list(client: MachBoostClient, args: argparse.Namespace, output: TextIO) -> int:
+    overview = client.get("/api/bots")
+    if args.json:
+        return _print_json(overview, output)
+    if not overview["bots"]:
+        print("no bots yet; create one with `machboost bot add`", file=output)
+        return 0
+    print(f"{'NAME':<24} {'STATUS':<17} {'NEXT RUN':<17} SCHEDULE", file=output)
+    for bot in overview["bots"]:
+        print(
+            f"{printable(bot['name']):<24} {_status(bot):<17} "
+            f"{_time(bot['status']['next_run_at']):<17} {describe_schedule(bot['schedule'])}",
+            file=output,
+        )
+        if bot["status"]["disabled_reason"]:
+            print(f"  {printable(bot['status']['disabled_reason'])}", file=output)
+    if overview["pending_approvals"]:
+        print(
+            f"{overview['pending_approvals']} waiting for you: machboost bot approvals", file=output
+        )
+    if overview["paused"]:
+        print("all bots are paused: machboost bot resume", file=output)
+    elif not overview["running"]:
+        print("another MachBoost server is running these bots", file=output)
+    print(AWAKE_NOTICE, file=output)
+    return 0
+
+
+def _grants(
+    client: MachBoostClient, ask: Sequence[str], allow_read: Sequence[str]
+) -> list[dict[str, Any]]:
+    if not ask and not allow_read:
+        return []
+    listed = client.post("/api/bots/tools", {})
+    grants = []
+    for reference, effect, mode in (
+        *((item, "write", "ask") for item in ask),
+        *((item, "read", "allow") for item in allow_read),
+    ):
+        server, _, name = reference.partition("/")
+        tool = next(
+            (
+                item
+                for item in listed["tools"]
+                if item["tool"] == name
+                and server.casefold()
+                in (item["server_id"].casefold(), item["server_name"].casefold())
+            ),
+            None,
+        )
+        if tool is None:
+            problems = "; ".join(listed["errors"].values())
+            raise ValueError(
+                f"no connector tool matches {reference!r}" + (f" ({problems})" if problems else "")
+            )
+        grants.append(
+            {
+                "server_id": tool["server_id"],
+                "tool": name,
+                "effect": effect,
+                "mode": mode,
+                "fingerprint": tool["fingerprint"],
+            }
+        )
+    return grants
+
+
+def _add(client: MachBoostClient, args: argparse.Namespace, output: TextIO) -> int:
+    if args.daily is None and (args.days or args.timezone):
+        raise ValueError("--days and --timezone need --daily")
+    schedule: dict[str, Any] = {"kind": "manual"}
+    if args.every is not None:
+        schedule = {"kind": "interval", "every_seconds": args.every}
+    elif args.daily is not None:
+        schedule = {
+            "kind": "daily",
+            "at": args.daily,
+            "timezone": args.timezone or local_timezone(),
+        }
+        if args.days:
+            schedule["weekdays"] = args.days
+    instructions = args.instructions
+    if args.instructions_file is not None:
+        instructions = args.instructions_file.expanduser().read_text(encoding="utf-8")
+    payload: dict[str, Any] = {
+        "name": args.name,
+        "model": args.model,
+        "instructions": instructions,
+        "schedule": schedule,
+        "grants": _grants(client, args.ask, args.allow_read),
+    }
+    if args.folder is not None:
+        payload["file_root"] = str(args.folder.expanduser().resolve())
+    if args.max_steps is not None:
+        payload["budget"] = {"max_steps": args.max_steps}
+    bot = client.post("/api/bots", payload)["bot"]
+    print(f"created {printable(bot['name'])} ({bot['id']})", file=output)
+    if payload.get("file_root") and args.allow_read:
+        print(
+            "note: this bot can read files and call a connector without asking, so text it "
+            "reads could make it send file contents to that connector",
+            file=output,
+        )
+    print(AWAKE_NOTICE, file=output)
+    return 0
+
+
+def _show(client: MachBoostClient, args: argparse.Namespace, output: TextIO) -> int:
+    bot = _find(client, args.bot)
+    query = urlencode({"bot_id": bot["id"]})
+    notes = client.get(f"/api/bots/notes?{query}")["notes"]
+    runs = client.get(f"/api/bots/runs?{query}&limit=5")["runs"]
+    if args.json:
+        return _print_json({"bot": bot, "notes": notes, "runs": runs}, output)
+    lines = [
+        f"{bot['name']} ({bot['id']})",
+        f"status:   {_status(bot)}",
+        f"model:    {bot['model']}",
+        f"schedule: {describe_schedule(bot['schedule'])}",
+        f"next run: {_time(bot['status']['next_run_at'])}",
+        f"folder:   {bot['file_root'] or 'none'}",
+        *(
+            f"tool:     {grant['tool']} ({grant['effect']}, {grant['mode']})"
+            for grant in bot["grants"]
+        ),
+        "",
+        bot["instructions"],
+    ]
+    if notes:
+        lines += ["", "notes:", *(f"  - {note['content']}" for note in notes)]
+    print(printable("\n".join(lines)), file=output)
+    if runs:
+        print("", file=output)
+        _print_runs(runs, output)
+    return 0
+
+
+def _print_runs(runs: Sequence[dict[str, Any]], output: TextIO) -> None:
+    print(f"{'STARTED':<17} {'STATE':<17} {'TOKENS':<7} RUN", file=output)
+    for run in runs:
+        print(
+            f"{_time(run['started_at']):<17} {run['state']:<17} {run['tokens']:<7} {run['id']}",
+            file=output,
+        )
+        if run["error"]:
+            print(f"  {printable(run['error'])}", file=output)
+
+
+def _run(client: MachBoostClient, args: argparse.Namespace, output: TextIO) -> int:
+    run = client.post("/api/bots/run", {"bot_id": _find(client, args.bot)["id"]})["run"]
+    print(f"queued {run['id']}", file=output, flush=True)
+    if not args.wait:
+        return 0
+    while run["state"] in ("queued", "running"):
+        time.sleep(RUN_POLL_SECONDS)
+        run = client.get(f"/api/bots/runs/{run['id']}")["run"]
+    if run["state"] == "waiting_approval":
+        print("waiting for you: machboost bot approvals", file=output)
+        return 0
+    print(printable(run["result"] or run["error"] or run["state"]), file=output)
+    return 0 if run["state"] == "succeeded" else 1
+
+
+def _runs(client: MachBoostClient, args: argparse.Namespace, output: TextIO) -> int:
+    query = {"limit": args.limit}
+    if args.bot:
+        query["bot_id"] = _find(client, args.bot)["id"]
+    runs = client.get(f"/api/bots/runs?{urlencode(query)}")["runs"]
+    if args.json:
+        return _print_json(runs, output)
+    if not runs:
+        print("no runs yet", file=output)
+        return 0
+    _print_runs(runs, output)
+    return 0
+
+
+def _logs(client: MachBoostClient, args: argparse.Namespace, output: TextIO) -> int:
+    detail = client.get(f"/api/bots/runs/{args.run_id}")
+    if args.json:
+        return _print_json(detail, output)
+    for step in detail["steps"]:
+        message = step["message"]
+        label = message.get("name") or message["role"]
+        state = "" if step["state"] == "done" else f" [{step['state']}]"
+        print(printable(f"{label}{state}> {message['content']}".rstrip()), file=output)
+        for call in message.get("tool_calls") or ():
+            function = call["function"]
+            print(
+                printable(f"  calls {function['name']} {json.dumps(function['arguments'])}"),
+                file=output,
+            )
+    run = detail["run"]
+    print(printable(f"{run['state']}{': ' + run['error'] if run['error'] else ''}"), file=output)
+    return 0
+
+
+def _stop(client: MachBoostClient, args: argparse.Namespace, output: TextIO) -> int:
+    cancelled = client.post("/api/bots/cancel", {"run_id": args.run_id})["cancelled"]
+    print("stopping run" if cancelled else "run had already finished", file=output)
+    return 0
+
+
+def _print_approval(approval: dict[str, Any], output: TextIO) -> None:
+    call = approval["call"]
+    print(
+        printable(
+            f"{approval['id']}\n  tool:      {call['tool']} on {call['server_id']}\n"
+            f"  arguments: {json.dumps(call['arguments'])}"
+        ),
+        file=output,
+    )
+    print(f"  expires:   {_time(approval['expires_at'])}", file=output)
+
+
+def _approvals(client: MachBoostClient, args: argparse.Namespace, output: TextIO) -> int:
+    approvals = client.get("/api/bots/approvals")["approvals"]
+    if args.json:
+        return _print_json(approvals, output)
+    if not approvals:
+        print("nothing is waiting for you", file=output)
+    for approval in approvals:
+        _print_approval(approval, output)
+    return 0
+
+
+def _resolve(
+    client: MachBoostClient, approval: dict[str, Any], decision: str, output: TextIO
+) -> int:
+    client.post(
+        "/api/bots/approvals/resolve",
+        {
+            "approval_id": approval["id"],
+            "call_hash": approval["call_hash"],
+            "decision": decision,
+        },
+    )
+    print("approved" if decision == "approve" else "denied", file=output)
+    return 0
+
+
+def _pending(client: MachBoostClient, approval_id: str) -> dict[str, Any]:
+    for approval in client.get("/api/bots/approvals")["approvals"]:
+        if approval["id"] == approval_id:
+            return approval
+    raise ValueError(f"no pending approval has ID {approval_id!r}")
+
+
+def _approve(client: MachBoostClient, args: argparse.Namespace, output: TextIO) -> int:
+    approval = _pending(client, args.approval_id)
+    _print_approval(approval, output)
+    if not args.yes and input("Allow this call once? [y/N] ").strip().lower() not in {"y", "yes"}:
+        print("not approved; it is still waiting", file=output)
+        return 1
+    return _resolve(client, approval, "approve", output)
+
+
+def _deny(client: MachBoostClient, args: argparse.Namespace, output: TextIO) -> int:
+    return _resolve(client, _pending(client, args.approval_id), "deny", output)
+
+
+def _tools(client: MachBoostClient, args: argparse.Namespace, output: TextIO) -> int:
+    listed = client.post("/api/bots/tools", {})
+    if args.json:
+        return _print_json(listed, output)
+    if not listed["tools"]:
+        print("no connector tools are available; add one with `machboost mcp add`", file=output)
+    for tool in listed["tools"]:
+        description = str(tool["description"] or "").strip().split("\n")[0]
+        print(printable(f"{tool['server_name']}/{tool['tool']}  {description}"), file=output)
+    for error in listed["errors"].values():
+        print(f"unavailable: {printable(error)}", file=output)
+    return 0
+
+
+def _set_enabled(
+    client: MachBoostClient, args: argparse.Namespace, output: TextIO, enabled: bool
+) -> int:
+    client.post("/api/bots", {"id": _find(client, args.bot)["id"], "enabled": enabled})
+    print("enabled" if enabled else "disabled", file=output)
+    return 0
+
+
+def _enable(client: MachBoostClient, args: argparse.Namespace, output: TextIO) -> int:
+    return _set_enabled(client, args, output, True)
+
+
+def _disable(client: MachBoostClient, args: argparse.Namespace, output: TextIO) -> int:
+    return _set_enabled(client, args, output, False)
+
+
+def _pause(client: MachBoostClient, _args: argparse.Namespace, output: TextIO) -> int:
+    client.post("/api/bots/pause", {"paused": True})
+    print("all bots paused", file=output)
+    return 0
+
+
+def _resume(client: MachBoostClient, _args: argparse.Namespace, output: TextIO) -> int:
+    client.post("/api/bots/pause", {"paused": False})
+    print("bots resumed", file=output)
+    return 0
+
+
+def _remove(client: MachBoostClient, args: argparse.Namespace, output: TextIO) -> int:
+    bot = _find(client, args.bot)
+    client.post("/api/bots/delete", {"bot_id": bot["id"]})
+    print(f"removed {printable(bot['name'])}", file=output)
+    return 0
+
+
+def _settings(client: MachBoostClient, args: argparse.Namespace, output: TextIO) -> int:
+    settings = client.get("/api/bots")["settings"]
+    if args.changes:
+        changes: dict[str, Any] = {}
+        for change in args.changes:
+            name, separator, value = change.partition("=")
+            if not separator:
+                raise ValueError(f"expected NAME=VALUE, got {change!r}")
+            changes[name] = value if isinstance(settings.get(name), str) else json.loads(value)
+        settings = client.post("/api/bots/settings", changes)["settings"]
+    for name, value in settings.items():
+        print(f"{name}={value}", file=output)
+    return 0
