@@ -1,0 +1,457 @@
+import AppKit
+import MachBoostDaemonClient
+import SwiftUI
+
+struct BotEditor: View {
+    @Environment(AppState.self) private var appState
+    @Environment(\.dismiss) private var dismiss
+    @State private var draft: BotDraft
+    @State private var interval: BotInterval
+    @State private var time: Date
+    @State private var tools: BotToolsResponse?
+    @State private var toolError: String?
+    @State private var isSaving = false
+    let needsFolder: Bool
+    let save: (BotDraft) async -> Bool
+
+    init(editing: BotEditing, save: @escaping (BotDraft) async -> Bool) {
+        let draft = editing.draft
+        _draft = State(initialValue: draft)
+        _interval = State(
+            initialValue: draft.schedule.everySeconds.map(BotInterval.init(seconds:))
+                ?? BotInterval(count: 1, unit: .hours)
+        )
+        _time = State(initialValue: BotClock.date(draft.schedule.at) ?? BotClock.morning)
+        needsFolder = editing.needsFolder
+        self.save = save
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
+                    if needsFolder { folderPrompt }
+                    basics
+                    schedule
+                    access
+                    if draft.budget != nil { limits }
+                }
+                .padding(20)
+            }
+        }
+        .frame(width: 620, height: 640)
+        .background(AppStyle.canvas)
+        .task {
+            if draft.model.isEmpty { draft.model = defaultModel ?? "" }
+            await loadTools()
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: 8) {
+            Text(draft.id == nil ? "New bot" : "Edit bot")
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(AppStyle.ink)
+            Spacer()
+            Button("Cancel") { dismiss() }
+                .keyboardShortcut(.cancelAction)
+            Button(draft.id == nil ? "Create bot" : "Save", action: submit)
+                .buttonStyle(.appPrimary)
+                .keyboardShortcut(.defaultAction)
+                .disabled(!isValid || isSaving)
+                .accessibilityIdentifier("save-bot")
+        }
+        .padding(18)
+    }
+
+    private var folderPrompt: some View {
+        HStack(spacing: 12) {
+            AppIconTile(symbol: draft.fileRoot == nil ? "folder.badge.plus" : "folder")
+            VStack(alignment: .leading, spacing: 3) {
+                Text(draft.fileRoot == nil ? "Choose the folder to read" : "It will read this folder")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(AppStyle.ink)
+                Text(draft.fileRoot ?? "This example needs one. The bot can never change your files.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(AppStyle.inkMuted)
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+            }
+            Spacer()
+            Button(draft.fileRoot == nil ? "Choose folder…" : "Change…", action: chooseFolder)
+                .accessibilityIdentifier("example-folder")
+        }
+        .appCard(padding: 14)
+    }
+
+    private var basics: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            field("Name") {
+                TextField("Morning brief", text: $draft.name)
+                    .textFieldStyle(AppTextFieldStyle())
+                    .accessibilityIdentifier("bot-name")
+            }
+            field("What should it do?") {
+                TextEditor(text: $draft.instructions)
+                    .font(.system(size: 13))
+                    .scrollContentBackground(.hidden)
+                    .padding(8)
+                    .frame(height: 120)
+                    .background(
+                        AppStyle.surface,
+                        in: RoundedRectangle(cornerRadius: AppStyle.controlRadius, style: .continuous)
+                    )
+                    .overlay {
+                        RoundedRectangle(cornerRadius: AppStyle.controlRadius, style: .continuous)
+                            .strokeBorder(AppStyle.line, lineWidth: 1)
+                    }
+                    .accessibilityLabel("What should it do?")
+                    .accessibilityIdentifier("bot-instructions")
+            }
+            field("Model") {
+                if models.isEmpty {
+                    note("Download a chat model in Models first.", warning: true)
+                } else {
+                    Picker("Model", selection: $draft.model) {
+                        ForEach(models, id: \.self) { Text($0).tag($0) }
+                    }
+                    .labelsHidden()
+                    .frame(maxWidth: 360, alignment: .leading)
+                }
+                if needsTools, selectedModel?.supportsTools == false {
+                    note("This model may not use files or tools reliably.", warning: true)
+                }
+            }
+        }
+    }
+
+    private var schedule: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            AppSectionLabel("When")
+            AppSegmentedPicker(
+                "When",
+                selection: $draft.schedule.kind,
+                options: [
+                    .init(value: .manual, title: "When I run it"),
+                    .init(value: .interval, title: "Repeating"),
+                    .init(value: .daily, title: "At a time"),
+                ]
+            )
+            switch draft.schedule.kind {
+            case .manual:
+                EmptyView()
+            case .interval:
+                HStack(spacing: 8) {
+                    Text("Every")
+                    TextField("Count", value: $interval.count, format: .number)
+                        .textFieldStyle(AppTextFieldStyle())
+                        .frame(width: 70)
+                    Picker("Unit", selection: $interval.unit) {
+                        ForEach(BotInterval.Unit.allCases) { Text($0.rawValue).tag($0) }
+                    }
+                    .labelsHidden()
+                    .frame(width: 110)
+                }
+                .font(.system(size: 13))
+            case .daily:
+                HStack(spacing: 14) {
+                    DatePicker("Time", selection: $time, displayedComponents: .hourAndMinute)
+                        .labelsHidden()
+                    HStack(spacing: 4) {
+                        ForEach(BotFormat.weekdays.indices, id: \.self, content: dayButton)
+                    }
+                }
+                note("Time zone: \(timezone)")
+            }
+            note("Bots run while MachBoost is open and your Mac is awake.")
+        }
+    }
+
+    private func dayButton(_ day: Int) -> some View {
+        let selected = draft.schedule.weekdays.contains(day)
+        return Button {
+            if selected {
+                draft.schedule.weekdays.removeAll { $0 == day }
+            } else {
+                draft.schedule.weekdays = (draft.schedule.weekdays + [day]).sorted()
+            }
+        } label: {
+            Text(BotFormat.weekdays[day])
+                .font(.system(size: 11, weight: .medium))
+                .frame(width: 38, height: 26)
+                .foregroundStyle(selected ? AppStyle.onGraphite : AppStyle.inkMuted)
+                .background(selected ? AppStyle.graphite : AppStyle.inset, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private var access: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            AppSectionLabel("What it can use")
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Folder")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(AppStyle.ink)
+                        Text(draft.fileRoot ?? "No file access. Choose a folder it can read but not change.")
+                            .font(.system(size: 12))
+                            .foregroundStyle(AppStyle.inkMuted)
+                            .lineLimit(2)
+                            .truncationMode(.middle)
+                    }
+                    Spacer()
+                    if draft.fileRoot != nil {
+                        Button("Remove") { draft.fileRoot = nil }
+                            .buttonStyle(.appGhost)
+                    }
+                    Button(draft.fileRoot == nil ? "Choose…" : "Change…", action: chooseFolder)
+                        .accessibilityIdentifier("bot-folder")
+                }
+                .padding(14)
+                ForEach(rows) { row in
+                    Divider()
+                    toolRow(row)
+                }
+            }
+            .appCard(padding: nil)
+            if let toolError {
+                note(toolError, warning: true)
+            } else if tools == nil, hasConnectors {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    note("Checking your connectors…")
+                }
+            } else if rows.isEmpty {
+                note("Add connectors in Extensions to offer more tools.")
+            }
+            ForEach(tools?.errors.values.sorted() ?? [], id: \.self) { note($0, warning: true) }
+            if draft.fileRoot != nil, draft.grants.contains(where: { $0.mode == "allow" }) {
+                note(
+                    "Text in this folder could trick the bot into sending file contents to a tool "
+                        + "that runs without asking. Use “Ask me every time” if the files are private.",
+                    warning: true
+                )
+            }
+        }
+    }
+
+    private struct ToolRow: Identifiable {
+        let id: String
+        let title: String
+        let detail: String
+        let tool: BotTool?
+        let grant: BotToolGrant?
+    }
+
+    /// Granted tools that no longer exist stay visible so they can be removed.
+    private var rows: [ToolRow] {
+        let listed = (tools?.tools ?? []).map { tool in
+            ToolRow(
+                id: tool.id,
+                title: "\(tool.serverName): \(tool.tool)",
+                detail: tool.description ?? "",
+                tool: tool,
+                grant: draft.grants.first { $0.serverID == tool.serverID && $0.tool == tool.tool }
+            )
+        }
+        let known = Set(listed.map(\.id))
+        let missing = draft.grants
+            .filter { tools != nil && !known.contains("\($0.serverID)/\($0.tool)") }
+            .map { grant in
+                ToolRow(
+                    id: "\(grant.serverID)/\(grant.tool)",
+                    title: grant.tool,
+                    detail: "This tool is unavailable, so the bot cannot run.",
+                    tool: nil,
+                    grant: grant
+                )
+            }
+        return listed + missing
+    }
+
+    private func toolRow(_ row: ToolRow) -> some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(row.title)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(AppStyle.ink)
+                if !row.detail.isEmpty {
+                    Text(row.detail)
+                        .font(.system(size: 12))
+                        .foregroundStyle(row.tool == nil ? AppStyle.amber : AppStyle.inkMuted)
+                        .lineLimit(2)
+                }
+                if let tool = row.tool, let grant = row.grant, grant.fingerprint != tool.fingerprint {
+                    note("Changed since you allowed it.", warning: true)
+                }
+            }
+            Spacer()
+            if let tool = row.tool, let grant = row.grant, grant.fingerprint != tool.fingerprint {
+                Button("Allow new version") {
+                    setGrant(BotToolAccess(grant: grant).grant(for: tool), for: row)
+                }
+                .controlSize(.small)
+            }
+            if let tool = row.tool {
+                Picker("Access to \(row.title)", selection: Binding(
+                    get: { BotToolAccess(grant: row.grant) },
+                    set: { setGrant($0.grant(for: tool), for: row) }
+                )) {
+                    ForEach(BotToolAccess.allCases) { Text($0.rawValue).tag($0) }
+                }
+                .labelsHidden()
+                .frame(width: 180)
+            } else {
+                Button("Remove") { setGrant(nil, for: row) }
+                    .controlSize(.small)
+            }
+        }
+        .padding(14)
+    }
+
+    private var limits: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            AppSectionLabel("Limits")
+            HStack(alignment: .top, spacing: 12) {
+                limit("Steps per run", \.maxSteps)
+                limit("Tool calls per run", \.maxToolCalls)
+                limit("Tokens per day", \.maxTokensPerDay)
+            }
+        }
+    }
+
+    private func limit(_ title: String, _ path: WritableKeyPath<BotBudget, Int>) -> some View {
+        field(title) {
+            TextField(title, value: Binding(
+                get: { draft.budget?[keyPath: path] ?? 0 },
+                set: { draft.budget?[keyPath: path] = $0 }
+            ), format: .number.grouping(.never))
+                .textFieldStyle(AppTextFieldStyle())
+        }
+    }
+
+    private func field(_ title: String, @ViewBuilder content: () -> some View) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(AppStyle.ink)
+            content()
+        }
+    }
+
+    private func note(_ text: String, warning: Bool = false) -> some View {
+        Text(text)
+            .font(.system(size: 12))
+            .foregroundStyle(warning ? AppStyle.amber : AppStyle.inkMuted)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    // Bots run on this Mac, so models that only a connected device has are left out.
+    private var localModels: [CatalogModel] {
+        appState.catalog.filter { $0.cached && $0.supportsChat && $0.support == "ready" }
+    }
+
+    private var models: [String] {
+        let names = localModels.map(\.name)
+        return draft.model.isEmpty || names.contains(draft.model) ? names : [draft.model] + names
+    }
+
+    private var selectedModel: CatalogModel? {
+        localModels.first { $0.name == draft.model }
+    }
+
+    private var defaultModel: String? {
+        let loaded = Set(appState.loadedModels.map(\.model))
+        let capable = localModels.filter(\.supportsTools)
+        return (capable.first { loaded.contains($0.repository ?? $0.name) }
+            ?? capable.first(where: \.recommended)
+            ?? capable.first
+            ?? localModels.first)?.name
+    }
+
+    private var needsTools: Bool { draft.fileRoot != nil || !draft.grants.isEmpty }
+    private var hasConnectors: Bool { appState.mcpServers.contains(where: \.enabled) }
+    private var timezone: String { draft.schedule.timezone ?? TimeZone.current.identifier }
+
+    private var isValid: Bool {
+        !draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !draft.instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !draft.model.isEmpty
+            && (!needsFolder || draft.fileRoot != nil)
+            && (draft.schedule.kind != .interval || interval.count > 0)
+            && (draft.schedule.kind != .daily || !draft.schedule.weekdays.isEmpty)
+    }
+
+    private func setGrant(_ grant: BotToolGrant?, for row: ToolRow) {
+        draft.grants.removeAll { "\($0.serverID)/\($0.tool)" == row.id }
+        if let grant { draft.grants.append(grant) }
+    }
+
+    private func loadTools() async {
+        guard hasConnectors || !draft.grants.isEmpty else {
+            tools = BotToolsResponse()
+            return
+        }
+        do {
+            tools = try await appState.bots.tools(using: appState.api)
+        } catch is CancellationError {
+        } catch {
+            toolError = error.localizedDescription
+        }
+    }
+
+    private func chooseFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.prompt = "Allow reading"
+        panel.message = "The bot can read files in this folder. It cannot change them."
+        if panel.runModal() == .OK, let url = panel.url {
+            draft.fileRoot = url.path
+        }
+    }
+
+    private func submit() {
+        var result = draft
+        switch draft.schedule.kind {
+        case .manual:
+            result.schedule = BotSchedule()
+        case .interval:
+            result.schedule = BotSchedule(kind: .interval, everySeconds: interval.seconds)
+        case .daily:
+            result.schedule = BotSchedule(
+                kind: .daily,
+                at: BotClock.text(time),
+                weekdays: draft.schedule.weekdays,
+                timezone: timezone
+            )
+        }
+        isSaving = true
+        Task {
+            _ = await save(result)
+            isSaving = false
+        }
+    }
+}
+
+/// Converts between the server's HH:MM and the date a time picker edits.
+enum BotClock {
+    static let morning = date("08:30") ?? .now
+
+    static func date(_ text: String?) -> Date? {
+        let parts = (text ?? "").split(separator: ":").compactMap { Int($0) }
+        guard parts.count == 2 else { return nil }
+        return Calendar.current.date(
+            bySettingHour: parts[0], minute: parts[1], second: 0, of: .now
+        )
+    }
+
+    static func text(_ date: Date) -> String {
+        let parts = Calendar.current.dateComponents([.hour, .minute], from: date)
+        return String(format: "%02d:%02d", parts.hour ?? 0, parts.minute ?? 0)
+    }
+}
