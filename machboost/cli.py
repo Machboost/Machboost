@@ -21,6 +21,7 @@ from urllib.parse import urlparse
 from . import __version__, machboost
 from .accelerator import Accelerator, read_context_paths, resolve_context
 from .adapters.ollama import OllamaHTTPAdapter, OllamaHTTPError
+from .bot_cli import add_bot_commands, run_bot
 from .client import (
     MachBoostAPIError,
     MachBoostClient,
@@ -3683,6 +3684,8 @@ def build_parser() -> argparse.ArgumentParser:
     skill_remove.add_argument("skill_id")
     add_server_connection_arguments(skill_remove)
 
+    add_bot_commands(subcommands, add_server_connection_arguments)
+
     subcommands.add_parser("version", help="Print the installed MachBoost version.")
     return parser
 
@@ -4001,6 +4004,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return run_mcp(args)
     if args.command == "skill":
         return run_skill(args)
+    if args.command == "bot":
+        return run_bot(args)
     if args.command == "run":
         if args.direct and args.dev:
             print("machboost --dev requires the resident server; remove --direct", file=sys.stderr)
