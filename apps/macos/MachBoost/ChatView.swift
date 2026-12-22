@@ -108,21 +108,19 @@ struct ChatView: View {
             }
         }
         .confirmationDialog(
-            toolApproval.call.map(ExtensionTools.supports) == true
-                ? "Allow connected tool?"
-                : "Allow repository change?",
+            toolApprovalTitle,
             isPresented: Binding(
                 get: { toolApproval.call != nil },
                 set: { if !$0 { resolveToolApproval(false) } }
             )
         ) {
-            Button(toolApproval.call.map(ExtensionTools.supports) == true ? "Allow Once" : "Apply Change") {
+            Button(toolApprovalAction) {
                 resolveToolApproval(true)
             }
             Button("Deny", role: .cancel) { resolveToolApproval(false) }
         } message: {
             if let call = toolApproval.call {
-                Text(CodingWorkspace.summary(of: call))
+                Text(CodingWorkspace.approvalDetail(of: call))
             }
         }
         .confirmationDialog(
@@ -1919,7 +1917,7 @@ struct ChatView: View {
         var activities: [CodingToolActivity] = []
         var timeline: [AssistantTimelineEntry] = []
         var turnMetrics = GenerationTurnMetrics()
-        var completedToolResults: [APIToolCall.Function: String] = [:]
+        var completedToolResults = CodingToolResultCache()
         var forceFinalResponse = false
         let usesExtensionTools = extensionToolsEnabled
             && appState.mcpServers.contains { $0.enabled }
@@ -1937,6 +1935,13 @@ struct ChatView: View {
             activeRequestID = requestID
             let assistantContentPrefix = assistant.content
             let timelineStart = timeline.count
+            if toolsActive {
+                transcript = CodingTranscript.fitted(transcript, contextLength: contextWindow)
+                if CodingTranscript.isNearLimit(transcript, contextLength: contextWindow), round > 0 {
+                    // Another tool result would not fit, so answer with what is known.
+                    forceFinalResponse = true
+                }
+            }
             var requestTranscript = transcript
             if forceFinalResponse {
                 requestTranscript.append(
@@ -2108,7 +2113,7 @@ struct ChatView: View {
             for (offset, call) in roundToolCalls.enumerated() {
                 try Task.checkCancellation()
                 let activityIndex = activityStart + offset
-                if let priorResult = completedToolResults[call.function] {
+                if let priorResult = completedToolResults.result(for: call) {
                     let reuseMessage = "This exact tool call already completed. Reusing its result instead of running it again."
                     activities[activityIndex].state = .succeeded
                     activities[activityIndex].output = reuseMessage
@@ -2187,6 +2192,11 @@ struct ChatView: View {
                         activities[activityIndex].state = .failed
                         activities[activityIndex].output = error.localizedDescription
                     }
+                    completedToolResults.record(
+                        call,
+                        result: result,
+                        succeeded: activities[activityIndex].state == .succeeded
+                    )
                     updateTimeline(&timeline, activity: activities[activityIndex])
                     persist(activities, to: assistant)
                     persist(timeline, to: assistant)
@@ -2194,7 +2204,6 @@ struct ChatView: View {
                         refreshWorkspaceChanges()
                     }
                 }
-                completedToolResults[call.function] = result
                 transcript.append(
                     APIChatMessage(
                         role: "tool",
@@ -2328,6 +2337,20 @@ struct ChatView: View {
             )
         })
         return messages
+    }
+
+    private var toolApprovalTitle: String {
+        guard let call = toolApproval.call else { return "Allow repository change?" }
+        if ExtensionTools.supports(call) { return "Allow connected tool?" }
+        return call.function.name == "run_command"
+            ? "Run this command?"
+            : "Allow repository change?"
+    }
+
+    private var toolApprovalAction: String {
+        guard let call = toolApproval.call else { return "Apply Change" }
+        if ExtensionTools.supports(call) { return "Allow Once" }
+        return call.function.name == "run_command" ? "Run Command" : "Apply Change"
     }
 
     private func requestToolApproval(_ call: APIToolCall) async -> Bool {
