@@ -1,7 +1,9 @@
 import unittest
 
 from machboost.ollama_compat import (
+    JSONFenceFilter,
     apply_generate_template,
+    fit_prompt,
     normalize_openai_format,
     normalize_ollama_options,
     structured_output_instruction,
@@ -80,7 +82,7 @@ class ContextWindowTests(unittest.TestCase):
         self.assertEqual(removed, 3)
 
     def test_prompt_can_fail_instead_of_truncating(self):
-        with self.assertRaisesRegex(ValueError, "requires 8 tokens"):
+        with self.assertRaisesRegex(ValueError, "prompt is too long: 8 tokens"):
             truncate_prompt(
                 self.service,
                 "one two three four five six seven eight",
@@ -105,6 +107,27 @@ class ContextWindowTests(unittest.TestCase):
         self.assertEqual([item["role"] for item in messages], ["system", "user"])
         self.assertEqual(messages[-1]["content"], "latest question")
         self.assertGreater(removed, 0)
+
+    def test_dropping_a_call_also_drops_its_result(self):
+        messages = [
+            {"role": "user", "content": "one two"},
+            {"role": "assistant", "content": "calling"},
+            {"role": "tool", "content": "result"},
+            {"role": "user", "content": "next"},
+        ]
+        kept, _ = truncate_messages(
+            WordService(),
+            messages,
+            render=lambda rows: " ".join(row["content"] for row in rows),
+            num_ctx=3,
+            max_tokens=1,
+        )
+        self.assertEqual([row["role"] for row in kept], ["user"])
+
+    def test_an_uncapped_answer_keeps_part_of_the_window(self):
+        words = " ".join(str(index) for index in range(50))
+        prompt, limit, dropped = fit_prompt(WordService(), words, num_ctx=40, max_tokens=-1)
+        self.assertEqual((len(prompt.split()), limit, dropped), (30, 10, 20))
 
     def test_system_content_that_exceeds_window_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "system messages"):
@@ -140,6 +163,36 @@ class TemplateAndFormatTests(unittest.TestCase):
             validate_structured_output("{}", schema)
         with self.assertRaisesRegex(ValueError, "invalid JSON"):
             validate_structured_output("not-json", "json")
+
+    def test_schema_validation_covers_unions_enums_and_references(self):
+        schema = {
+            "$defs": {"unit": {"enum": ["C", "F"]}},
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "unit": {"$ref": "#/$defs/unit"},
+                "value": {"anyOf": [{"type": "number"}, {"type": "null"}]},
+                "label": {"type": ["string", "null"]},
+            },
+        }
+        validate_structured_output('{"unit":"C","value":null,"label":null}', schema)
+        for text in ('{"unit":"K"}', '{"value":"warm"}', '{"label":1}', '{"extra":1}'):
+            with self.subTest(text), self.assertRaisesRegex(ValueError, "does not match schema"):
+                validate_structured_output(text, schema)
+
+    def test_json_fences_are_removed_at_every_chunk_size(self):
+        for text, expected in (
+            ('```json\n{"a": "`x`"}\n```', '{"a": "`x`"}'),
+            ("```\n[1]\n```\n", "[1]"),
+            ('{"a": "```"}', '{"a": "```"}'),
+        ):
+            for size in range(1, len(text) + 1):
+                with self.subTest(text=text, size=size):
+                    fence = JSONFenceFilter()
+                    output = "".join(
+                        fence.feed(text[at : at + size]) for at in range(0, len(text), size)
+                    )
+                    self.assertEqual(output + fence.feed("", final=True), expected)
 
     def test_openai_chat_and_responses_formats_share_schema_normalization(self):
         schema = {
