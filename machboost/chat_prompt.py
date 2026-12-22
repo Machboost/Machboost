@@ -113,6 +113,16 @@ def split_parallel_calls(messages: Sequence[dict[str, Any]]) -> Messages:
     return result
 
 
+def leading_system(messages: Sequence[dict[str, Any]]) -> Messages:
+    """Gather system text sent mid-conversation into one opening message."""
+    system = [row for row in messages if row.get("role") in {"system", "developer"}]
+    others = [row for row in messages if row.get("role") not in {"system", "developer"}]
+    if not system:
+        return others
+    text = "\n\n".join(row["content"] for row in system if row["content"])
+    return [{"role": "system", "content": text}, *others]
+
+
 def alternate_roles(messages: Sequence[dict[str, Any]]) -> Messages:
     """Fold system text into the first user turn and merge repeated roles."""
     system = "\n\n".join(
@@ -147,6 +157,8 @@ def alternate_roles(messages: Sequence[dict[str, Any]]) -> Messages:
 SHAPES: tuple[Callable[[Sequence[dict[str, Any]]], Messages], ...] = (
     list,
     split_parallel_calls,
+    leading_system,
+    lambda messages: leading_system(split_parallel_calls(messages)),
     alternate_roles,
     lambda messages: alternate_roles(split_parallel_calls(messages)),
 )
