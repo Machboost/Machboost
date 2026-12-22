@@ -14,6 +14,7 @@ from machboost.models import (
     _capabilities_from_model_metadata,
     alias_rows,
     backend_available,
+    _cached_snapshot_path,
     cached_repo_path,
     catalog_rows,
     delete_cached_repositories,
@@ -495,50 +496,62 @@ class ModelCatalogTests(unittest.TestCase):
         self.assertFalse(result["supported"])
         self.assertIn("not supported", result["reason"])
 
-    def test_cached_repo_path_returns_snapshot_with_config(self):
-        with tempfile.TemporaryDirectory() as directory:
-            snapshot = Path(directory, "snapshots", "revision")
+    def hub_cache(self, revisions, *, current):
+        """Create a Hub cache for organization/model and point lookups at it."""
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        repository = Path(directory.name, "models--organization--model")
+        Path(repository, "refs").mkdir(parents=True)
+        Path(repository, "refs", "main").write_text(current, encoding="utf-8")
+        for name, files in revisions.items():
+            snapshot = Path(repository, "snapshots", name)
             snapshot.mkdir(parents=True)
-            Path(snapshot, "config.json").write_text("{}", encoding="utf-8")
-            Path(snapshot, "weights.safetensors").write_bytes(b"weights")
-            hub = types.ModuleType("huggingface_hub")
-            hub.snapshot_download = lambda **_: str(snapshot)
-            with patch.dict(sys.modules, {"huggingface_hub": hub}):
-                result = cached_repo_path("organization/model")
+            for file, content in files.items():
+                Path(snapshot, file).write_text(content, encoding="utf-8")
+        patcher = patch(
+            "machboost.models.default_hf_cache_dirs", return_value=[Path(directory.name)]
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return Path(repository, "snapshots").resolve()
 
-        self.assertEqual(result, snapshot.resolve())
+    def test_a_model_is_cached_without_files_machboost_never_downloads(self):
+        snapshots = self.hub_cache(
+            {"one": {"config.json": "{}", "weights.safetensors": "x"}}, current="one"
+        )
+        self.assertEqual(cached_repo_path("organization/model"), snapshots / "one")
+
+    def test_an_update_without_weights_falls_back_to_the_complete_copy(self):
+        gemma = json.dumps({"model_type": "gemma4"})
+        snapshots = self.hub_cache(
+            {
+                "old": {"config.json": gemma, "weights.safetensors": "x"},
+                "new": {"config.json": gemma},
+            },
+            current="new",
+        )
+        self.assertEqual(cached_repo_path("organization/model"), snapshots / "old")
+        self.assertEqual(_cached_snapshot_path("organization/model"), snapshots / "new")
 
     def test_vision_backend_survives_config_only_revision(self):
-        with tempfile.TemporaryDirectory() as directory:
-            snapshot = Path(directory)
-            Path(snapshot, "config.json").write_text(
-                json.dumps({"model_type": "gemma4"}), encoding="utf-8"
-            )
-            hub = types.ModuleType("huggingface_hub")
-            hub.snapshot_download = lambda **_: str(snapshot)
-            with patch.dict(sys.modules, {"huggingface_hub": hub}):
-                self.assertIsNone(cached_repo_path("mlx-community/gemma-4"))
-                self.assertEqual(
-                    select_backend_for_repo("mlx-community/gemma-4"), "mlx-vlm"
-                )
+        self.hub_cache(
+            {"new": {"config.json": json.dumps({"model_type": "gemma4"})}}, current="new"
+        )
+        self.assertIsNone(cached_repo_path("organization/model"))
+        self.assertEqual(select_backend_for_repo("organization/model", "mlx"), "mlx-vlm")
 
-    def test_cached_repo_path_rejects_partial_index_without_weight_shards(self):
-        with tempfile.TemporaryDirectory() as directory:
-            snapshot = Path(directory, "snapshots", "revision")
-            snapshot.mkdir(parents=True)
-            Path(snapshot, "config.json").write_text("{}", encoding="utf-8")
-            Path(snapshot, "model.safetensors.index.json").write_text(
-                json.dumps(
-                    {"weight_map": {"layer": "model-00001-of-00002.safetensors"}}
-                ),
-                encoding="utf-8",
-            )
-            hub = types.ModuleType("huggingface_hub")
-            hub.snapshot_download = lambda **_: str(snapshot)
-            with patch.dict(sys.modules, {"huggingface_hub": hub}):
-                result = cached_repo_path("organization/model")
+    def test_missing_weight_shards_are_not_cached(self):
+        index = json.dumps({"weight_map": {"layer": "model-00001-of-00002.safetensors"}})
+        self.hub_cache(
+            {"one": {"config.json": "{}", "model.safetensors.index.json": index}}, current="one"
+        )
+        self.assertIsNone(cached_repo_path("organization/model"))
 
-        self.assertIsNone(result)
+    def test_unknown_or_malformed_names_are_not_cached(self):
+        self.hub_cache({}, current="")
+        for name in ("organization/other", "plain", "../../etc/passwd", ""):
+            with self.subTest(name):
+                self.assertIsNone(cached_repo_path(name))
 
     def test_repository_download_state_aggregates_complete_and_partial_shards(self):
         with tempfile.TemporaryDirectory() as directory:
