@@ -8,6 +8,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Optional
 
+from .storage import private_file
+
 
 @dataclass(frozen=True)
 class StoredModel:
@@ -27,8 +29,7 @@ class ModelStore:
     """Lightweight Ollama-style aliases over existing native model repositories."""
 
     def __init__(self, path: str | Path, *, clock=time.time) -> None:
-        self.path = Path(path).expanduser()
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path = private_file(Path(path).expanduser())
         self.clock = clock
         self._lock = threading.RLock()
         self._connection = sqlite3.connect(
