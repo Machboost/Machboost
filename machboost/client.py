@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import platform
 import plistlib
+import socket
 import stat
 import subprocess
 import sys
@@ -12,13 +14,15 @@ from pathlib import Path
 from typing import Any, Iterator, Optional
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlparse
-from urllib.request import Request, urlopen
+from urllib.request import HTTPHandler, HTTPSHandler, Request, build_opener, urlopen
 
 from .connections import active_connection, active_connection_token
 from .server import DEFAULT_HOST, DEFAULT_PORT
 
 
 class MachBoostAPIError(RuntimeError):
+    """A failed call. ``status`` is None when no HTTP response explains it."""
+
     def __init__(
         self,
         message: str,
@@ -29,6 +33,40 @@ class MachBoostAPIError(RuntimeError):
         super().__init__(message)
         self.status = status
         self.code = code
+
+
+def _connect_quickly(base: type, connect_timeout: float) -> type:
+    """Bound connecting separately from waiting for a slow model."""
+
+    class Connection(base):  # type: ignore[misc, valid-type]
+        def connect(self) -> None:
+            read_timeout, self.timeout = self.timeout, connect_timeout
+            try:
+                super().connect()
+            finally:
+                self.timeout = read_timeout
+            self.sock.settimeout(read_timeout)
+
+    return Connection
+
+
+def open_url(request: Request, *, timeout: float, connect_timeout: Optional[float]) -> Any:
+    if connect_timeout is None:
+        return urlopen(request, timeout=timeout)
+
+    class PlainHandler(HTTPHandler):
+        def http_open(self, req: Request) -> Any:
+            return self.do_open(
+                _connect_quickly(http.client.HTTPConnection, connect_timeout), req
+            )
+
+    class SecureHandler(HTTPSHandler):
+        def https_open(self, req: Request) -> Any:
+            return self.do_open(
+                _connect_quickly(http.client.HTTPSConnection, connect_timeout), req
+            )
+
+    return build_opener(PlainHandler, SecureHandler).open(request, timeout=timeout)
 
 
 def default_endpoint() -> str:
@@ -120,6 +158,8 @@ class MachBoostClient:
     ) -> None:
         self.endpoint = (endpoint or default_endpoint()).rstrip("/")
         self.timeout = float(timeout)
+        # None bounds connecting by the overall timeout.
+        self.connect_timeout: Optional[float] = None
         self.api_token = api_token if api_token is not None else os.environ.get("MACHBOOST_API_TOKEN")
         if self.api_token is None and endpoint is None:
             self.api_token = active_connection_token()
@@ -877,28 +917,44 @@ class MachBoostClient:
                 ),
             )
             try:
-                response = urlopen(request, timeout=self.timeout)
+                response = open_url(
+                    request, timeout=self.timeout, connect_timeout=self.connect_timeout
+                )
                 break
             except HTTPError as exc:
                 if attempt == 0 and self._authorize_local_retry(exc.code):
                     continue
                 raise api_error(exc) from exc
-            except (URLError, TimeoutError, OSError) as exc:
+            except (http.client.HTTPException, OSError) as exc:
                 raise api_error(exc) from exc
         if response is None:
             raise MachBoostAPIError("server did not return a streaming response")
+        finished = False
         with response:
-            for raw_line in response:
-                line = raw_line.decode("utf-8").strip()
-                if not line:
-                    continue
-                try:
-                    row = json.loads(line)
-                except json.JSONDecodeError as exc:
-                    raise MachBoostAPIError(f"invalid streaming response: {line[:200]}") from exc
-                if "error" in row:
-                    raise MachBoostAPIError(str(row["error"]))
-                yield row
+            try:
+                for raw_line in response:
+                    line = raw_line.decode("utf-8", errors="replace").strip()
+                    if not line:
+                        continue
+                    try:
+                        row = json.loads(line)
+                    except json.JSONDecodeError as exc:
+                        raise MachBoostAPIError(
+                            f"invalid streaming response: {line[:200]}", code="stream_truncated"
+                        ) from exc
+                    if "error" in row:
+                        raise MachBoostAPIError(str(row["error"]), code="stream_error")
+                    finished = finished or bool(row.get("done"))
+                    yield row
+            except (http.client.HTTPException, OSError) as exc:
+                raise api_error(exc) from exc
+        # The server ends a stream by closing it, so a stopped server looks the
+        # same as a finished one unless the final row is checked.
+        if not finished:
+            raise MachBoostAPIError(
+                "the MachBoost server closed the connection before finishing the response",
+                code="stream_truncated",
+            )
 
     def _request(
         self,
@@ -916,14 +972,16 @@ class MachBoostClient:
                 headers=self._headers(content_type=data is not None),
             )
             try:
-                with urlopen(request, timeout=self.timeout) as response:
+                with open_url(
+                    request, timeout=self.timeout, connect_timeout=self.connect_timeout
+                ) as response:
                     raw = response.read().decode("utf-8")
                 break
             except HTTPError as exc:
                 if attempt == 0 and self._authorize_local_retry(exc.code):
                     continue
                 raise api_error(exc) from exc
-            except (URLError, TimeoutError, OSError) as exc:
+            except (http.client.HTTPException, OSError) as exc:
                 raise api_error(exc) from exc
         try:
             value = json.loads(raw)
@@ -976,9 +1034,17 @@ def api_error(exc: Exception) -> MachBoostAPIError:
             status=exc.code,
             code=str(code) if code is not None else None,
         )
-    if isinstance(exc, URLError):
-        return MachBoostAPIError(f"cannot reach MachBoost server: {exc.reason}")
-    return MachBoostAPIError(str(exc))
+    reason = exc.reason if isinstance(exc, URLError) else exc
+    if isinstance(reason, (TimeoutError, socket.timeout)):
+        code = "timeout"
+    elif isinstance(reason, ConnectionRefusedError):
+        code = "connection_refused"
+    else:
+        code = "connection_failed"
+    message = (
+        f"cannot reach MachBoost server: {reason}" if isinstance(exc, URLError) else str(exc)
+    )
+    return MachBoostAPIError(message, code=code)
 
 
 def _installed_machboost_app(version: str) -> Optional[Path]:
