@@ -54,6 +54,8 @@ public struct ServerConfiguration: Codable, Equatable, Sendable {
     public var maxQueue: Int
     public var queueTimeout: Double
     public var launchAtLogin: Bool
+    /// Spread requests from every client across this Mac and saved devices.
+    public var poolEnabled: Bool
 
     public init(
         lanEnabled: Bool = false,
@@ -61,7 +63,8 @@ public struct ServerConfiguration: Codable, Equatable, Sendable {
         replicas: Int = 1,
         maxQueue: Int = 64,
         queueTimeout: Double = 300,
-        launchAtLogin: Bool = false
+        launchAtLogin: Bool = false,
+        poolEnabled: Bool = false
     ) {
         self.lanEnabled = lanEnabled
         self.port = port
@@ -69,6 +72,20 @@ public struct ServerConfiguration: Codable, Equatable, Sendable {
         self.maxQueue = maxQueue
         self.queueTimeout = queueTimeout
         self.launchAtLogin = launchAtLogin
+        self.poolEnabled = poolEnabled
+    }
+
+    /// Settings saved by an earlier version lack newer keys and keep their defaults.
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        let defaults = ServerConfiguration()
+        lanEnabled = try values.decodeIfPresent(Bool.self, forKey: .lanEnabled) ?? defaults.lanEnabled
+        port = try values.decodeIfPresent(Int.self, forKey: .port) ?? defaults.port
+        replicas = try values.decodeIfPresent(Int.self, forKey: .replicas) ?? defaults.replicas
+        maxQueue = try values.decodeIfPresent(Int.self, forKey: .maxQueue) ?? defaults.maxQueue
+        queueTimeout = try values.decodeIfPresent(Double.self, forKey: .queueTimeout) ?? defaults.queueTimeout
+        launchAtLogin = try values.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? defaults.launchAtLogin
+        poolEnabled = try values.decodeIfPresent(Bool.self, forKey: .poolEnabled) ?? defaults.poolEnabled
     }
 
     public var bindHost: String { lanEnabled ? "0.0.0.0" : "127.0.0.1" }
