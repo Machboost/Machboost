@@ -2616,6 +2616,7 @@ def run_serve(args: argparse.Namespace, *, output_stream=None, error_stream=None
             replicas=args.replicas,
             max_queue=args.max_queue,
             queue_timeout=args.queue_timeout,
+            max_batch=args.max_batch,
             api_token=api_token,
             require_auth=require_auth,
             team_store=team_store,
@@ -3471,6 +3472,11 @@ def build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_REPLICAS,
         metavar=f"1-{MAX_REPLICAS}",
         help="Independent accelerator instances per text model. Each replica uses additional memory.",
+    )
+    serve.add_argument(
+        "--max-batch",
+        type=int,
+        help="Requests one text model decodes together. Defaults to MACHBOOST_MAX_BATCH or 16.",
     )
     serve.add_argument(
         "--max-queue",
