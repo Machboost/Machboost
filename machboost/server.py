@@ -85,7 +85,7 @@ from .team import (
     performance_evaluation,
 )
 from .vision_auto import load_vision_calibration
-from .workspace import WorkspaceQuery, WorkspaceStore
+from .workspace import WorkspaceError, WorkspaceQuery, WorkspaceStore
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 11435
@@ -113,9 +113,20 @@ TEAM_INFERENCE_PATHS = {
     "/v1/responses/compact",
 }
 
+MODEL_EXECUTION_PATHS = (
+    TEAM_INFERENCE_PATHS - {"/api/mcp/search", "/api/mcp/call"}
+) | {"/api/load"}
+
 
 class RequestCancelled(RuntimeError):
     pass
+
+
+def is_host_failure(exc: Exception) -> bool:
+    """Tell a model that cannot run on this Mac from an invalid request."""
+    return isinstance(exc, (ImportError, MemoryError, RuntimeError)) and not isinstance(
+        exc, (ProviderError, WorkspaceError)
+    )
 
 
 @dataclass(frozen=True)
@@ -266,12 +277,17 @@ class OperationRegistry:
             history = list(self._history)
             totals = dict(self._totals)
         durations = sorted(float(item["duration_seconds"]) for item in history)
-        generation_duration = sum(
-            float(item["duration_seconds"])
+        generations = [
+            item
             for item in history
-            if item["status"] == "completed"
-            and item["kind"] in {"chat", "generate"}
-        )
+            if item["status"] == "completed" and int(item["generated_tokens"]) > 0
+        ]
+        generation_duration = sum(float(item["duration_seconds"]) for item in generations)
+        rates_by_model: dict[str, list[float]] = {}
+        for item in generations:
+            rates_by_model.setdefault(str(item["model"]), []).append(
+                int(item["generated_tokens"]) / max(0.001, float(item["duration_seconds"]))
+            )
         return {
             "active": active,
             "active_count": len(active),
@@ -281,10 +297,19 @@ class OperationRegistry:
                 "p95": percentile(durations, 0.95),
             },
             "generation_tokens_per_second": (
-                float(totals["generated_tokens"]) / generation_duration
+                sum(int(item["generated_tokens"]) for item in generations)
+                / generation_duration
                 if generation_duration > 0
                 else 0.0
             ),
+            # Pool routers compare hosts by the speed one request experiences.
+            "by_model": {
+                model: {
+                    "requests": len(rates),
+                    "tokens_per_second": percentile(sorted(rates), 0.50),
+                }
+                for model, rates in rates_by_model.items()
+            },
         }
 
 
@@ -1802,6 +1827,7 @@ class MachBoostHTTPServer(ThreadingHTTPServer):
         provider_store: Optional[ProviderStore] = None,
         model_store: Optional[ModelStore] = None,
         extension_store: Optional[ExtensionStore] = None,
+        pool: Any = None,
     ) -> None:
         self.manager = manager or RuntimeManager(
             default_keep_alive=-1.0 if team_store is not None else DEFAULT_KEEP_ALIVE
@@ -1828,6 +1854,9 @@ class MachBoostHTTPServer(ThreadingHTTPServer):
         if self.require_auth and not self.api_token:
             raise ValueError("secured serving requires MACHBOOST_API_TOKEN")
         super().__init__(server_address, MachBoostRequestHandler)
+        self.pool = pool
+        if pool is not None:
+            pool.attach(self)
         self._reaper_stop = threading.Event()
         self._reaper = threading.Thread(
             target=self._reap_expired_models,
@@ -1841,6 +1870,8 @@ class MachBoostHTTPServer(ThreadingHTTPServer):
             self.manager.evict_expired()
 
     def server_close(self) -> None:
+        if self.pool is not None:
+            self.pool.close()
         self._reaper_stop.set()
         self._reaper.join(timeout=2.0)
         self.manager.close()
@@ -2117,12 +2148,20 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
             result.insert(0, {"role": "system", "content": instructions})
         return result
 
-    def claude_gateway_model_names(self) -> list[str]:
+    @property
+    def pool(self) -> Any:
+        return self.server.pool  # type: ignore[attr-defined]
+
+    def advertised_model_rows(self) -> list[dict[str, Any]]:
         rows = ollama_model_rows(
             catalog_rows(),
             self.models.list(),
             self.runtime.ps(),
         )
+        return rows if self.pool is None else self.pool.merge_model_rows(rows)
+
+    def claude_gateway_model_names(self) -> list[str]:
+        rows = self.advertised_model_rows()
         names: list[str] = []
         seen_targets: set[tuple[str, str]] = set()
         for row in rows:
@@ -2362,6 +2401,8 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/version":
             self.send_json({"version": __version__})
+            return
+        if self.pool is not None and self.pool.handle_get(self, path):
             return
         if path == "/api/team/connect":
             if self.teams is None:
@@ -2623,11 +2664,7 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
         if path in {"/api/tags", "/v1/models"}:
             if not self.require_scope("models:read"):
                 return
-            models = ollama_model_rows(
-                catalog_rows(),
-                self.models.list(),
-                self.runtime.ps(),
-            )
+            models = self.advertised_model_rows()
             if path == "/v1/models":
                 claude_models = claude_desktop_models(
                     self.claude_gateway_model_names()
@@ -2655,6 +2692,8 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
             return
         try:
             payload = self.read_json()
+            if self.pool is not None and self.pool.handle_post(self, path, payload):
+                return
             if path == "/api/chat":
                 self.handle_ollama_chat(payload)
                 return
@@ -3223,9 +3262,13 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
         except TeamAccessError as exc:
             if not self.wfile.closed:
                 self.send_error_json(exc.status, str(exc), code=exc.reason)
-        except (ImportError, RuntimeError, TypeError, ValueError) as exc:
+        except (ImportError, MemoryError, RuntimeError, TypeError, ValueError) as exc:
             if not self.wfile.closed:
-                self.send_error_json(400, str(exc))
+                if path in MODEL_EXECUTION_PATHS and is_host_failure(exc):
+                    # Another host may succeed, so do not blame the request.
+                    self.send_error_json(503, str(exc) or "out of memory", code="host_failure")
+                else:
+                    self.send_error_json(400, str(exc))
         except Exception as exc:
             if not self.wfile.closed:
                 self.send_error_json(500, f"server error: {exc}")
@@ -6776,6 +6819,7 @@ def serve(
     require_auth: bool = False,
     team_store: Optional[TeamStore] = None,
     max_batch: Optional[int] = None,
+    pool: Any = None,
 ) -> None:
     if manager is None:
         manager = RuntimeManager(
@@ -6793,6 +6837,7 @@ def serve(
         api_token=api_token,
         require_auth=require_auth,
         team_store=team_store,
+        pool=pool,
     )
     if ready is not None:
         ready(server)
