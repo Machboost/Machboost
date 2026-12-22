@@ -414,6 +414,121 @@ final class MachBoostTests: XCTestCase {
         )
     }
 
+    func testResidentModelsAreFoundByAliasOrRepository() throws {
+        let loaded = [try modelInstance(model: "org/coder-4bit", capacity: 16, active: 3)]
+        let catalog = [catalogModel(name: "coder:7b", repository: "org/coder-4bit")]
+
+        for name in ["coder:7b", "org/coder-4bit"] {
+            let instance = HostRoutingPolicy.instance(of: name, loaded: loaded, catalog: catalog)
+            XCTAssertEqual(instance?.scheduler.capacity, 16, name)
+        }
+        XCTAssertNil(HostRoutingPolicy.instance(of: "other", loaded: loaded, catalog: catalog))
+    }
+
+    func testHostsWithoutBatchingOmitCapacity() throws {
+        XCTAssertNil(try modelInstance(model: "m", capacity: nil, active: 0).scheduler.capacity)
+    }
+
+    func testAPartlyUsedBatchIsNotTreatedAsBusy() {
+        let metrics = serverMetrics(active: 3, queued: 0, p50: 1)
+        let batched = HostRoutingPolicy.score(metrics: metrics, modelLoaded: true, capacity: 16)
+        let serial = HostRoutingPolicy.score(metrics: metrics, modelLoaded: true, replicas: 1)
+        let idle = HostRoutingPolicy.score(
+            metrics: serverMetrics(active: 0, queued: 0, p50: 1),
+            modelLoaded: true,
+            capacity: 16
+        )
+
+        XCTAssertLessThan(batched, 1.5)
+        XCTAssertGreaterThan(batched, idle)
+        XCTAssertEqual(serial, 4, accuracy: 0.001)
+    }
+
+    func testHostFailuresAreAttributedToTheRightSide() {
+        func server(_ status: Int, _ code: String? = nil) -> MachBoostAPIError {
+            .server(status: status, message: "", code: code)
+        }
+        let cases: [(Error, HostOutcome)] = [
+            (MachBoostAPIError.interrupted, .hostFailed),
+            (MachBoostAPIError.stream("out of memory"), .suspect),
+            (URLError(.timedOut), .hostFailed),
+            (URLError(.cancelled), .requestFailed),
+            (CancellationError(), .requestFailed),
+            (server(400), .requestFailed),
+            (server(409, "request_cancelled"), .requestFailed),
+            (server(401), .hostFailed),
+            (server(403, "model_denied"), .denied),
+            (server(429), .busy),
+            (server(503, "queue_full"), .busy),
+            (server(503, "host_failure"), .hostFailed),
+        ]
+        for (error, outcome) in cases {
+            XCTAssertEqual(HostRoutingPolicy.outcome(of: error), outcome, "\(error)")
+            XCTAssertEqual(
+                HostRoutingPolicy.canFailOver(error: error, emittedOutput: false),
+                outcome != .requestFailed
+            )
+        }
+        XCTAssertEqual(
+            (1...4).map { HostRoutingPolicy.cooldown(afterFailures: $0) },
+            [10, 20, 40, 60]
+        )
+    }
+
+    func testAnAnswerWithoutAFinalEventIsInterrupted() async throws {
+        for body in ["", #"{"message":{"role":"assistant","content":"a"},"done":false}"# + "\n"] {
+            let session = mockSession { request in
+                self.response(for: request, contentType: "application/x-ndjson", body: body)
+            }
+            let api = MachBoostAPI(endpoint: URL(string: "http://host.test")!, session: session)
+            do {
+                try await HostRoutingPolicy.readAnswer(api.streamChat(chatRequest())) { _ in }
+                XCTFail("A truncated answer was accepted")
+            } catch MachBoostAPIError.interrupted {}
+        }
+    }
+
+    func testStoppingBeforeTheFirstTokenIsNotAHostFailure() async {
+        let silent = AsyncThrowingStream<ChatEvent, Error> { _ in }
+        let reading = Task { @MainActor in
+            try await HostRoutingPolicy.readAnswer(silent) { _ in }
+        }
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        reading.cancel()
+
+        let result = await reading.result
+        XCTAssertThrowsError(try result.get()) { error in
+            XCTAssertEqual(HostRoutingPolicy.outcome(of: error), .requestFailed)
+        }
+    }
+
+    func testAHungHostFailsItsHealthCheckQuickly() async throws {
+        // The listener's backlog accepts the connection, but nothing answers it.
+        let descriptor = socket(AF_INET, SOCK_STREAM, 0)
+        defer { close(descriptor) }
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let port = withUnsafeMutablePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { generic in
+                XCTAssertEqual(Darwin.bind(descriptor, generic, length), 0)
+                XCTAssertEqual(listen(descriptor, 8), 0)
+                XCTAssertEqual(getsockname(descriptor, generic, &length), 0)
+            }
+            return UInt16(bigEndian: pointer.pointee.sin_port)
+        }
+        let api = MachBoostAPI(endpoint: URL(string: "http://127.0.0.1:\(port)")!)
+        let started = Date()
+        do {
+            _ = try await api.metrics(timeoutInterval: 0.3)
+            XCTFail("A hung host answered")
+        } catch {
+            XCTAssertEqual((error as? URLError)?.code, .timedOut)
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(started), 3)
+    }
+
     func testHostRoutingPreservesAuthoritativeFullContentCorrection() {
         let event = ChatEvent(
             requestID: "chat-prefix-repair",
@@ -2297,6 +2412,35 @@ final class MachBoostTests: XCTestCase {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [MockURLProtocol.self]
         return URLSession(configuration: configuration)
+    }
+
+    private func chatRequest() -> ChatRequest {
+        ChatRequest(
+            requestID: "chat-1",
+            model: "coder:7b",
+            messages: [.init(role: "user", content: "Hello")],
+            context: [],
+            options: .init(maxTokens: 8, temperature: 0, affinityKey: nil)
+        )
+    }
+
+    private func modelInstance(model: String, capacity: Int?, active: Int) throws -> ModelInstance {
+        let slots = capacity.map { #""capacity":\#($0),"# } ?? ""
+        let json = #"""
+        {"model":"\#(model)","backend":"mlx","idle_seconds":0,"keep_alive_seconds":-1,
+         "requests":1,"capabilities":["chat"],
+         "scheduler":{\#(slots)"replicas":1,"active_requests":\#(active),"queued_requests":0}}
+        """#
+        return try JSONDecoder().decode(ModelInstance.self, from: Data(json.utf8))
+    }
+
+    private func catalogModel(name: String, repository: String) -> CatalogModel {
+        CatalogModel(
+            name: name, displayName: name, repository: repository, backend: "mlx",
+            capabilities: ["chat"], cached: true, cachedPath: nil, recommended: false,
+            tested: true, downloadSizeGB: nil, diskSizeGB: nil, minimumMemoryGB: nil,
+            support: "ready", supportReason: nil
+        )
     }
 
     private func serverMetrics(active: Int, queued: Int, p50: Double) -> ServerMetrics {
