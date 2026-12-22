@@ -1,6 +1,7 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from machboost.coding import CodingWorkspace, coding_system_prompt, coding_tools
 
@@ -24,6 +25,41 @@ class CodingWorkspaceTests(unittest.TestCase):
 
     def tearDown(self):
         self.temporary.cleanup()
+
+    def search_without_ripgrep(self, query):
+        with patch("machboost.coding.shutil.which", return_value=None):
+            return CodingWorkspace(self.root).execute(call("search_code", {"query": query}))
+
+    def test_fallback_search_matches_and_reports_bad_patterns(self):
+        (self.root / "node_modules").mkdir()
+        (self.root / "node_modules" / "skip.py").write_text("def greet()", encoding="utf-8")
+
+        found = self.search_without_ripgrep(r"def \w+\(")
+        missing = self.search_without_ripgrep("absent")
+        invalid = self.search_without_ripgrep("(")
+
+        self.assertEqual(found.content, "src/app.py:1:def greet():")
+        self.assertEqual(missing.content, "No matches.")
+        self.assertEqual(invalid.status, "error")
+        self.assertIn("invalid regular expression", invalid.content)
+
+    def test_fallback_search_does_not_follow_symlinks_out_of_the_workspace(self):
+        with tempfile.TemporaryDirectory() as outside:
+            secret = Path(outside) / "secret.txt"
+            secret.write_text("needle", encoding="utf-8")
+            (self.root / "file-link.txt").symlink_to(secret)
+            (self.root / "folder-link").symlink_to(outside)
+
+            self.assertEqual(self.search_without_ripgrep("needle").content, "No matches.")
+
+    def test_fallback_search_stops_a_runaway_pattern(self):
+        (self.root / "src" / "long.txt").write_text("a" * 64 + "!", encoding="utf-8")
+
+        with patch("machboost.coding.SEARCH_TIMEOUT_SECONDS", 1):
+            result = self.search_without_ripgrep("(a+)+$")
+
+        self.assertEqual(result.status, "error")
+        self.assertIn("timed out", result.content)
 
     def test_tool_catalog_has_bounded_file_and_shell_tools(self):
         names = [item["function"]["name"] for item in coding_tools()]

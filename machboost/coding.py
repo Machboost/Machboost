@@ -8,6 +8,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import signal
+import sys
 from typing import Any, Callable, Optional, Sequence
 
 
@@ -25,6 +26,8 @@ SKIP_DIRECTORIES = {
 }
 MAX_TOOL_OUTPUT = 40_000
 MAX_FILE_BYTES = 1_000_000
+MAX_SEARCH_MATCHES = 500
+SEARCH_TIMEOUT_SECONDS = 30
 PERMISSION_MODES = ("manual", "accept-edits", "plan", "bypass")
 
 
@@ -310,32 +313,36 @@ class CodingWorkspace:
         if arguments.get("glob"):
             command.extend(("--glob", str(arguments["glob"])))
         command.extend(("--", query, str(base)))
-        result = subprocess.run(command, text=True, capture_output=True, timeout=30)
+        result = subprocess.run(
+            command, text=True, capture_output=True, timeout=SEARCH_TIMEOUT_SECONDS
+        )
         if result.returncode not in {0, 1}:
             raise RuntimeError((result.stderr or "search failed").strip())
         output = result.stdout.replace(str(self.root) + os.sep, "")
         return _limited(output.strip() or "No matches.")
 
     def _search_code_python(self, query: str, base: Path) -> str:
-        import re
-
-        pattern = re.compile(query)
-        rows: list[str] = []
-        files = [base] if base.is_file() else base.rglob("*")
-        for path in files:
-            if not path.is_file() or any(part in SKIP_DIRECTORIES for part in path.parts):
-                continue
-            try:
-                if path.stat().st_size > MAX_FILE_BYTES:
-                    continue
-                for index, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-                    if pattern.search(line):
-                        rows.append(f"{self._relative(path)}:{index}:{line}")
-            except (OSError, UnicodeDecodeError):
-                continue
-            if len(rows) >= 500:
-                break
-        return _limited("\n".join(rows) or "No matches.")
+        request = {
+            "query": query,
+            "root": str(self.root),
+            "base": str(base),
+            "skip": sorted(SKIP_DIRECTORIES),
+            "max_bytes": MAX_FILE_BYTES,
+            "max_matches": MAX_SEARCH_MATCHES,
+        }
+        try:
+            result = subprocess.run(
+                [sys.executable, "-I", str(Path(__file__).with_name("code_search.py"))],
+                input=json.dumps(request),
+                text=True,
+                capture_output=True,
+                timeout=SEARCH_TIMEOUT_SECONDS,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError(f"search timed out after {SEARCH_TIMEOUT_SECONDS}s") from exc
+        if result.returncode:
+            raise RuntimeError((result.stderr or "search failed").strip())
+        return _limited("\n".join(json.loads(result.stdout)) or "No matches.")
 
     def _replace_in_file(self, arguments: dict[str, Any]) -> tuple[str, str]:
         path = self._path(_required(arguments, "path"), must_exist=True, writable=True)
