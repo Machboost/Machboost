@@ -16,6 +16,7 @@ struct ServerView: View {
     @State private var mode: Mode = .overview
     @State private var draftConfiguration = ServerConfiguration()
     @State private var revealToken = false
+    @State private var keyAllowsConnectors = false
     @State private var newKeyName = ""
     @State private var allowedModels = ""
     @State private var keyConcurrency = 2
@@ -274,6 +275,16 @@ struct ServerView: View {
             )
             .font(.caption)
             .foregroundStyle(.secondary)
+            Toggle("Pool saved devices", isOn: $draftConfiguration.poolEnabled)
+                .accessibilityIdentifier("pool-saved-devices")
+            Label(
+                draftConfiguration.poolEnabled
+                    ? "Any app using this endpoint is spread across this Mac and the devices in Connections."
+                    : "Apps using this endpoint always run on this Mac.",
+                systemImage: draftConfiguration.poolEnabled ? "square.stack.3d.up" : "desktopcomputer"
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
             Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
                 GridRow {
                     Text("Port")
@@ -425,6 +436,9 @@ struct ServerView: View {
                     .font(.headline)
                 TextField("Name", text: $newKeyName)
                 TextField("Allowed models, comma-separated (blank allows all)", text: $allowedModels)
+                Toggle("Allow shared connectors", isOn: $keyAllowsConnectors)
+                    .help("Lets this key run tools from connectors enabled on this Mac")
+                    .accessibilityIdentifier("team-key-connectors")
                 HStack(spacing: 18) {
                     Stepper("Concurrent \(keyConcurrency)", value: $keyConcurrency, in: 1...16)
                     Stepper("Requests/min \(keyRateLimit)", value: $keyRateLimit, in: 1...600, step: 10)
@@ -438,9 +452,11 @@ struct ServerView: View {
                                     .map { $0.trimmingCharacters(in: .whitespaces) }
                                     .filter { !$0.isEmpty },
                                 maxConcurrent: keyConcurrency,
-                                requestsPerMinute: keyRateLimit
+                                requestsPerMinute: keyRateLimit,
+                                allowsConnectors: keyAllowsConnectors
                             )
                             newKeyName = ""
+                            keyAllowsConnectors = false
                         }
                     } label: {
                         Label("Create key", systemImage: "key.fill")
