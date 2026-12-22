@@ -36,6 +36,7 @@ class ReplicaPool:
         *,
         max_queue: int = 64,
         queue_timeout: float = 300.0,
+        capacity: int = 1,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         if not resources:
@@ -44,13 +45,15 @@ class ReplicaPool:
             raise ValueError("max_queue cannot be negative")
         if math.isnan(float(queue_timeout)):
             raise ValueError("queue_timeout cannot be NaN")
+        if capacity < 1:
+            raise ValueError("replica capacity must be positive")
         self.resources = tuple(resources)
+        self.capacity = int(capacity)
         self.max_queue = int(max_queue)
         self.queue_timeout = float(queue_timeout)
         self.clock = clock
         self._condition = threading.Condition(threading.RLock())
-        self._available = set(range(len(self.resources)))
-        self._active: set[int] = set()
+        self._active = [0 for _ in self.resources]
         self._waiters: deque[_Waiter] = deque()
         self._next_ticket = 0
         self._last_tenant: Optional[str] = None
@@ -109,7 +112,7 @@ class ReplicaPool:
                     "model scheduler is shutting down",
                     reason="scheduler_closed",
                 )
-            if self._waiters or not self._available:
+            if self._waiters or not self._has_capacity():
                 if len(self._waiters) >= self.max_queue:
                     self._rejected += 1
                     raise RequestAdmissionError(
@@ -136,7 +139,7 @@ class ReplicaPool:
                             "model scheduler is shutting down",
                             reason="scheduler_closed",
                         )
-                    if self._next_waiter_ticket() == ticket and self._available:
+                    if self._next_waiter_ticket() == ticket and self._has_capacity():
                         self._remove_waiter(ticket)
                         break
                     remaining = None if deadline is None else deadline - self.clock()
@@ -154,12 +157,11 @@ class ReplicaPool:
                     )
 
             index = self._select_available(preferred)
-            self._available.remove(index)
-            self._active.add(index)
+            self._active[index] += 1
             self._last_tenant = tenant_key
             self._accepted += 1
             self._worker_requests[index] += 1
-            self._max_active = max(self._max_active, len(self._active))
+            self._max_active = max(self._max_active, sum(self._active))
             queue_wait = max(0.0, self.clock() - started) if ticket is not None else 0.0
             self._queue_wait_total += queue_wait
             self._condition.notify_all()
@@ -171,10 +173,9 @@ class ReplicaPool:
 
     def release(self, index: int) -> None:
         with self._condition:
-            if index not in self._active:
+            if not 0 <= index < len(self._active) or not self._active[index]:
                 raise RuntimeError(f"replica {index} is not active")
-            self._active.remove(index)
-            self._available.add(index)
+            self._active[index] -= 1
             self._completed += 1
             self._condition.notify_all()
 
@@ -183,13 +184,13 @@ class ReplicaPool:
             self._closed = True
             self._condition.notify_all()
             if wait:
-                while self._active:
+                while any(self._active):
                     self._condition.wait()
 
     def try_close_idle(self) -> bool:
         """Close the pool only when no admitted or queued request can use it."""
         with self._condition:
-            if self._active or self._waiters:
+            if any(self._active) or self._waiters:
                 return False
             self._closed = True
             self._condition.notify_all()
@@ -197,14 +198,15 @@ class ReplicaPool:
 
     def is_idle(self) -> bool:
         with self._condition:
-            return not self._active and not self._waiters
+            return not any(self._active) and not self._waiters
 
     def snapshot(self) -> dict[str, Any]:
         with self._condition:
             accepted = self._accepted
             return {
                 "replicas": len(self.resources),
-                "active_requests": len(self._active),
+                "capacity": len(self.resources) * self.capacity,
+                "active_requests": sum(self._active),
                 "queued_requests": len(self._waiters),
                 "max_queue": self.max_queue,
                 "queue_timeout_seconds": self.queue_timeout,
@@ -221,7 +223,8 @@ class ReplicaPool:
                 "workers": [
                     {
                         "index": index,
-                        "busy": index in self._active,
+                        "busy": self._active[index] >= self.capacity,
+                        "active_requests": self._active[index],
                         "requests": self._worker_requests[index],
                     }
                     for index in range(len(self.resources))
@@ -235,9 +238,12 @@ class ReplicaPool:
         return int.from_bytes(digest[:8], "big") % len(self.resources)
 
     def _select_available(self, preferred: Optional[int]) -> int:
-        if preferred is not None and preferred in self._available:
+        if preferred is not None and self._active[preferred] < self.capacity:
             return preferred
-        return min(self._available)
+        return min(range(len(self._active)), key=self._active.__getitem__)
+
+    def _has_capacity(self) -> bool:
+        return min(self._active) < self.capacity
 
     def _remove_waiter(self, ticket: int) -> None:
         for waiter in self._waiters:
