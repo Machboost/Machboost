@@ -1,0 +1,286 @@
+import threading
+import time
+import unittest
+
+from machboost.batching import (
+    BatchCancelled,
+    BatchEngine,
+    BatchRequest,
+    BatchToken,
+    BatchedAccelerator,
+    PromptCacheSettings,
+    validate_max_batch,
+)
+from machboost.scheduler import ReplicaPool
+
+
+class CountingBackend:
+    """Each request emits prompt[0]+1, prompt[0]+2, ... one token per step."""
+
+    def __init__(self, service=None, *, max_batch=4, room=True):
+        self.active = {}
+        self.next_uid = 0
+        self.widths = []
+        self.removed = []
+        self.resets = 0
+        self.room = room
+        self.fail_next = False
+        self.gate = threading.Event()
+        self.gate.set()
+
+    def insert(self, request):
+        if request.prompt[0] < 0:
+            raise ValueError("bad prompt")
+        uid, self.next_uid = self.next_uid, self.next_uid + 1
+        self.active[uid] = [request, 0]
+        return uid
+
+    def step(self):
+        self.gate.wait(5)
+        if self.fail_next:
+            self.fail_next = False
+            raise RuntimeError("metal error")
+        self.widths.append(len(self.active))
+        results = []
+        for uid, state in list(self.active.items()):
+            request, count = state
+            state[1] += 1
+            reason = "length" if count + 1 >= request.max_tokens else None
+            results.append((uid, BatchToken(request.prompt[0] + count + 1, reason)))
+            if reason:
+                del self.active[uid]
+        return results
+
+    def remove(self, uids):
+        self.removed.extend(uids)
+        for uid in uids:
+            self.active.pop(uid, None)
+
+    def has_room(self):
+        return self.room
+
+    def reset(self):
+        self.resets += 1
+        self.active.clear()
+
+    def close(self):
+        self.active.clear()
+
+
+class BatchEngineTests(unittest.TestCase):
+    def engine(self, **options):
+        engine = BatchEngine(max_batch=options.pop("max_batch", 4))
+        engine.backend = CountingBackend(**options)
+        self.addCleanup(engine.close)
+        return engine, engine.backend
+
+    def run_all(self, engine, starts, max_tokens=5):
+        results = {}
+
+        def run(start):
+            request = BatchRequest((start,), max_tokens)
+            results[start] = [event.token for event in engine.stream(request)]
+
+        threads = [threading.Thread(target=run, args=(start,)) for start in starts]
+        for thread in threads:
+            thread.start()
+        return threads, results
+
+    def test_requests_share_steps_and_keep_their_own_tokens(self):
+        engine, backend = self.engine()
+        backend.gate.clear()
+        threads, results = self.run_all(engine, (100, 200, 300))
+        time.sleep(0.05)
+        backend.gate.set()
+        for thread in threads:
+            thread.join(5)
+        for start in (100, 200, 300):
+            self.assertEqual(results[start], [start + n for n in range(1, 6)])
+        self.assertGreater(max(backend.widths), 1)
+
+    def test_batch_width_is_bounded(self):
+        engine, backend = self.engine(max_batch=2)
+        threads, results = self.run_all(engine, range(0, 600, 100))
+        for thread in threads:
+            thread.join(5)
+        self.assertEqual(len(results), 6)
+        self.assertLessEqual(max(backend.widths), 2)
+
+    def test_memory_pressure_serializes_but_never_starves(self):
+        engine, backend = self.engine(room=False)
+        threads, results = self.run_all(engine, (100, 200, 300))
+        for thread in threads:
+            thread.join(5)
+        self.assertEqual(len(results), 3)
+        self.assertEqual(max(backend.widths), 1)
+
+    def test_cancelling_one_request_leaves_others_running(self):
+        engine, backend = self.engine()
+        cancel = threading.Event()
+        stream = engine.stream(BatchRequest((0,), 1_000_000), cancel_event=cancel)
+        next(stream)
+        other = engine.stream(BatchRequest((500,), 3))
+        self.assertEqual([event.token for event in other], [501, 502, 503])
+        stream.close()
+        deadline = time.monotonic() + 5
+        while not backend.removed and time.monotonic() < deadline:
+            time.sleep(0.005)
+        self.assertEqual(backend.removed, [0])
+
+    def test_cancellation_is_noticed_before_the_first_token(self):
+        engine, backend = self.engine()
+        backend.gate.clear()
+        self.addCleanup(backend.gate.set)
+        cancel = threading.Event()
+        threading.Timer(0.05, cancel.set).start()
+        with self.assertRaises(BatchCancelled):
+            list(engine.stream(BatchRequest((0,), 5), cancel_event=cancel))
+
+    def test_a_failed_step_reports_errors_and_recovers(self):
+        engine, backend = self.engine()
+        backend.fail_next = True
+        with self.assertRaisesRegex(RuntimeError, "metal error"):
+            list(engine.stream(BatchRequest((0,), 5)))
+        self.assertEqual(backend.resets, 1)
+        self.assertEqual(len(list(engine.stream(BatchRequest((0,), 5)))), 5)
+
+    def test_a_rejected_request_does_not_affect_the_batch(self):
+        engine, _ = self.engine()
+        with self.assertRaisesRegex(ValueError, "bad prompt"):
+            list(engine.stream(BatchRequest((-1,), 5)))
+        self.assertEqual(len(list(engine.stream(BatchRequest((0,), 2)))), 2)
+
+    def test_exclusive_calls_run_on_the_model_thread(self):
+        engine, _ = self.engine()
+        names = {engine.call(lambda: threading.current_thread().name) for _ in range(3)}
+        self.assertEqual(names, {"machboost-batch"})
+        with self.assertRaisesRegex(KeyError, "x"):
+            engine.call(lambda: {}["x"])
+
+    def test_closing_fails_pending_work_and_rejects_new_work(self):
+        engine, _ = self.engine()
+        stream = engine.stream(BatchRequest((0,), 1_000_000))
+        next(stream)
+        engine.close()
+        with self.assertRaisesRegex(RuntimeError, "closed"):
+            for _ in stream:
+                pass
+        with self.assertRaisesRegex(RuntimeError, "closed"):
+            next(engine.stream(BatchRequest((0,), 1)))
+
+    def test_max_batch_is_validated(self):
+        for value in (0, 65, -1):
+            with self.assertRaises(ValueError):
+                validate_max_batch(value)
+
+
+class Detokenizer:
+    def __init__(self):
+        self.last_segment = ""
+
+    def add_token(self, token):
+        self.last_segment = chr(token)
+
+    def finalize(self):
+        self.last_segment = ""
+
+
+class Tokenizer:
+    eos_token_id = 0
+
+    @property
+    def detokenizer(self):
+        return Detokenizer()
+
+
+class Service:
+    def __init__(self):
+        self.model = object()
+        self.configured = []
+        self.tokenizer = Tokenizer()
+
+    def encode(self, text):
+        return tuple(ord(character) for character in text)
+
+    def decode(self, tokens):
+        return "".join(chr(token) for token in tokens)
+
+    def configure_native_prompt_cache(self, **settings):
+        self.configured.append(settings)
+
+
+class FakeAccelerator:
+    def __init__(self):
+        self.service = Service()
+        self.context_texts = ()
+        self.calls = []
+
+    def generate(self, prompt, **options):
+        self.calls.append((prompt, options, threading.current_thread().name))
+        return "exclusive", {}
+
+
+class BatchedAcceleratorTests(unittest.TestCase):
+    def accelerator(self, backend=CountingBackend):
+        accelerator = BatchedAccelerator(
+            FakeAccelerator, max_batch=4, worker_name="worker", backend_factory=backend
+        )
+        self.addCleanup(accelerator.close)
+        return accelerator
+
+    def test_text_and_metrics_come_from_the_shared_batch(self):
+        accelerator = self.accelerator()
+        pieces = []
+        text, stats = accelerator.generate("A", max_tokens=3, on_text=pieces.append)
+        self.assertEqual(text, "BCD")
+        self.assertEqual("".join(pieces), "BCD")
+        self.assertEqual(stats.generated_tokens, 3)
+        self.assertEqual(stats.prompt_tokens, 1)
+
+    def test_stop_strings_end_generation_early(self):
+        accelerator = self.accelerator()
+        backend = accelerator.engine.backend
+        text, _ = accelerator.generate_chat(
+            [{"role": "user", "content": "@"}], max_tokens=1_000_000, stop_strings=["F"]
+        )
+        self.assertNotIn("F", text)
+        deadline = time.monotonic() + 5
+        while not backend.removed and time.monotonic() < deadline:
+            time.sleep(0.005)
+        self.assertEqual(backend.removed, [0])
+
+    def test_context_and_seeded_sampling_run_exclusively(self):
+        accelerator = self.accelerator()
+        settings = PromptCacheSettings(enabled=True, namespace="tenant:a")
+        accelerator.generate("A", context="draft", prompt_cache=settings)
+        accelerator.generate("A", generation_options={"seed": 1, "temperature": 0.5})
+        calls = accelerator._accelerator.calls
+        self.assertEqual([call[2] for call in calls], ["worker", "worker"])
+        self.assertEqual(accelerator.service.configured[0]["namespace"], "tenant:a")
+
+    def test_models_that_cannot_batch_still_serve_one_at_a_time(self):
+        def unsupported(service, *, max_batch):
+            raise ValueError("cache does not support batching")
+
+        accelerator = self.accelerator(unsupported)
+        self.assertEqual(accelerator.concurrency, 1)
+        self.assertEqual(accelerator.generate("A")[0], "exclusive")
+
+
+class ReplicaCapacityTests(unittest.TestCase):
+    def test_capacity_admits_several_requests_and_balances_replicas(self):
+        pool = ReplicaPool(["a", "b"], capacity=2, max_queue=0)
+        leases = [pool.acquire() for _ in range(4)]
+        self.assertEqual(sorted(lease.index for lease in leases), [0, 0, 1, 1])
+        self.assertEqual(leases[0].index + leases[1].index, 1)
+        snapshot = pool.snapshot()
+        self.assertEqual((snapshot["capacity"], snapshot["active_requests"]), (4, 4))
+        for lease in leases:
+            pool.release(lease.index)
+        self.assertTrue(pool.is_idle())
+        with self.assertRaises(RuntimeError):
+            pool.release(0)
+
+
+if __name__ == "__main__":
+    unittest.main()
