@@ -275,12 +275,14 @@ class ToolCallParsingTests(unittest.TestCase):
             ["read_file", "search_code"],
         )
 
-    def test_hides_control_tokens_and_truncated_tool_calls(self):
+    def test_hides_control_tokens_but_shows_truncated_tool_calls(self):
         content, calls = extract_tool_calls(
             'Visible preface. <|start|><tool_call name="read_file" arguments={'
         )
 
-        self.assertEqual(content, "Visible preface.")
+        self.assertEqual(
+            content, 'Visible preface. <tool_call name="read_file" arguments={'
+        )
         self.assertEqual(calls, [])
 
     def test_hides_control_tokens_when_backend_supplies_tool_calls(self):
@@ -365,14 +367,15 @@ class ToolCallParsingTests(unittest.TestCase):
 
         self.assertEqual("".join(emitted), "Looking now.")
 
-    def test_rejects_invalid_tool_names_and_removes_bare_user_recipient(self):
-        content, calls = extract_tool_calls(
-            '<tool_call name="&quot;list_files<|message|" arguments={}></tool_call>'
-            'to=user'
-        )
+    def test_shows_calls_with_invalid_tool_names(self):
+        raw = '<tool_call name="&quot;list_files<|message|" arguments={}></tool_call>'
+        content, calls = extract_tool_calls(raw)
 
-        self.assertEqual(content, "")
+        self.assertEqual(content, raw)
         self.assertEqual(calls, [])
+
+    def test_removes_a_bare_user_recipient(self):
+        self.assertEqual(extract_tool_calls("to=user"), ("", []))
 
 
 @dataclass
