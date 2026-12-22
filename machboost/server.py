@@ -23,6 +23,11 @@ from urllib.parse import parse_qs, urlparse
 
 from . import __version__
 from .accelerator import Accelerator, render_chat_prompt
+from .chat_prompt import (
+    omit_tool_images,
+    structured_tool_arguments,
+    template_messages,
+)
 from .claude_desktop import (
     claude_desktop_models,
     estimate_anthropic_input_tokens,
@@ -759,7 +764,7 @@ class RuntimeManager:
             batch_options = batch_request_options(accelerator, options, cancel_event)
             if not batch_options:
                 configure_native_prompt_cache(accelerator, options)
-            runtime_messages = [dict(message) for message in messages]
+            runtime_messages = structured_tool_arguments(messages)
             if options.get("_system"):
                 runtime_messages = inject_system_instruction(
                     runtime_messages, str(options["_system"])
@@ -826,8 +831,10 @@ class RuntimeManager:
                     cache_key=affinity_key,
                 )
             else:
-                if messages_have_images(messages):
+                runtime_messages = omit_tool_images(runtime_messages)
+                if messages_have_images(runtime_messages):
                     raise ValueError("image inputs require a vision model and VLM backend")
+                runtime_messages = template_messages(runtime_messages)
                 if options.get("num_ctx") is not None:
                     runtime_messages, truncated_context_tokens = truncate_messages(
                         accelerator.service,
@@ -5361,7 +5368,7 @@ def normalize_messages(messages: Iterable[dict[str, Any]]) -> list[dict[str, Any
         normalized_message: dict[str, Any] = {"role": role, "content": content}
         if "images" in message:
             normalized_message["images"] = normalize_image_list(message.get("images"))
-        for key in ("name", "tool_call_id", "tool_calls"):
+        for key in ("name", "tool_call_id", "tool_calls", "tool_images"):
             if key in message:
                 normalized_message[key] = message[key]
         normalized.append(normalized_message)
