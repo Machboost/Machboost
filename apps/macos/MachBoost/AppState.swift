@@ -671,7 +671,8 @@ final class AppState {
         name: String,
         allowedModels: [String],
         maxConcurrent: Int,
-        requestsPerMinute: Int
+        requestsPerMinute: Int,
+        allowsConnectors: Bool = false
     ) async {
         do {
             let created = try await api.createTeamKey(
@@ -683,7 +684,7 @@ final class AppState {
                     "traces:read",
                     "evaluations:read",
                     "evaluations:write",
-                ],
+                ] + (allowsConnectors ? ["mcp:call"] : []),
                 allowedModels: allowedModels,
                 maxConcurrent: maxConcurrent,
                 requestsPerMinute: requestsPerMinute
