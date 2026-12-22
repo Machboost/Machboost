@@ -635,11 +635,13 @@ final class MachBoostUITests: XCTestCase {
         XCTAssertTrue(save.isEnabled)
         save.click()
 
-        let bot = app.buttons["bot-Daily practice question"]
-        XCTAssertTrue(bot.waitForExistence(timeout: 5))
-        XCTAssertFalse(app.staticTexts["Start with an example"].exists)
-        bot.click()
+        // A new bot opens straight into its conversation.
+        XCTAssertTrue(app.staticTexts["Talk to Daily practice question"].waitForExistence(timeout: 5))
+        app.buttons["About"].click()
         XCTAssertTrue(app.staticTexts["No file access"].waitForExistence(timeout: 5))
+        app.buttons["All bots"].click()
+        XCTAssertTrue(app.buttons["bot-Daily practice question"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["Start with an example"].exists)
     }
 
     @MainActor
@@ -648,7 +650,7 @@ final class MachBoostUITests: XCTestCase {
             "MACHBOOST_UI_TEST_DESTINATION": "bots",
             "MACHBOOST_UI_TEST_BOTS": "1",
         ])
-        let allow = app.buttons["Allow once"]
+        let allow = app.buttons["Approve"]
         XCTAssertTrue(allow.waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["Issue triage wants to use add_comment"].exists)
         XCTAssertTrue(app.staticTexts.containing(
@@ -662,12 +664,175 @@ final class MachBoostUITests: XCTestCase {
 
         app.buttons["bot-Morning project brief"].click()
         XCTAssertTrue(app.buttons["All bots"].waitForExistence(timeout: 5))
+        app.buttons["Runs"].click()
         let run = app.buttons["bot-run_brief"]
         XCTAssertTrue(run.waitForExistence(timeout: 5))
         run.click()
         XCTAssertTrue(app.staticTexts["Replied"].waitForExistence(timeout: 5))
         app.buttons["Notes"].click()
         XCTAssertTrue(app.buttons["Delete note"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testBotChoiceOpensAConversationThatReplies() {
+        let app = launchApp(environment: ["MACHBOOST_UI_TEST_BOTS": "1"])
+        XCTAssertTrue(app.buttons["New chat"].waitForExistence(timeout: 10))
+        let choice = app.descendants(matching: .any)["choose-bot"].firstMatch
+        XCTAssertTrue(choice.waitForExistence(timeout: 10))
+        focus(choice)
+        XCTAssertTrue(app.menuItems["New bot…"].waitForExistence(timeout: 3))
+        app.menuItems["Weekly TODO sweep"].click()
+
+        XCTAssertTrue(app.staticTexts["Talk to Weekly TODO sweep"].waitForExistence(timeout: 5))
+        let composer = app.textFields["bot-composer"]
+        XCTAssertTrue(composer.waitForExistence(timeout: 5))
+        focus(composer)
+        composer.typeText("Anything urgent?\r")
+        XCTAssertTrue(app.staticTexts["Anything urgent?"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["stop-bot"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Fixture reply to your message."].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["stop-bot"].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["sidebar-bot-Weekly TODO sweep"].exists)
+    }
+
+    @MainActor
+    func testBotConversationShowsTeammatesToolsAndApprovals() {
+        let app = launchApp(environment: ["MACHBOOST_UI_TEST_BOTS": "1"])
+        let brief = app.buttons["sidebar-bot-Morning project brief"]
+        XCTAssertTrue(brief.waitForExistence(timeout: 10))
+        brief.click()
+        XCTAssertTrue(app.staticTexts["to Issue triage"].waitForExistence(timeout: 5))
+        app.buttons["activity-run_chat"].click()
+        XCTAssertTrue(app.buttons.containing(
+            NSPredicate(format: "label CONTAINS %@", "Search files for “TODO”")
+        ).firstMatch.waitForExistence(timeout: 5))
+
+        app.buttons["sidebar-bot-Issue triage"].click()
+        XCTAssertTrue(app.staticTexts["Issue triage wants to use add_comment"].waitForExistence(timeout: 5))
+        app.buttons["Deny"].click()
+        XCTAssertTrue(app.buttons["Approve"].waitForNonExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testPageApprovalShowsTheWholeAddressAndWarnsAboutIt() {
+        let app = launchApp(environment: [
+            "MACHBOOST_UI_TEST_BOTS": "1",
+            "MACHBOOST_UI_TEST_DESTINATION": "bot",
+            "MACHBOOST_UI_TEST_BOT_STATE": "waiting_approval",
+        ])
+        XCTAssertTrue(app.staticTexts["Morning project brief wants to read a web page"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts.containing(
+            NSPredicate(format: "value BEGINSWITH %@ AND value ENDSWITH %@", "https://example.com/?d=", "for%20Q1.")
+        ).firstMatch.exists)
+        XCTAssertTrue(app.descendants(matching: .any)["address-warning"].firstMatch.exists)
+    }
+
+    @MainActor
+    func testBrowserSharesOnlyReviewedText() {
+        let app = launchApp(environment: [
+            "MACHBOOST_UI_TEST_BOTS": "1",
+            "MACHBOOST_UI_TEST_DESTINATION": "bot",
+        ])
+        let link = app.links["guide to retries"]
+        XCTAssertTrue(link.waitForExistence(timeout: 10))
+        link.click()
+        let share = app.buttons["share-page"]
+        XCTAssertTrue(share.waitForExistence(timeout: 5))
+        XCTAssertEqual(app.textFields["browser-address"].value as? String, "https://example.com/import-retries")
+
+        share.click()
+        let preview = app.sheets.staticTexts["share-preview"]
+        XCTAssertTrue(preview.waitForExistence(timeout: 5))
+        XCTAssertTrue((preview.value as? String)?.contains("An import that stops halfway") == true)
+        let question = app.sheets.textFields["share-question"]
+        focus(question)
+        question.typeText("Does this fit our case?")
+        app.sheets.buttons["send-page"].click()
+        XCTAssertTrue(share.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Does this fit our case?"].waitForExistence(timeout: 5))
+
+        let address = app.textFields["browser-address"]
+        address.doubleClick()
+        address.typeKey("a", modifierFlags: .command)
+        address.typeText("file:///etc/passwd\r")
+        XCTAssertTrue(app.staticTexts["Enter a web address, such as example.com."].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testNotificationClickReopensTheWindowOnThatBot() {
+        let app = launchApp(environment: [
+            "MACHBOOST_UI_TEST_BOTS": "1",
+            "MACHBOOST_UI_TEST_NOTIFICATION_CLICK": "1",
+        ])
+        XCTAssertTrue(app.buttons["New chat"].waitForExistence(timeout: 10))
+        app.typeKey("w", modifierFlags: .command)
+        XCTAssertTrue(app.buttons["New chat"].waitForNonExistence(timeout: 3))
+
+        XCTAssertTrue(app.staticTexts["Issue triage wants to use add_comment"].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.textFields["bot-composer"].exists)
+    }
+
+    @MainActor
+    func testBotEditorExplainsWebRiskAndOffersTeammates() {
+        let app = launchApp(environment: [
+            "MACHBOOST_UI_TEST_BOTS": "1",
+            "MACHBOOST_UI_TEST_DESTINATION": "bots",
+            "MACHBOOST_UI_TEST_BOTS_SCREEN": "editor-middle",
+        ])
+        let web = app.sheets.popUpButtons["bot-web"]
+        XCTAssertTrue(web.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.sheets.staticTexts["web-risk"].exists)
+        web.click()
+        app.menuItems["Off"].click()
+        XCTAssertTrue(app.sheets.staticTexts["web-risk"].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.sheets.checkBoxes["Teammate Issue triage"].exists)
+        XCTAssertTrue(app.sheets.switches["bot-notify"].exists)
+        app.buttons["save-bot"].click()
+        XCTAssertTrue(web.waitForNonExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testOlderServerKeepsBotsWithoutConversations() {
+        let app = launchApp(environment: [
+            "MACHBOOST_UI_TEST_BOTS": "legacy",
+            "MACHBOOST_UI_TEST_DESTINATION": "bot",
+        ])
+        XCTAssertTrue(app.buttons["bot-run_brief"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.textFields["bot-composer"].exists)
+        XCTAssertFalse(app.descendants(matching: .any)["choose-bot"].exists)
+        XCTAssertFalse(app.buttons["toggle-browser"].exists)
+    }
+
+    @MainActor
+    func testConnectorCatalogFillsInTheForm() {
+        let app = launchApp(environment: ["MACHBOOST_UI_TEST_DESTINATION": "extensions"])
+        let setUp = app.buttons["Set up Sample issues"]
+        XCTAssertTrue(setUp.waitForExistence(timeout: 10))
+        setUp.click()
+        let save = app.sheets.buttons["Save"]
+        XCTAssertTrue(save.waitForExistence(timeout: 5))
+        XCTAssertFalse(save.isEnabled)
+        XCTAssertTrue(app.sheets.textFields.containing(
+            NSPredicate(format: "value == %@", "Sample issues")
+        ).firstMatch.exists)
+        let token = app.sheets.secureTextFields.firstMatch
+        XCTAssertTrue(token.exists)
+        focus(token)
+        token.typeText("example")
+        XCTAssertTrue(save.isEnabled)
+        app.sheets.buttons["Cancel"].click()
+    }
+
+    @MainActor
+    func testBotNotificationsCanBeTurnedOnAndOff() {
+        let app = launchApp(environment: ["MACHBOOST_UI_TEST_DESTINATION": "settings"])
+        let toggle = app.switches["bot-notifications"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 10))
+        XCTAssertEqual(String(describing: toggle.value ?? ""), "0")
+        toggle.click()
+        XCTAssertEqual(String(describing: toggle.value ?? ""), "1")
+        toggle.click()
+        XCTAssertEqual(String(describing: toggle.value ?? ""), "0")
     }
 
     @MainActor
