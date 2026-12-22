@@ -34,6 +34,12 @@ class ModelStoreTests(unittest.TestCase):
         self.assertTrue(self.store.delete("company-coder:backup"))
         self.assertFalse(self.store.delete("company-coder:backup"))
 
+    def test_base_models_and_saved_models_can_both_be_copied(self):
+        copied = self.store.copy("mlx-community/base-4bit", "mine")
+        self.assertEqual((copied.source, copied.system), ("mlx-community/base-4bit", ""))
+        self.store.create("coder", "source", system="Be brief.")
+        self.assertEqual(self.store.copy("coder", "coder2").system, "Be brief.")
+
     def test_request_options_override_stored_defaults(self):
         model = self.store.create(
             "coder",
