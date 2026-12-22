@@ -87,6 +87,9 @@ final class DaemonManager {
         if configuration.lanEnabled {
             process.arguments?.append("--require-auth")
         }
+        if configuration.poolEnabled {
+            process.arguments?.append("--pool")
+        }
         process.currentDirectoryURL = launch.workingDirectory
         process.environment = Self.launchEnvironment(
             base: ProcessInfo.processInfo.environment,
