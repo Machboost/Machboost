@@ -31,6 +31,7 @@ final class BotTests: XCTestCase {
 
         XCTAssertEqual(overview.settings.inferencePolicy, .shared)
         let bot = try XCTUnwrap(overview.bots.first)
+        XCTAssertNil(bot.web, "Older servers leave the newer settings out")
         XCTAssertEqual(bot.schedule.weekdays, [0, 4])
         XCTAssertEqual(bot.status.lastRun?.state, .waitingApproval)
         XCTAssertEqual(bot.status.lastRun?.state.isActive, true)
@@ -57,6 +58,87 @@ final class BotTests: XCTestCase {
         XCTAssertEqual(body["enabled"] as? Bool, true)
         let grants = try XCTUnwrap(body["grants"] as? [[String: String]])
         XCTAssertEqual(grants.first?["fingerprint"], "seen")
+    }
+
+    func testNewerSettingsAreSentOnlyWhenTheServerKnowsThem() async throws {
+        let sent = Captured()
+        let api = api { request in
+            sent.body = try JSONSerialization.jsonObject(with: request.botTestBody) as? [String: Any]
+            return #"{"schema":"machboost.bot.v1","bot":{"id":"bot_9"}}"#
+        }
+        var draft = BotDraft(name: "Brief", instructions: "Go", model: "m")
+
+        let savedID = try await api.saveBot(draft)
+        XCTAssertEqual(savedID, "bot_9")
+        for key in ["teammates", "web", "notify"] { XCTAssertNil(sent.body?[key], key) }
+
+        draft.teammates = []
+        draft.web = .ask
+        draft.notify = false
+        try await api.saveBot(draft)
+        XCTAssertEqual(sent.body?["teammates"] as? [String], [])
+        XCTAssertEqual(sent.body?["web"] as? String, "ask")
+        XCTAssertEqual(sent.body?["notify"] as? Bool, false)
+    }
+
+    func testSendingAMessagePostsItAndDecodesTheRun() async throws {
+        let sent = Captured()
+        let api = api(status: 202) { request in
+            XCTAssertEqual(request.httpMethod, "POST")
+            XCTAssertEqual(request.url?.path, "/api/bots/message")
+            sent.body = try JSONSerialization.jsonObject(with: request.botTestBody) as? [String: Any]
+            return """
+            {"message":{"id":3,"bot_id":"b","role":"user","sender":"you","content":"Hi",
+              "run_id":null,"created_at":1.5},
+             "run":{"id":"r","bot_id":"b","trigger":"message","state":"waiting_bot",
+              "queued_at":1.0,"steps":0,"tool_calls":0,"tokens":0}}
+            """
+        }
+
+        let receipt = try await api.sendBotMessage(botID: "b", content: "Hi")
+
+        XCTAssertEqual(sent.body as? [String: String], ["bot_id": "b", "content": "Hi"])
+        XCTAssertEqual(receipt.message.role, .user)
+        XCTAssertEqual(receipt.run?.state, .waitingBot)
+        XCTAssertEqual(receipt.run?.state.isActive, true)
+    }
+
+    func testAConnectorCannotPassItsToolOffAsWebReading() {
+        func call(_ serverID: String?) -> BotApproval.Call {
+            .init(botID: "b", serverID: serverID, tool: "read_web_page", arguments: .null)
+        }
+        XCTAssertTrue(BotFormat.isWebPage(call("web")))
+        XCTAssertTrue(BotFormat.isWebPage(call(nil)))
+        XCTAssertFalse(BotFormat.isWebPage(call("mcp_1")))
+    }
+
+    func testRunIDsReachTheServerUnescaped() async throws {
+        let api = api { request in
+            XCTAssertEqual(request.url?.absoluteString, "http://127.0.0.1:11435/api/bots/runs/run_a1")
+            return """
+            {"run":{"id":"run_a1","bot_id":"b","trigger":"manual","state":"succeeded",
+              "queued_at":1.0,"steps":0,"tool_calls":0,"tokens":0},"steps":[]}
+            """
+        }
+        let detail = try await api.botRun(id: "run_a1")
+        XCTAssertEqual(detail.run.id, "run_a1")
+    }
+
+    func testConnectorCatalogDecodes() async throws {
+        let api = api { request in
+            XCTAssertEqual(request.httpMethod, "GET")
+            XCTAssertEqual(request.url?.path, "/api/connectors/catalog")
+            return """
+            {"connectors":[{"id":"x","name":"X","description":"D","homepage":"https://x.example",
+              "transport":"stdio","url":null,"command":"npx","args":["-y"],
+              "fields":[{"name":"KEY","label":"Key","kind":"env","secret":true,"required":true}]}]}
+            """
+        }
+
+        let connector = try await api.connectorCatalog().first
+
+        XCTAssertEqual(connector?.args, ["-y"])
+        XCTAssertEqual(connector?.fields.first?.kind, .env)
     }
 
     func testApprovalSendsTheHashThatWasShown() async throws {
