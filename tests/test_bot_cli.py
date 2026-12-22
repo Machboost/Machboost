@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from machboost import cli
 from machboost.bot_cli import (
@@ -148,6 +148,66 @@ class BotCLITests(BotAPITestCase):
         output = self.ok("settings", "inference_policy=shared", "max_active_runs=2")
         self.assertIn("inference_policy=shared", output)
         self.assertEqual(self.service.store.settings().max_active_runs, 2)
+
+    def talk(self, *lines: object) -> str:
+        """Chat with typed lines while the service works between polls."""
+        with (
+            patch("builtins.input", side_effect=[*lines, EOFError]),
+            patch("machboost.bot_cli.time.sleep", side_effect=lambda _s: self.service.run_next()),
+        ):
+            return self.ok("chat", "Brief")
+
+    def test_chat(self) -> None:
+        self.add()
+        output = self.talk("hello", "", "/clear")
+        self.assertIn("Brief> All clear.", output)
+        self.assertIn("conversation cleared", output)
+        (bot,) = self.service.store.list()
+        self.assertEqual(self.service.messages(bot.id), [])
+
+        self.service.model.complete = lambda *_args, **_values: BotReply("")
+        self.assertIn("[the model returned an empty reply]", self.talk("hello", "/exit"))
+
+    def test_chat_asks_about_approvals_on_the_way(self) -> None:
+        self.add("--web", "ask")
+        self.service.tools.pages = Mock()
+        self.service.tools.pages.read.return_value = "page"
+        call = {"function": {"name": "read_web_page", "arguments": {"url": "https://a.example/"}}}
+        replies = [BotReply("", (call,)), BotReply("Read it.")]
+        self.service.model.complete = lambda *_args, **_values: replies.pop(0)
+
+        output = self.talk("read it", "y")
+
+        self.assertIn("https://a.example/", output)
+        self.assertIn("Brief> Read it.", output)
+        self.service.tools.pages.read.assert_called_once()
+
+    def test_interrupting_a_chat_stops_the_run(self) -> None:
+        self.add()
+        with (
+            patch("builtins.input", side_effect=["hello", EOFError]),
+            patch("machboost.bot_cli.time.sleep", side_effect=KeyboardInterrupt),
+        ):
+            self.assertIn("[stopped]", self.ok("chat", "Brief"))
+        self.assertEqual(self.service.runs()[0].state, "cancelled")
+
+    def test_access_flags(self) -> None:
+        self.add("--no-notify")
+        with tempfile.TemporaryDirectory() as folder:
+            self.ok(
+                "add", "Files", "--model", "m", "--instructions", "x", "--folder", folder,
+                "--teammate", "brief",
+            )
+        bots = {bot.name: bot for bot in self.service.store.list()}
+        self.assertEqual((bots["Brief"].notify, bots["Brief"].web), (False, "off"))
+        self.assertEqual(bots["Files"].teammates, (bots["Brief"].id,))
+        self.assertIn("teammates: Brief", self.ok("show", "Files"))
+
+        output = self.ok("set", "Files", "--web", "allow", "--no-teammates")
+        self.assertIn("warning:", output)
+        changed = self.service.store.get(bots["Files"].id)
+        self.assertEqual((changed.web, changed.teammates), ("allow", ()))
+        self.assertEqual(self.run_cli("set", "Files")[0], 2)
 
     def test_errors_are_short(self) -> None:
         for arguments in (

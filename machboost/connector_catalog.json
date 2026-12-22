@@ -1,0 +1,141 @@
+{
+  "checked": "2026-12-22",
+  "connectors": [
+    {
+      "id": "brave-search",
+      "name": "Brave Search",
+      "description": "Search the web, news, images, and local places. Runs on this Mac and needs Node.js.",
+      "homepage": "https://brave.com/search/api/",
+      "source": "https://github.com/brave/brave-search-mcp-server",
+      "transport": "stdio",
+      "url": null,
+      "command": "npx",
+      "args": ["-y", "@brave/brave-search-mcp-server", "--transport", "stdio"],
+      "fields": [
+        {"name": "BRAVE_API_KEY", "label": "Brave Search API key", "kind": "env", "secret": true, "required": true}
+      ]
+    },
+    {
+      "id": "context7",
+      "name": "Context7",
+      "description": "Look up current documentation for software libraries. A key raises the free rate limit.",
+      "homepage": "https://context7.com",
+      "source": "https://github.com/upstash/context7",
+      "transport": "http",
+      "url": "https://mcp.context7.com/mcp",
+      "command": null,
+      "args": [],
+      "fields": [
+        {"name": "Authorization", "label": "API key, written as: Bearer YOUR_KEY", "kind": "header", "secret": true, "required": false}
+      ]
+    },
+    {
+      "id": "exa",
+      "name": "Exa",
+      "description": "Search the web and fetch page contents. Search and fetch work without a key at a low rate limit.",
+      "homepage": "https://exa.ai",
+      "source": "https://docs.exa.ai/reference/exa-mcp",
+      "transport": "http",
+      "url": "https://mcp.exa.ai/mcp",
+      "command": null,
+      "args": [],
+      "fields": [
+        {"name": "x-api-key", "label": "Exa API key", "kind": "header", "secret": true, "required": false}
+      ]
+    },
+    {
+      "id": "github",
+      "name": "GitHub",
+      "description": "Work with repositories, issues, and pull requests. The token decides what it can reach.",
+      "homepage": "https://github.com/github/github-mcp-server",
+      "source": "https://github.com/github/github-mcp-server",
+      "transport": "http",
+      "url": "https://api.githubcopilot.com/mcp/",
+      "command": null,
+      "args": [],
+      "fields": [
+        {"name": "Authorization", "label": "Personal access token, written as: Bearer YOUR_TOKEN", "kind": "header", "secret": true, "required": true}
+      ]
+    },
+    {
+      "id": "hugging-face",
+      "name": "Hugging Face",
+      "description": "Search models, datasets, Spaces, papers, and documentation. A token adds what its scopes allow.",
+      "homepage": "https://huggingface.co/docs/hub/en/hf-mcp-server",
+      "source": "https://github.com/huggingface/hf-mcp-server",
+      "transport": "http",
+      "url": "https://huggingface.co/mcp",
+      "command": null,
+      "args": [],
+      "fields": [
+        {"name": "Authorization", "label": "Access token, written as: Bearer YOUR_TOKEN", "kind": "header", "secret": true, "required": false}
+      ]
+    },
+    {
+      "id": "linear",
+      "name": "Linear",
+      "description": "Find, create, and update issues, projects, and comments. A key with only Read permission keeps it read-only.",
+      "homepage": "https://linear.app/docs/mcp",
+      "source": "https://linear.app/docs/mcp",
+      "transport": "http",
+      "url": "https://mcp.linear.app/mcp",
+      "command": null,
+      "args": [],
+      "fields": [
+        {"name": "Authorization", "label": "API key, written as: Bearer YOUR_KEY", "kind": "header", "secret": true, "required": true}
+      ]
+    },
+    {
+      "id": "microsoft-learn",
+      "name": "Microsoft Learn",
+      "description": "Search official Microsoft documentation and code samples. No account needed.",
+      "homepage": "https://learn.microsoft.com/en-us/training/support/mcp",
+      "source": "https://learn.microsoft.com/en-us/training/support/mcp",
+      "transport": "http",
+      "url": "https://learn.microsoft.com/api/mcp",
+      "command": null,
+      "args": [],
+      "fields": []
+    },
+    {
+      "id": "playwright",
+      "name": "Playwright browser",
+      "description": "Control a real browser on this Mac. It can act on any site you are signed in to there. Needs Node.js.",
+      "homepage": "https://github.com/microsoft/playwright-mcp",
+      "source": "https://github.com/microsoft/playwright-mcp",
+      "transport": "stdio",
+      "url": null,
+      "command": "npx",
+      "args": ["@playwright/mcp@latest"],
+      "fields": []
+    },
+    {
+      "id": "stripe",
+      "name": "Stripe",
+      "description": "Read and change Stripe data. Use an agent API key limited to what you need.",
+      "homepage": "https://docs.stripe.com/mcp",
+      "source": "https://docs.stripe.com/mcp",
+      "transport": "http",
+      "url": "https://mcp.stripe.com",
+      "command": null,
+      "args": [],
+      "fields": [
+        {"name": "Authorization", "label": "Agent API key, written as: Bearer YOUR_KEY", "kind": "header", "secret": true, "required": true}
+      ]
+    },
+    {
+      "id": "tavily",
+      "name": "Tavily",
+      "description": "Search the web and extract page contents. Runs on this Mac and needs Node.js.",
+      "homepage": "https://docs.tavily.com/documentation/mcp",
+      "source": "https://docs.tavily.com/documentation/mcp",
+      "transport": "stdio",
+      "url": null,
+      "command": "npx",
+      "args": ["-y", "tavily-mcp@latest"],
+      "fields": [
+        {"name": "TAVILY_API_KEY", "label": "Tavily API key", "kind": "env", "secret": true, "required": true}
+      ]
+    }
+  ]
+}

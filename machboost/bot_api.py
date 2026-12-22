@@ -49,6 +49,8 @@ class BotEndpoints:
             f"{BOT_PATH}/runs": self._runs,
             f"{BOT_PATH}/approvals": self._approvals,
             f"{BOT_PATH}/notes": self._notes,
+            f"{BOT_PATH}/messages": self._messages,
+            f"{BOT_PATH}/events": self._events,
         }
         if path.startswith(RUN_PATH):
             run_id = path.removeprefix(RUN_PATH)
@@ -66,6 +68,8 @@ class BotEndpoints:
             f"{BOT_PATH}/cancel": self._cancel,
             f"{BOT_PATH}/pause": self._pause,
             f"{BOT_PATH}/approvals/resolve": self._resolve,
+            f"{BOT_PATH}/message": self._send_message,
+            f"{BOT_PATH}/messages/clear": self._clear_messages,
             f"{BOT_PATH}/notes": self._save_note,
             f"{BOT_PATH}/notes/delete": self._delete_note,
             f"{BOT_PATH}/settings": self._settings,
@@ -90,8 +94,7 @@ class BotEndpoints:
         return _ok("bots", **self.service.overview())
 
     def _runs(self, query: dict[str, list[str]]) -> Response:
-        values = {"limit": int(query["limit"][0])} if query.get("limit") else {}
-        runs = self.service.runs(query.get("bot_id", [None])[0], **values)
+        runs = self.service.runs(query.get("bot_id", [None])[0], **_integers(query, "limit"))
         return _ok("bot-runs", runs=[run.to_dict() for run in runs])
 
     def _approvals(self, _query: dict[str, list[str]]) -> Response:
@@ -100,12 +103,27 @@ class BotEndpoints:
         )
 
     def _notes(self, query: dict[str, list[str]]) -> Response:
-        bot_id = _text({"bot_id": query.get("bot_id", [""])[0]}, "bot_id")
-        return _ok("bot-notes", notes=[note.to_dict() for note in self.service.notes(bot_id)])
+        notes = self.service.notes(_query_text(query, "bot_id"))
+        return _ok("bot-notes", notes=[note.to_dict() for note in notes])
+
+    def _messages(self, query: dict[str, list[str]]) -> Response:
+        messages = self.service.messages(
+            _query_text(query, "bot_id"), **_integers(query, "limit")
+        )
+        return _ok("bot-messages", messages=[message.to_dict() for message in messages])
+
+    def _events(self, query: dict[str, list[str]]) -> Response:
+        events, latest = self.service.events(**_integers(query, "after", "limit"))
+        return _ok("bot-events", events=[event.to_dict() for event in events], latest=latest)
 
     def _configure(self, payload: dict[str, Any]) -> Response:
         bot = self.service.configure(payload)
-        return _ok("bot", 200 if payload.get("id") else 201, bot=bot.to_dict())
+        return _ok(
+            "bot",
+            200 if payload.get("id") else 201,
+            bot=bot.to_dict(),
+            warnings=self.service.warnings(bot),
+        )
 
     def _delete(self, payload: dict[str, Any]) -> Response:
         bot_id = _text(payload, "bot_id")
@@ -136,6 +154,16 @@ class BotEndpoints:
         )
         return _ok("bot-approval", approval=approval.to_dict())
 
+    def _send_message(self, payload: dict[str, Any]) -> Response:
+        message, run = self.service.send_message(
+            _text(payload, "bot_id"), _text(payload, "content")
+        )
+        return _ok("bot-message", 202, message=message.to_dict(), run=run.to_dict())
+
+    def _clear_messages(self, payload: dict[str, Any]) -> Response:
+        self.service.clear_messages(_text(payload, "bot_id"))
+        return _ok("bot-messages-cleared", status="success")
+
     def _save_note(self, payload: dict[str, Any]) -> Response:
         note = self.service.save_note(
             _text(payload, "bot_id"),
@@ -156,8 +184,16 @@ class BotEndpoints:
         return _ok("bot-tools", **self.service.available_tools())
 
 
-def _ok(schema: str, status: int = 200, **values: Any) -> Response:
-    return status, {"schema": f"machboost.{schema}.v1", **values}
+def _ok(schema: str, code: int = 200, /, **values: Any) -> Response:
+    return code, {"schema": f"machboost.{schema}.v1", **values}
+
+
+def _integers(query: dict[str, list[str]], *names: str) -> dict[str, int]:
+    return {name: int(query[name][0]) for name in names if query.get(name)}
+
+
+def _query_text(query: dict[str, list[str]], name: str) -> str:
+    return _text({name: query.get(name, [""])[0]}, name)
 
 
 def _text(payload: dict[str, Any], name: str) -> str:
