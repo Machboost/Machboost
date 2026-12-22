@@ -63,6 +63,25 @@ class ResponsesProtocolTests(unittest.TestCase):
             ["path"],
         )
 
+    def test_parallel_calls_share_one_turn_and_list_outputs_become_text(self):
+        converted = responses_messages(
+            {
+                "input": [
+                    {"type": "function_call", "call_id": "a", "name": "shell", "arguments": "{}"},
+                    {"type": "function_call", "call_id": "b", "name": "shell", "arguments": "{}"},
+                    {
+                        "type": "function_call_output",
+                        "call_id": "a",
+                        "output": [{"type": "input_text", "text": "first"}],
+                    },
+                    {"type": "function_call_output", "call_id": "b", "output": "second"},
+                ]
+            }
+        )
+
+        self.assertEqual([call["id"] for call in converted[0]["tool_calls"]], ["a", "b"])
+        self.assertEqual([row["content"] for row in converted[1:]], ["first", "second"])
+
     def test_accepts_codex_control_history_and_custom_tool_calls(self):
         converted = responses_messages(
             {
@@ -94,7 +113,54 @@ class ResponsesProtocolTests(unittest.TestCase):
         self.assertEqual(converted[2]["content"], "Continue")
 
 
+class AnthropicMessageTests(unittest.TestCase):
+    def convert(self, *content):
+        return anthropic_messages({"messages": [{"role": "user", "content": list(content)}]})
+
+    def test_tool_results_precede_text_sent_with_them(self):
+        messages = self.convert(
+            {"type": "text", "text": "<system-reminder>note</system-reminder>"},
+            {"type": "tool_result", "tool_use_id": "a", "content": "done"},
+        )
+        self.assertEqual([row["role"] for row in messages], ["tool", "user"])
+
+    def test_failed_tool_results_are_marked_as_errors(self):
+        messages = self.convert(
+            {"type": "tool_result", "tool_use_id": "a", "is_error": True, "content": "boom"}
+        )
+        self.assertEqual(messages[0]["content"], "Error: boom")
+
+    def test_images_returned_by_tools_are_kept(self):
+        source = {"type": "base64", "media_type": "image/png", "data": "AAAA"}
+        messages = self.convert(
+            {
+                "type": "tool_result",
+                "tool_use_id": "a",
+                "content": [{"type": "text", "text": "shot"}, {"type": "image", "source": source}],
+            }
+        )
+        self.assertEqual(messages[0]["content"], "shot")
+        self.assertTrue(messages[1]["tool_images"])
+        self.assertEqual(
+            messages[1]["content"][1]["image_url"]["url"], "data:image/png;base64,AAAA"
+        )
+
+    def test_text_documents_are_read_and_binary_ones_are_refused(self):
+        document = {
+            "type": "document",
+            "title": "Notes",
+            "source": {"type": "text", "media_type": "text/plain", "data": "body"},
+        }
+        self.assertEqual(self.convert(document)[0]["content"][0]["text"], "Notes\nbody")
+        with self.assertRaisesRegex(ValueError, "document source"):
+            self.convert({"type": "document", "source": {"type": "base64", "data": ""}})
+
+
 class AnthropicToolSelectionTests(unittest.TestCase):
+    def test_all_tools_are_kept_without_a_limit(self):
+        tools = [tool(f"tool_{index}") for index in range(70)]
+        self.assertEqual(select_anthropic_tools(tools, [], limit=0), tools)
+
     def test_keeps_core_and_query_relevant_tools(self):
         tools = [tool(f"unrelated_{index}", "Manage an unrelated resource") for index in range(70)]
         tools.extend(
