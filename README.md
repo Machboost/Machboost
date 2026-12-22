@@ -794,12 +794,17 @@ machboost disconnect studio
 Saving a host enables automatic routing by default. In `auto` mode, the CLI
 probes this machine and every saved host concurrently, checks whether the
 requested model is cached and resident, and estimates completion time from
-round-trip latency, replicas, active requests, queued requests, and requests
-already reserved by this client. Host selection and reservation are atomic, so
-simultaneous requests from one app or CLI process spread across available
-one-replica hosts instead of all choosing the same idle target. A transient failure is retried on the next
-ranked host only when no output has been emitted; a response is never replayed
-mid-stream. `machboost connections --probe --model MODEL` prints the live
+round-trip latency, measured generation speed, free batch slots, queued requests,
+and requests already reserved by this client. Host selection and reservation are
+atomic, so simultaneous requests from one app or CLI process spread across hosts
+instead of all choosing the same idle target. A failure that another host could
+avoid is retried on the next ranked host only when no output has been emitted; a
+response is never replayed mid-stream. A stream that stops without its final
+event is reported as an error instead of being shown as a finished answer.
+
+To give every OpenAI, Anthropic, and Ollama client the same pooling through one
+address, run `machboost serve --pool` on one Mac. See
+[Pool Several Macs](docs/TEAM_GATEWAY.md#pool-several-macs). `machboost connections --probe --model MODEL` prints the live
 ranking, and `/route` shows it inside interactive chat. The connection profile
 format is portable; non-macOS clients can provide a saved host key through
 `MACHBOOST_API_TOKEN_<CONNECTION_NAME>`.

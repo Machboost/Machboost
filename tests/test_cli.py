@@ -1212,6 +1212,7 @@ class CLITests(unittest.TestCase):
             api_token="secret",
             require_auth=True,
             team_store=None,
+            pool=None,
         )
         self.assertIn("Serving 3 replica(s)", output.getvalue())
         self.assertIn("Bearer authentication", output.getvalue())
@@ -1243,6 +1244,44 @@ class CLITests(unittest.TestCase):
         self.assertEqual(options["max_models"], 2)
         self.assertEqual(options["allowed_origins"], ["studio.local", "https://chat.example.com"])
         self.assertEqual(trusted, "owner/custom,owner/first")
+
+    def test_serve_pool_hands_the_server_a_gateway(self):
+        output = io.StringIO()
+        args = cli.build_parser().parse_args(["serve", "--pool"])
+        with (
+            tempfile.TemporaryDirectory() as home,
+            patch.dict("os.environ", {"MACHBOOST_HOME": home}),
+            patch.object(cli, "serve_runtime") as serve_runtime,
+        ):
+            code = cli.run_serve(args, output_stream=output, error_stream=io.StringIO())
+
+        self.assertEqual(code, 0)
+        self.assertIsInstance(serve_runtime.call_args.kwargs["pool"], cli.PoolGateway)
+        self.assertIn("Pooling this Mac", output.getvalue())
+
+    def test_pool_status_lists_hosts_and_explains_an_unpooled_server(self):
+        host = {
+            "name": "studio", "online": True, "cooldown_seconds": 0.0,
+            "round_trip_seconds": 0.004, "active_requests": 3, "queued_requests": 0,
+            "capacity": 16, "in_flight": 2,
+        }
+        status = {
+            "hosts": [host, {**host, "name": "laptop", "online": False}],
+            "requests": {"served": 9, "failovers": 1, "interrupted": 0, "failed": 0},
+            "kept_local": {"workspace": 2},
+        }
+        args = cli.build_parser().parse_args(["pool", "status"])
+        output, errors = io.StringIO(), io.StringIO()
+        with patch.object(cli.MachBoostClient, "get", return_value=status):
+            self.assertEqual(cli.run_pool_status(args, output_stream=output), 0)
+        missing = cli.MachBoostAPIError("unknown endpoint", status=404)
+        with patch.object(cli.MachBoostClient, "get", side_effect=missing):
+            self.assertEqual(cli.run_pool_status(args, error_stream=errors), 2)
+
+        self.assertRegex(output.getvalue(), r"studio +online +4ms +3 +0 +16 +2")
+        self.assertRegex(output.getvalue(), r"laptop +offline")
+        self.assertIn("workspace 2", output.getvalue())
+        self.assertIn("serve --pool", errors.getvalue())
 
     def test_serve_refuses_lan_bind_without_api_token(self):
         output = io.StringIO()

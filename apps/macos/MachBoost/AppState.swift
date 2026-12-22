@@ -18,6 +18,7 @@ struct InferenceRouteRecord: Sendable {
 
 private struct TeamHostRefreshResult: Sendable {
     let profile: TeamHostProfile
+    var isBusy = false
     let api: MachBoostAPI?
     let connected: TeamConnectResponse?
     let metrics: ServerMetrics?
@@ -56,7 +57,10 @@ final class AppState {
     private(set) var teamModelRequests: [TeamModelRequest] = []
     private(set) var inferenceMode: InferenceMode
     private(set) var workspaces: [WorkspaceSummary] = []
-    private(set) var metrics: ServerMetrics?
+    private(set) var metrics: ServerMetrics? {
+        didSet { metricsUpdatedAt = .now }
+    }
+    private var metricsUpdatedAt = Date.distantPast
     private(set) var teamStatus: TeamStatus?
     private(set) var teamKeys: [TeamKey] = []
     private(set) var traces: [TraceSummary] = []
@@ -81,7 +85,7 @@ final class AppState {
     private var requestAPIs: [String: any MachBoostAPIProtocol] = [:]
     private var requestHostIDs: [String: UUID] = [:]
     private var completedRequestRoutes: [String: InferenceRouteRecord] = [:]
-    private var reservedRequests: [UUID: Int] = [:]
+    private var reservedRequests: [UUID: [String: Date]] = [:]
     private var hostFailureCounts: [UUID: Int] = [:]
     private var hostCooldownUntil: [UUID: Date] = [:]
     private var lastPresenceAt: [UUID: Date] = [:]
@@ -450,7 +454,7 @@ final class AppState {
                     ?? ProcessInfo.processInfo.hostName
             )
             teamModelRequests = values.5
-        } catch MachBoostAPIError.server(status: 404, message: _) {
+        } catch MachBoostAPIError.server(status: 404, message: _, code: _) {
             teamStatus = nil
             teamKeys = []
             traces = []
@@ -505,7 +509,7 @@ final class AppState {
             cacheMetrics = values.1
             mcpServers = values.2.mcpServers
             skills = values.2.skills
-        } catch MachBoostAPIError.server(status: 404, message: _) {
+        } catch MachBoostAPIError.server(status: 404, message: _, code: _) {
             memories = []
             cacheMetrics = nil
             mcpServers = []
@@ -985,87 +989,70 @@ final class AppState {
             preferredHostID: preferredHostID,
             route: request.machboost?.route
         )
-        let initialCandidate = candidates[0]
-        beginRequestRoute(
-            requestID: request.requestID,
-            candidate: initialCandidate
-        )
+        // Reserve now so that another request sees this one before it starts.
+        beginRequestRoute(requestID: request.requestID, candidate: candidates[0])
         return AsyncThrowingStream { continuation in
             let task = Task { @MainActor [weak self] in
                 guard let self else {
                     continuation.finish(throwing: CancellationError())
                     return
                 }
-                var lastError: Error?
+                var suspects: [InferenceCandidate] = []
                 for (index, selected) in candidates.enumerated() {
-                    if Task.isCancelled {
+                    if index > 0 {
+                        self.beginRequestRoute(requestID: request.requestID, candidate: selected)
+                    }
+                    defer {
                         self.endRequestRoute(
                             requestID: request.requestID,
                             hostID: selected.hostID
                         )
-                        continuation.finish()
-                        return
-                    }
-                    if index > 0 {
-                        self.beginRequestRoute(
-                            requestID: request.requestID,
-                            candidate: selected
-                        )
                     }
                     var emittedOutput = false
-                    var receivedDone = false
                     do {
-                        for try await event in selected.api.streamChat(request) {
+                        try Task.checkCancellation()
+                        try await HostRoutingPolicy.readAnswer(
+                            selected.api.streamChat(request)
+                        ) { event in
                             if !emittedOutput, let message = event.error, !message.isEmpty {
                                 throw MachBoostAPIError.stream(message)
                             }
                             let visible = Self.hasVisibleOutput(event)
                             emittedOutput = emittedOutput || visible
-                            receivedDone = receivedDone || event.done
                             if visible || event.done {
                                 continuation.yield(event)
                             }
                         }
-                        if !emittedOutput && !receivedDone {
-                            throw MachBoostAPIError.stream(
-                                "Host closed the response before producing output."
-                            )
-                        }
                         self.markRouteSuccessful(selected)
+                        // The same request worked here, so the earlier host was at fault.
+                        suspects.forEach { self.markRouteFailed($0, outcome: .hostFailed) }
                         self.recordCompletedRoute(
                             requestID: request.requestID,
                             candidate: selected
                         )
-                        self.endRequestRoute(
-                            requestID: request.requestID,
-                            hostID: selected.hostID
-                        )
                         continuation.finish()
                         return
                     } catch {
-                        lastError = error
                         _ = try? await selected.api.cancel(requestID: request.requestID)
-                        self.markRouteFailed(selected)
-                        self.endRequestRoute(
-                            requestID: request.requestID,
-                            hostID: selected.hostID
-                        )
-                        let hasAnotherHost = index + 1 < candidates.count
-                        guard hasAnotherHost,
+                        if error is CancellationError || Task.isCancelled {
+                            continuation.finish()
+                            return
+                        }
+                        let outcome = HostRoutingPolicy.outcome(of: error)
+                        self.markRouteFailed(selected, outcome: outcome)
+                        if outcome == .suspect {
+                            suspects.append(selected)
+                        }
+                        guard index + 1 < candidates.count,
                               HostRoutingPolicy.canFailOver(
                                   error: error,
                                   emittedOutput: emittedOutput
                               ) else {
-                            if error is CancellationError || Task.isCancelled {
-                                continuation.finish()
-                            } else {
-                                continuation.finish(throwing: error)
-                            }
+                            continuation.finish(throwing: error)
                             return
                         }
                     }
                 }
-                continuation.finish(throwing: lastError ?? MachBoostAPIError.invalidResponse)
             }
             continuation.onTermination = { _ in task.cancel() }
         }
@@ -1090,6 +1077,11 @@ final class AppState {
                 isLoaded: false
             )
         ]
+        let loadedHere = HostRoutingPolicy.instance(
+            of: model,
+            loaded: loadedModels,
+            catalog: catalog
+        ) != nil
         let localReady = catalog.contains {
             ($0.name == model || $0.repository == model) && $0.cached && $0.support == "ready"
         }
@@ -1097,11 +1089,11 @@ final class AppState {
             InferenceHostOption(
                 id: InferenceHostOption.localID,
                 name: Host.current().localizedName ?? "This Mac",
-                detail: loadedModels.contains(where: { $0.model == model })
+                detail: loadedHere
                     ? "Loaded on this Mac"
                     : (localReady ? "Ready on this Mac" : "Model unavailable"),
                 isOnline: true,
-                isLoaded: loadedModels.contains { $0.model == model }
+                isLoaded: loadedHere
             )
         )
         result.append(contentsOf: teamHosts.map { profile in
@@ -1322,8 +1314,10 @@ final class AppState {
         )
         let started = Date()
         do {
-            async let connected = remote.teamConnect()
-            async let metrics = remote.metrics()
+            async let connected = remote.teamConnect(
+                timeoutInterval: HostPoolSettings.probeTimeout
+            )
+            async let metrics = remote.metrics(timeoutInterval: HostPoolSettings.probeTimeout)
             let values = try await (connected, metrics)
             if reportPresence {
                 _ = try? await remote.reportTeamPresence(
@@ -1345,8 +1339,13 @@ final class AppState {
                 error: nil
             )
         } catch {
+            // Loading a model can delay metrics on a host that is otherwise well.
+            let isBusy = (error as? URLError)?.code == .timedOut
+                ? (try? await remote.health()) == true
+                : false
             return TeamHostRefreshResult(
                 profile: profile,
+                isBusy: isBusy,
                 api: nil,
                 connected: nil,
                 metrics: nil,
@@ -1360,7 +1359,7 @@ final class AppState {
     private nonisolated static func connectionIssue(
         for error: Error
     ) -> TeamHostConnectionIssue {
-        if case let MachBoostAPIError.server(status, _) = error,
+        if case let MachBoostAPIError.server(status, _, _) = error,
            status == 401 || status == 403 {
             return .authentication
         }
@@ -1395,9 +1394,17 @@ final class AppState {
                 isOnline: true,
                 connectionIssue: nil,
                 lastError: nil,
-                updatedAt: .now
+                updatedAt: Date().addingTimeInterval(-result.roundTripSeconds)
             )
         } else {
+            if var previous = teamHostSnapshots[profile.id], previous.isOnline {
+                previous.missedChecks = result.isBusy ? 0 : previous.missedChecks + 1
+                if result.connectionIssue != .authentication,
+                   previous.missedChecks < HostPoolSettings.missedChecksBeforeOffline {
+                    teamHostSnapshots[profile.id] = previous
+                    return
+                }
+            }
             teamHostSnapshots[profile.id] = TeamHostSnapshot(
                 profile: profile,
                 catalog: teamHostSnapshots[profile.id]?.catalog ?? [],
@@ -1448,7 +1455,7 @@ final class AppState {
                 )
             ]
         }
-        let now = Date()
+        let now = coolingHostsAreTheOnlyChoice(for: model) ? Date.distantFuture : Date()
         let prefersLocal = preferredHostID == InferenceHostOption.localID
         let preferredRemoteID = preferredHostID.flatMap { UUID(uuidString: $0) }
         var candidates: [InferenceCandidate] = []
@@ -1466,12 +1473,20 @@ final class AppState {
            catalog.contains(where: {
                ($0.name == model || $0.repository == model) && $0.cached && $0.support == "ready"
            }) {
-            let instance = loadedModels.first { $0.model == model }
+            let instance = HostRoutingPolicy.instance(
+                of: model,
+                loaded: loadedModels,
+                catalog: catalog
+            )
             let score = HostRoutingPolicy.score(
                 metrics: metrics,
                 modelLoaded: instance != nil,
-                reservedRequests: reservedRequests[Self.localPoolID] ?? 0,
+                reservedRequests: unseenRequests(
+                    on: Self.localPoolID,
+                    since: metricsUpdatedAt
+                ),
                 replicas: instance?.scheduler.replicas ?? 1,
+                capacity: instance?.scheduler.capacity,
                 activeRequests: instance?.scheduler.activeRequests,
                 queuedRequests: instance?.scheduler.queuedRequests
             )
@@ -1496,9 +1511,13 @@ final class AppState {
                     score: HostRoutingPolicy.score(
                     metrics: snapshot.metrics,
                     modelLoaded: snapshot.hasLoaded(model: model),
-                    reservedRequests: reservedRequests[snapshot.id] ?? 0,
+                    reservedRequests: unseenRequests(
+                        on: snapshot.id,
+                        since: snapshot.updatedAt
+                    ),
                     roundTripSeconds: snapshot.roundTripSeconds,
                     replicas: scheduler?.replicas ?? 1,
+                    capacity: scheduler?.capacity,
                     activeRequests: scheduler?.activeRequests,
                     queuedRequests: scheduler?.queuedRequests
                     ),
@@ -1531,6 +1550,20 @@ final class AppState {
         }
     }
 
+    /// Trying a recently failed host is better than refusing to answer.
+    private func coolingHostsAreTheOnlyChoice(for model: String) -> Bool {
+        let now = Date()
+        var usable = teamHostSnapshots.values
+            .filter { $0.isOnline && $0.supports(model: model) }
+            .map(\.id)
+        if catalog.contains(where: {
+            ($0.name == model || $0.repository == model) && $0.cached && $0.support == "ready"
+        }) {
+            usable.append(Self.localPoolID)
+        }
+        return usable.allSatisfy { hostCooldownUntil[$0, default: .distantPast] > now }
+    }
+
     static func usesLocalProvider(_ route: ChatRequest.Extensions.Route?) -> Bool {
         guard let route, let providerID = route.providerID, !providerID.isEmpty else {
             return false
@@ -1538,10 +1571,15 @@ final class AppState {
         return ["external_only", "external_first", "local_first"].contains(route.mode)
     }
 
+    /// Counts requests that began after the host last reported its own load.
+    private func unseenRequests(on hostID: UUID, since reportedAt: Date) -> Int {
+        reservedRequests[hostID, default: [:]].values.filter { $0 > reportedAt }.count
+    }
+
     private func beginRequestRoute(requestID: String, candidate: InferenceCandidate) {
         requestAPIs[requestID] = candidate.api
         requestHostIDs[requestID] = candidate.hostID
-        reservedRequests[candidate.hostID, default: 0] += 1
+        reservedRequests[candidate.hostID, default: [:]][requestID] = .now
     }
 
     private func endRequestRoute(requestID: String, hostID: UUID) {
@@ -1549,7 +1587,7 @@ final class AppState {
             requestAPIs.removeValue(forKey: requestID)
             requestHostIDs.removeValue(forKey: requestID)
         }
-        reservedRequests[hostID] = max(0, (reservedRequests[hostID] ?? 1) - 1)
+        reservedRequests[hostID]?.removeValue(forKey: requestID)
     }
 
     private func markRouteSuccessful(_ candidate: InferenceCandidate) {
@@ -1578,11 +1616,22 @@ final class AppState {
         }
     }
 
-    private func markRouteFailed(_ candidate: InferenceCandidate) {
-        let failures = (hostFailureCounts[candidate.hostID] ?? 0) + 1
-        hostFailureCounts[candidate.hostID] = failures
-        let cooldown = min(60, 10 * pow(2, Double(max(0, failures - 1))))
-        hostCooldownUntil[candidate.hostID] = Date().addingTimeInterval(cooldown)
+    private func markRouteFailed(_ candidate: InferenceCandidate, outcome: HostOutcome) {
+        switch outcome {
+        case .hostFailed:
+            let failures = (hostFailureCounts[candidate.hostID] ?? 0) + 1
+            hostFailureCounts[candidate.hostID] = failures
+            hostCooldownUntil[candidate.hostID] = Date().addingTimeInterval(
+                HostRoutingPolicy.cooldown(afterFailures: failures)
+            )
+        case .busy:
+            hostCooldownUntil[candidate.hostID] = max(
+                hostCooldownUntil[candidate.hostID] ?? .distantPast,
+                Date().addingTimeInterval(HostPoolSettings.busyCooldown)
+            )
+        case .denied, .requestFailed, .suspect:
+            break
+        }
     }
 
     nonisolated static func hasVisibleOutput(_ event: ChatEvent) -> Bool {

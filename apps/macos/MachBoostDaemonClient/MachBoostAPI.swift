@@ -2,17 +2,21 @@ import Foundation
 
 public enum MachBoostAPIError: LocalizedError {
     case invalidResponse
-    case server(status: Int, message: String)
+    case server(status: Int, message: String, code: String? = nil)
     case stream(String)
+    /// The host closed the connection before its final event.
+    case interrupted
 
     public var errorDescription: String? {
         switch self {
         case .invalidResponse:
             "MachBoost returned an invalid response."
-        case let .server(status, message):
+        case let .server(status, message, _):
             "MachBoost server error \(status): \(Self.summary(message))"
         case let .stream(message):
             Self.summary(message)
+        case .interrupted:
+            "The host stopped before finishing its response."
         }
     }
 
@@ -391,6 +395,10 @@ public final class MachBoostAPI: MachBoostAPIProtocol, @unchecked Sendable {
         try await get("/api/metrics")
     }
 
+    public func metrics(timeoutInterval: TimeInterval) async throws -> ServerMetrics {
+        try await get("/api/metrics", timeoutInterval: timeoutInterval)
+    }
+
     public func models() async throws -> [ModelInstance] {
         let response: ModelsResponse = try await get("/api/ps")
         return response.models
@@ -446,6 +454,10 @@ public final class MachBoostAPI: MachBoostAPIProtocol, @unchecked Sendable {
 
     public func teamConnect() async throws -> TeamConnectResponse {
         try await get("/api/team/connect")
+    }
+
+    public func teamConnect(timeoutInterval: TimeInterval) async throws -> TeamConnectResponse {
+        try await get("/api/team/connect", timeoutInterval: timeoutInterval)
     }
 
     public func reportTeamPresence(
@@ -828,7 +840,7 @@ public final class MachBoostAPI: MachBoostAPIProtocol, @unchecked Sendable {
                 jsonObject: ["request_id": requestID]
             )
             return response.cancelled
-        } catch MachBoostAPIError.server(status: 404, message: _) {
+        } catch MachBoostAPIError.server(status: 404, message: _, code: _) {
             return false
         }
     }
@@ -908,13 +920,17 @@ public final class MachBoostAPI: MachBoostAPIProtocol, @unchecked Sendable {
 
     private func get<Response: Decodable>(
         _ path: String,
-        authenticated: Bool = true
+        authenticated: Bool = true,
+        timeoutInterval: TimeInterval? = nil
     ) async throws -> Response {
-        let request = try request(
+        var request = try request(
             path: path,
             method: "GET",
             authenticated: authenticated
         )
+        if let timeoutInterval {
+            request.timeoutInterval = timeoutInterval
+        }
         return try await perform(request)
     }
 
@@ -960,7 +976,8 @@ public final class MachBoostAPI: MachBoostAPIProtocol, @unchecked Sendable {
         guard (200..<300).contains(response.statusCode) else {
             throw MachBoostAPIError.server(
                 status: response.statusCode,
-                message: serverMessage(from: data)
+                message: serverMessage(from: data),
+                code: serverCode(from: data)
             )
         }
     }
@@ -979,7 +996,8 @@ public final class MachBoostAPI: MachBoostAPIProtocol, @unchecked Sendable {
             }
             throw MachBoostAPIError.server(
                 status: response.statusCode,
-                message: serverMessage(from: data)
+                message: serverMessage(from: data),
+                code: serverCode(from: data)
             )
         }
     }
@@ -992,6 +1010,10 @@ public final class MachBoostAPI: MachBoostAPIProtocol, @unchecked Sendable {
             return message
         }
         return String(data: data, encoding: .utf8) ?? "Unknown error"
+    }
+
+    private func serverCode(from data: Data) -> String? {
+        (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["code"] as? String
     }
 
     private static func foundationValue(_ value: JSONValue) -> Any {

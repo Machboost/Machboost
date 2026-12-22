@@ -52,6 +52,7 @@ struct TeamHostSnapshot: Identifiable, Sendable {
     var connectionIssue: TeamHostConnectionIssue?
     var lastError: String?
     var updatedAt: Date
+    var missedChecks = 0
 
     var id: UUID { profile.id }
     var activeRequests: Int { metrics?.scheduler.activeRequests ?? 0 }
@@ -64,15 +65,53 @@ struct TeamHostSnapshot: Identifiable, Sendable {
     }
 
     func hasLoaded(model: String) -> Bool {
-        loadedModels.contains { $0.model == model }
+        scheduler(model: model) != nil
     }
 
     func scheduler(model: String) -> ModelInstance.Scheduler? {
-        loadedModels.first { $0.model == model }?.scheduler
+        HostRoutingPolicy.instance(of: model, loaded: loadedModels, catalog: catalog)?.scheduler
     }
 }
 
+enum HostPoolSettings {
+    static let probeTimeout: TimeInterval = 3
+    static let missedChecksBeforeOffline = 2
+    static let cooldown: TimeInterval = 10
+    static let maximumCooldown: TimeInterval = 60
+    static let busyCooldown: TimeInterval = 1
+    /// How much each request sharing a batch slows the others.
+    static let batchSlowdown = 0.12
+}
+
+/// Who is responsible for a request that failed.
+enum HostOutcome: Equatable, Sendable {
+    case hostFailed
+    case busy
+    case denied
+    case requestFailed
+    /// The host reported an error that either side may have caused.
+    case suspect
+
+    var canRetryElsewhere: Bool { self != .requestFailed }
+}
+
 enum HostRoutingPolicy {
+    /// A host lists resident models by repository, while people choose an alias.
+    static func instance(
+        of model: String,
+        loaded: [ModelInstance],
+        catalog: [CatalogModel]
+    ) -> ModelInstance? {
+        var names: Set = [model]
+        for entry in catalog where entry.name == model || entry.repository == model {
+            names.insert(entry.name)
+            if let repository = entry.repository {
+                names.insert(repository)
+            }
+        }
+        return loaded.first { names.contains($0.model) }
+    }
+
     static func shouldIncludeLocal(
         includeLocalInPool: Bool,
         prefersLocal: Bool,
@@ -87,45 +126,75 @@ enum HostRoutingPolicy {
         reservedRequests: Int = 0,
         roundTripSeconds: Double = 0,
         replicas: Int = 1,
+        capacity: Int? = nil,
         activeRequests: Int? = nil,
         queuedRequests: Int? = nil
     ) -> Double {
         let active = max(0, activeRequests ?? metrics?.scheduler.activeRequests ?? 0)
         let queued = max(0, queuedRequests ?? metrics?.scheduler.queuedRequests ?? 0)
-        let capacity = max(1, replicas)
+        let slots = max(1, capacity ?? replicas)
         let service = max(0.05, metrics?.operations.latencySeconds.p50 ?? 0.75)
-        let demandAhead = queued + max(0, reservedRequests)
-        let activeOverCapacity = max(0, active - capacity + 1)
-        let queueDelay = Double(demandAhead + activeOverCapacity)
-            * service / Double(capacity)
+        let demand = active + queued + max(0, reservedRequests)
+        let sharing = min(demand, slots - 1)
+        let perRequest = service * (1 + HostPoolSettings.batchSlowdown * Double(sharing))
+        let waiting = max(0, demand - slots + 1)
+        let queueDelay = Double(waiting) * perRequest / Double(slots)
         let coldLoadPenalty = modelLoaded ? 0 : max(2, service * 4)
-        return max(0, roundTripSeconds) + service + queueDelay + coldLoadPenalty
+        return max(0, roundTripSeconds) + perRequest + queueDelay + coldLoadPenalty
     }
 
     static func canFailOver(error: Error, emittedOutput: Bool) -> Bool {
-        guard !emittedOutput else { return false }
+        !emittedOutput && outcome(of: error).canRetryElsewhere
+    }
+
+    static func outcome(of error: Error) -> HostOutcome {
         if error is CancellationError {
-            return false
+            return .requestFailed
         }
         if let urlError = error as? URLError {
-            return [
-                .timedOut,
-                .cannotFindHost,
-                .cannotConnectToHost,
-                .networkConnectionLost,
-                .dnsLookupFailed,
-                .notConnectedToInternet,
-            ].contains(urlError.code)
+            return urlError.code == .cancelled ? .requestFailed : .hostFailed
         }
-        if case let MachBoostAPIError.server(status, _) = error {
-            return [408, 425, 429, 500, 502, 503, 504].contains(status)
+        guard let error = error as? MachBoostAPIError else { return .requestFailed }
+        switch error {
+        case .interrupted, .invalidResponse:
+            return .hostFailed
+        case .stream:
+            return .suspect
+        case let .server(status, _, code):
+            if ["queue_full", "queue_timeout"].contains(code) || [408, 425, 429].contains(status) {
+                return .busy
+            }
+            if status == 403 {
+                return .denied
+            }
+            return status == 401 || status >= 500 ? .hostFailed : .requestFailed
         }
-        if case let MachBoostAPIError.stream(message) = error {
-            let normalized = message.lowercased()
-            return ["timeout", "connection", "queue", "unavailable", "overloaded"]
-                .contains { normalized.contains($0) }
+    }
+
+    static func cooldown(afterFailures failures: Int) -> TimeInterval {
+        min(
+            HostPoolSettings.maximumCooldown,
+            HostPoolSettings.cooldown * pow(2, Double(max(0, failures - 1)))
+        )
+    }
+
+    /// Reads one host's answer. Hosts end a stream by closing the connection, so
+    /// only the final event separates a finished answer from a stopped host.
+    @MainActor
+    static func readAnswer(
+        _ events: AsyncThrowingStream<ChatEvent, Error>,
+        onEvent: (ChatEvent) throws -> Void
+    ) async throws {
+        var receivedDone = false
+        for try await event in events {
+            try onEvent(event)
+            receivedDone = receivedDone || event.done
         }
-        return false
+        // A cancelled stream also ends without a final event.
+        try Task.checkCancellation()
+        if !receivedDone {
+            throw MachBoostAPIError.interrupted
+        }
     }
 }
 

@@ -1189,17 +1189,25 @@ public struct ModelDeleteResponse: Decodable, Sendable {
 public struct ModelInstance: Decodable, Identifiable, Sendable {
     public struct Scheduler: Decodable, Sendable {
         public let replicas: Int
+        /// Requests served at once. Hosts without continuous batching omit it.
+        public let capacity: Int?
         public let activeRequests: Int
         public let queuedRequests: Int
 
-        public init(replicas: Int, activeRequests: Int, queuedRequests: Int) {
+        public init(
+            replicas: Int,
+            capacity: Int? = nil,
+            activeRequests: Int,
+            queuedRequests: Int
+        ) {
             self.replicas = replicas
+            self.capacity = capacity
             self.activeRequests = activeRequests
             self.queuedRequests = queuedRequests
         }
 
         enum CodingKeys: String, CodingKey {
-            case replicas
+            case replicas, capacity
             case activeRequests = "active_requests"
             case queuedRequests = "queued_requests"
         }

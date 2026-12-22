@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import json
+import socket
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+from machboost.pool_settings import PoolSettings
 from machboost.relay import LoopbackRelayServer
 
 
@@ -161,7 +163,7 @@ class ClaudeLoopbackRelayTests(unittest.TestCase):
                 with self.subTest(framing=framing, content_type=content_type):
                     release = threading.Event()
                     first = 'data: {"text":"Hello, 世界"}\n\n'.encode()
-                    last = b'data: {"done":true}\n\n'
+                    last = b'data: {"type":"message_stop"}\n\n'
 
                     class GatedHandler(BaseHTTPRequestHandler):
                         protocol_version = "HTTP/1.1"
@@ -228,6 +230,83 @@ class ClaudeLoopbackRelayTests(unittest.TestCase):
                             server.server_close()
                         for thread in threads:
                             thread.join(3)
+
+    def relay_to(self, respond, **settings):
+        """Start a relay in front of a socket-level fake host."""
+        listener = socket.create_server(("127.0.0.1", 0))
+
+        def serve():
+            while True:
+                try:
+                    connection, _ = listener.accept()
+                except OSError:
+                    return
+                with connection:
+                    data = b""
+                    while b"{}" not in data:
+                        data += connection.recv(4096)
+                    respond(connection)
+
+        threading.Thread(target=serve, daemon=True).start()
+        relay = LoopbackRelayServer(
+            ("127.0.0.1", 0),
+            upstream=f"http://127.0.0.1:{listener.getsockname()[1]}",
+            upstream_token="upstream-test-key",
+            local_token="local-test-key",
+            settings=PoolSettings(**settings),
+        )
+        threading.Thread(target=relay.serve_forever, daemon=True).start()
+        self.addCleanup(listener.close)
+        self.addCleanup(relay.server_close)
+        self.addCleanup(relay.shutdown)
+        return relay
+
+    def test_a_host_that_dies_mid_stream_ends_with_an_error_event(self):
+        head = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
+        event = b'data: {"type":"content_block_delta","delta":{"text":"hi"}}\n\n'
+        framings = {
+            "close": head + b"\r\n" + event + b'data: {"type":"cont',
+            "chunked": head
+            + b"Transfer-Encoding: chunked\r\n\r\n"
+            + b"%x\r\n" % len(event)
+            + event
+            + b"\r\n",
+        }
+        for framing, data in framings.items():
+            with self.subTest(framing=framing):
+                relay = self.relay_to(lambda connection: connection.sendall(data))
+                request = Request(
+                    f"http://127.0.0.1:{relay.server_port}/v1/messages",
+                    data=b"{}",
+                    headers={"Authorization": "Bearer local-test-key"},
+                )
+                with urlopen(request, timeout=5) as response:
+                    received = response.read()
+                self.assertTrue(received.startswith(event))
+                self.assertIn(b"event: error\n", received)
+                self.assertNotIn(b'"cont"', received)
+
+    def test_the_host_sees_a_client_leave_during_a_silent_prefill(self):
+        noticed = threading.Event()
+
+        def prefill(connection):
+            connection.settimeout(5)
+            try:
+                gone = connection.recv(1) == b""
+            except ConnectionResetError:
+                gone = True
+            if gone:
+                noticed.set()
+
+        relay = self.relay_to(prefill, watch_interval=0.05)
+        client = socket.create_connection(("127.0.0.1", relay.server_port))
+        client.sendall(
+            b"POST /v1/messages HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n"
+            b"Authorization: Bearer local-test-key\r\n\r\n{}"
+        )
+        self.assertFalse(noticed.wait(0.3))
+        client.close()
+        self.assertTrue(noticed.wait(2))
 
 
     def test_shared_relay_refuses_websites_and_admin_routes(self):

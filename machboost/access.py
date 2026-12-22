@@ -131,5 +131,13 @@ def visible_metrics(metrics: dict[str, Any], principal: TeamPrincipal) -> dict[s
     return {
         **{key: value for key, value in metrics.items() if key != "team"},
         "models": visible_models(metrics["models"], principal),
-        "operations": {**operations, "active": active},
+        "operations": {
+            **operations,
+            "active": active,
+            "by_model": {
+                name: row
+                for name, row in operations.get("by_model", {}).items()
+                if principal.permits_model(name)
+            },
+        },
     }

@@ -57,6 +57,7 @@ from .context_bench import benchmark_context_acceleration, context_fingerprint
 from .latency import benchmark_chat_latency
 from .model_trust import trust_repositories
 from .models import alias_rows, backend_available, catalog_rows, preflight_model, resolve_model
+from .pool import STATUS_PATH, ConnectionHostSource, PoolGateway
 from .protocols import note_repeated_tool_calls
 from .routing import HostTarget, MachBoostHostPool
 from .relay import start_claude_gateway_relay, stop_claude_gateway_relay
@@ -1755,6 +1756,55 @@ def _connection_route_status(store: ConnectionStore, args: argparse.Namespace) -
     return pool.route_status(args.model)
 
 
+def run_pool_status(args: argparse.Namespace, *, output_stream=None, error_stream=None) -> int:
+    output_stream = output_stream or sys.stdout
+    error_stream = error_stream or sys.stderr
+    client = MachBoostClient(args.endpoint, timeout=args.timeout)
+    try:
+        status = client.get(STATUS_PATH)
+    except MachBoostAPIError as exc:
+        message = (
+            f"{client.endpoint} is not pooling; start it with `machboost serve --pool`"
+            if exc.status == 404
+            else str(exc)
+        )
+        print(f"machboost pool error: {message}", file=error_stream)
+        return 2
+    if args.json:
+        print(json.dumps(status, indent=2), file=output_stream)
+        return 0
+    print(
+        f"{'HOST':<20} {'STATE':<9} {'RTT':>7} {'ACTIVE':>7} {'QUEUE':>6} {'SLOTS':>6} {'IN FLIGHT':>10}",
+        file=output_stream,
+    )
+    for host in status["hosts"]:
+        state = (
+            "offline"
+            if not host["online"]
+            else "cooldown"
+            if host["cooldown_seconds"] > 0
+            else "online"
+        )
+        rtt = f"{float(host['round_trip_seconds']) * 1000:.0f}ms"
+        print(
+            f"{host['name'][:20]:<20} {state:<9} {rtt:>7} {host['active_requests']:>7} "
+            f"{host['queued_requests']:>6} {host['capacity']:>6} {host['in_flight']:>10}",
+            file=output_stream,
+        )
+    requests = status["requests"]
+    print(
+        f"served {requests['served']}, moved to another host {requests['failovers']}, "
+        f"interrupted {requests['interrupted']}, failed {requests['failed']}",
+        file=output_stream,
+    )
+    if status["kept_local"]:
+        reasons = ", ".join(
+            f"{reason} {count}" for reason, count in sorted(status["kept_local"].items())
+        )
+        print(f"kept on the gateway: {reasons}", file=output_stream)
+    return 0
+
+
 def print_connection_routes(status: dict, *, stream=None) -> None:
     stream = stream or sys.stdout
     print("", file=stream)
@@ -2726,6 +2776,14 @@ def run_serve(args: argparse.Namespace, *, output_stream=None, error_stream=None
         )
     trust_repositories(args.trust_repo)
     try:
+        pool = PoolGateway(ConnectionHostSource()) if args.pool else None
+        if pool is not None:
+            names = ", ".join(item.name for item in ConnectionStore().list()) or "none yet"
+            print(
+                f"Pooling this Mac with saved devices ({names}). "
+                "Inspect with `machboost pool status`.",
+                file=output_stream,
+            )
         serve_runtime(
             args.host,
             args.port,
@@ -2738,6 +2796,7 @@ def run_serve(args: argparse.Namespace, *, output_stream=None, error_stream=None
             api_token=api_token,
             require_auth=require_auth,
             team_store=team_store,
+            pool=pool,
         )
     except KeyboardInterrupt:
         print("\nMachBoost server stopped.", file=error_stream)
@@ -3639,6 +3698,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Require MACHBOOST_API_TOKEN as a bearer token. Enabled automatically for non-loopback hosts.",
     )
     serve.add_argument(
+        "--pool",
+        action="store_true",
+        help="Spread requests across this Mac and devices saved with `machboost connect`.",
+    )
+    serve.add_argument(
         "--team",
         action="store_true",
         help="Enable scoped employee keys, fair admission, traces, and evaluations.",
@@ -3736,6 +3800,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     connections.add_argument("--model", help="Model to use when scoring automatic routes.")
     connections.add_argument("--timeout", type=float, default=10.0)
+
+    pool = subcommands.add_parser("pool", help="Inspect a server started with `serve --pool`.")
+    pool_subcommands = pool.add_subparsers(dest="pool_command", required=True)
+    pool_status = pool_subcommands.add_parser("status", help="Show pooled hosts and their load.")
+    pool_status.add_argument("--endpoint", default=None, help="Pooling server URL.")
+    pool_status.add_argument("--timeout", type=float, default=10.0)
+    pool_status.add_argument("--json", action="store_true")
 
     use_connection = subcommands.add_parser("use", help="Use local or a saved MachBoost device.")
     use_connection.add_argument("name", help="Connection name, local, or auto.")
@@ -4134,6 +4205,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return run_connect(args)
     if args.command == "connections":
         return run_connections(args)
+    if args.command == "pool":
+        return run_pool_status(args)
     if args.command == "use":
         return run_use_connection(args)
     if args.command == "disconnect":
