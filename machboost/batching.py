@@ -29,6 +29,16 @@ CANCEL_POLL_SECONDS = 0.1
 # before the final role header, which chat templates may rewrite on a follow-up.
 CHECKPOINT_TAIL_TOKENS = 64
 CHECKPOINT_MIN_TOKENS = 256
+# Questions of different lengths, so rows need different padding. Measured drift
+# stays below 0.15 on supported models; wrong positions or masks exceed 0.5.
+SELF_CHECK_QUESTIONS = (
+    "Hi",
+    "What is the capital of France? Answer with one word.",
+    "Count from one to ten in words, separated by commas, and write nothing else "
+    "before or after the list.",
+)
+SELF_CHECK_TOKENS = 4
+SELF_CHECK_MAX_DRIFT = 0.4
 
 
 class BatchCancelled(RuntimeError):
@@ -55,12 +65,21 @@ class PromptCacheSettings:
 
 
 @dataclass(frozen=True)
+class ThinkingBudget:
+    """Close a reasoning block that is still open after this many tokens."""
+
+    limit: int
+    end_token: int
+
+
+@dataclass(frozen=True)
 class BatchRequest:
     prompt: tuple[int, ...]
     max_tokens: int
     stop_tokens: tuple[int, ...] = ()
     generation_options: dict[str, Any] = field(default_factory=dict)
     prompt_cache: PromptCacheSettings = PromptCacheSettings()
+    thinking_budget: Optional[ThinkingBudget] = None
 
 
 @dataclass(frozen=True)
@@ -99,6 +118,7 @@ class BatchEngine:
     def __init__(self, *, max_batch: int, name: str = "machboost-batch") -> None:
         self.max_batch = validate_max_batch(max_batch)
         self.backend: Optional[BatchBackend] = None
+        self.disabled_reason: Optional[str] = None
         self._inbox: queue.SimpleQueue[Any] = queue.SimpleQueue()
         self._waiting: deque[_Submission] = deque()
         self._active: dict[int, _Submission] = {}
@@ -114,9 +134,26 @@ class BatchEngine:
         """Run a function on the model thread, between decode steps."""
         if threading.current_thread() is self._thread:
             return function(*args, **kwargs)
+        return self.submit(function, *args, **kwargs).result()
+
+    def submit(self, function: Callable[..., Any], *args: Any, **kwargs: Any) -> Future[Any]:
         future: Future[Any] = Future()
         self._post((future, function, args, kwargs))
-        return future.result()
+        return future
+
+    def shutdown(self, wait: bool = True, cancel_futures: bool = False) -> None:
+        """Match the executor interface used by single-request adapters."""
+        self.close()
+
+    def enable(self, factory: Callable[..., BatchBackend], *args: Any, **kwargs: Any) -> bool:
+        """Attach a backend, or stay at one request when the model cannot batch."""
+        try:
+            self.backend = self.call(factory, *args, max_batch=self.max_batch, **kwargs)
+            return True
+        except (AttributeError, ImportError, RuntimeError, TypeError, ValueError) as exc:
+            self.max_batch = 1
+            self.disabled_reason = str(exc)
+            return False
 
     def stream(
         self,
@@ -148,8 +185,10 @@ class BatchEngine:
             if not finished:
                 submission.cancelled.set()
 
-    def snapshot(self) -> dict[str, int]:
+    def snapshot(self) -> dict[str, Any]:
         return {
+            "enabled": self.backend is not None,
+            "disabled_reason": self.disabled_reason,
             "max_batch": self.max_batch,
             "active": len(self._active),
             "waiting": len(self._waiting),
@@ -285,8 +324,52 @@ class MLXBatchBackend:
         for layer in probe:
             if not hasattr(layer, "merge"):
                 raise ValueError(f"{type(layer).__name__} does not support batching")
-        self._trimmable = self._cache_module.can_trim_prompt_cache(probe)
+        # An empty sliding-window cache looks trimmable but stops being so once full.
+        self._trimmable = self._cache_module.can_trim_prompt_cache(probe) and not any(
+            getattr(layer, "max_size", 0) for layer in probe
+        )
         self._batch = self._new_batch()
+        self._self_check()
+
+    def _self_check(self) -> None:
+        """Refuse to batch when rows of different lengths change the output."""
+        prompts = [self._check_prompt(text) for text in SELF_CHECK_QUESTIONS]
+        alone = [self._run_check([prompt])[0] for prompt in prompts]
+        for expected, actual in zip(alone, self._run_check(prompts)):
+            for (token, probabilities), (other, others) in zip(expected, actual):
+                drift = float(self._mx.abs(probabilities - others).sum()) / 2
+                if not drift <= SELF_CHECK_MAX_DRIFT:
+                    raise ValueError("batched output differs from single-request output")
+                if token != other:
+                    break
+
+    def _check_prompt(self, text: str) -> tuple[int, ...]:
+        tokenizer = self.service.tokenizer
+        try:
+            text = tokenizer.apply_chat_template(
+                [{"role": "user", "content": text}],
+                tokenize=False,
+                add_generation_prompt=True,
+            )
+        except (AttributeError, TypeError, ValueError):
+            pass
+        return tuple(tokenizer.encode(text))
+
+    def _run_check(self, prompts: Sequence[tuple[int, ...]]) -> list[list[tuple[int, Any]]]:
+        mx = self._mx
+        outputs = {
+            self.insert(BatchRequest(prompt, SELF_CHECK_TOKENS)): [] for prompt in prompts
+        }
+        remaining = len(outputs)
+        while remaining:
+            for response in self._batch.next()[1]:
+                outputs[response.uid].append(
+                    (int(response.token), mx.exp(response.logprobs.astype(mx.float32)))
+                )
+                if response.finish_reason is not None:
+                    self._forget(response.uid)
+                    remaining -= 1
+        return list(outputs.values())
 
     def _new_batch(self) -> Any:
         return self._generate.BatchGenerator(
@@ -426,7 +509,26 @@ class MLXBatchBackend:
             frequency_penalty=_float(options.get("frequency_penalty")),
             frequency_context_size=window,
         )
+        if request.thinking_budget is not None:
+            processors = [*processors, self._budget_processor(request, prompt_length)]
         return sampler, processors
+
+    def _budget_processor(self, request: BatchRequest, prompt_length: int) -> Any:
+        # Stays lazy: reading tokens back would stall every row in the batch.
+        mx, budget, calls = self._mx, request.thinking_budget, 0
+
+        def force_end(tokens: Any, logits: Any) -> Any:
+            nonlocal calls
+            calls += 1
+            if calls <= budget.limit:
+                return logits
+            still_open = mx.all(tokens[prompt_length:] != budget.end_token)
+            forced = mx.where(
+                mx.arange(logits.shape[-1]) == budget.end_token, 0.0, -mx.inf
+            ).astype(logits.dtype)
+            return mx.where(still_open, forced, logits)
+
+        return force_end
 
 
 class _BatchedService:
@@ -544,13 +646,7 @@ class BatchedAccelerator:
         self.tokenizer_lock = threading.Lock()
         try:
             self._accelerator = self.engine.call(loader)
-            try:
-                self.engine.backend = self.engine.call(
-                    backend_factory, self._accelerator.service, max_batch=max_batch
-                )
-            except (AttributeError, ImportError, ValueError):
-                # Some architectures have caches that cannot be merged.
-                self.engine.max_batch = 1
+            self.engine.enable(backend_factory, self._accelerator.service)
         except BaseException:
             self.engine.close()
             raise
@@ -569,7 +665,7 @@ class BatchedAccelerator:
     def generate_chat(self, messages: Sequence[dict[str, Any]], **options: Any) -> Any:
         return self._run("generate_chat", messages, **options)
 
-    def batch_info(self) -> dict[str, int]:
+    def batch_info(self) -> dict[str, Any]:
         return self.engine.snapshot()
 
     def __getattr__(self, name: str) -> Any:
