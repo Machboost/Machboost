@@ -412,7 +412,7 @@ class LoadedModel:
             max_queue=self.max_queue,
             queue_timeout=self.queue_timeout,
             capacity=getattr(self.accelerator, "concurrency", 1)
-            if isinstance(self.accelerator, BatchedAccelerator)
+            if supports_batching(self.accelerator)
             else 1,
         )
 
@@ -447,7 +447,7 @@ class LoadedModel:
             result["draft_model"] = self.config.draft_model
             result["draft_quant"] = self.config.draft_quant
             result["verify_mode"] = self.config.verify_mode
-        if isinstance(self.accelerator, BatchedAccelerator):
+        if supports_batching(self.accelerator):
             result["batching"] = self.accelerator.batch_info()
         cache_info = getattr(self.accelerator, "cache_info", None)
         if callable(cache_info):
@@ -617,6 +617,8 @@ class RuntimeManager:
                                 worker_name=f"machboost-{replica_index}",
                             )
                         )
+                    elif self.thread_bound_mlx and config.backend == "mlx-vlm":
+                        accelerators.append(self.loader(config, max_batch=self.max_batch))
                     else:
                         accelerators.append(self.loader(config))
             except Exception:
@@ -797,7 +799,8 @@ class RuntimeManager:
                 except OllamaMLXCancelled as exc:
                     raise RequestCancelled(str(exc)) from exc
             elif entry.config.backend.endswith("-vlm"):
-                text, stats = accelerator.generate_chat(
+                text, stats = run_batched(
+                    accelerator.generate_chat,
                     runtime_messages,
                     max_tokens=max_tokens,
                     context=context,
@@ -823,6 +826,7 @@ class RuntimeManager:
                         options.get("_reasoning_strength")
                     ),
                     cache_key=affinity_key,
+                    **batch_options,
                 )
             else:
                 if messages_have_images(messages):
@@ -1011,7 +1015,8 @@ class RuntimeManager:
                 except OllamaMLXCancelled as exc:
                     raise RequestCancelled(str(exc)) from exc
             elif entry.config.backend.endswith("-vlm"):
-                text, stats = accelerator.generate(
+                text, stats = run_batched(
+                    accelerator.generate,
                     runtime_prompt,
                     max_tokens=max_tokens,
                     context=context,
@@ -1033,6 +1038,7 @@ class RuntimeManager:
                         options.get("vision_calibration")
                     ),
                     cache_key=affinity_key,
+                    **batch_options,
                 )
             else:
                 if images:
@@ -1431,7 +1437,9 @@ def model_config(
     )
 
 
-def load_accelerator(config: ModelConfig) -> Accelerator:
+def load_accelerator(
+    config: ModelConfig, *, max_batch: Optional[int] = None
+) -> Accelerator:
     common = {
         "context_paths": config.context_paths or None,
         "max_context_chars": config.max_context_chars,
@@ -1457,6 +1465,7 @@ def load_accelerator(config: ModelConfig) -> Accelerator:
             config.model,
             lazy=config.lazy,
             vision_cache_size=config.vision_cache_size,
+            max_batch=max_batch,
         )
     if config.backend == "dflash":
         from .adapters.dflash import DFlashAccelerator
@@ -5696,12 +5705,16 @@ def run_batched(callback: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
         raise RequestCancelled(str(exc)) from exc
 
 
+def supports_batching(accelerator: Any) -> bool:
+    return callable(getattr(accelerator, "batch_info", None))
+
+
 def batch_request_options(
     accelerator: Any,
     options: dict[str, Any],
     cancel_event: Optional[threading.Event],
 ) -> dict[str, Any]:
-    if not isinstance(accelerator, BatchedAccelerator):
+    if not supports_batching(accelerator):
         return {}
     return {
         "prompt_cache": prompt_cache_settings(options),
