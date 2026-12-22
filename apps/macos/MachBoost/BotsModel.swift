@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import MachBoostDaemonClient
 import Observation
 
@@ -6,16 +6,40 @@ typealias BotSummary = MachBoostDaemonClient.BotSummary
 typealias BotDraft = MachBoostDaemonClient.BotDraft
 typealias BotRun = MachBoostDaemonClient.BotRun
 typealias BotApproval = MachBoostDaemonClient.BotApproval
+typealias BotMessage = MachBoostDaemonClient.BotMessage
 
 @MainActor
 @Observable
 final class BotsModel {
+    /// How much of a conversation the app loads.
+    private static let messageLimit = 200
+    /// Enough recent messages to find a bot's latest reply among other entries.
+    private static let latestMessageLimit = 20
+
     private(set) var overview: BotsOverview?
     private(set) var approvals: [BotApproval] = []
     private(set) var runs: [String: [BotRun]] = [:]
     private(set) var details: [String: BotRunDetail] = [:]
     private(set) var notes: [String: [BotNote]] = [:]
+    private(set) var messages: [String: [BotMessage]] = [:]
     private(set) var isUnavailable = false
+    /// Older servers run bots but have nowhere to write to them.
+    private(set) var hasConversations = true
+    /// The bot whose conversation is on screen.
+    var openBotID: String?
+    let notifier: BotNotifier
+    private var latestReplies: [String: BotMessage] = [:]
+    private var readMessages: [String: Int]
+    private let store: any BotStateStore
+
+    init(
+        notificationCenter: any BotNotificationCenter = SilentBotNotificationCenter(),
+        store: any BotStateStore = InMemoryBotStateStore()
+    ) {
+        self.store = store
+        readMessages = store.readMessages
+        notifier = BotNotifier(center: notificationCenter, store: store)
+    }
 
     /// Refresh until the surrounding task ends. Failures wait for the next pass,
     /// because a background poll should never interrupt with an alert.
@@ -26,6 +50,21 @@ final class BotsModel {
         while !Task.isCancelled {
             if let api = api() {
                 try? await refresh(using: api)
+            }
+            try? await Task.sleep(for: interval)
+        }
+    }
+
+    /// Keeps the sidebar and notifications current for as long as the app runs.
+    func pollInBackground(
+        every interval: Duration,
+        api: @MainActor () -> (any MachBoostAPIProtocol)?
+    ) async {
+        while !Task.isCancelled {
+            if let api = api() {
+                try? await refresh(using: api)
+                try? await refreshLatestReplies(using: api)
+                try? await notifier.check(using: service(api), isWatching: isWatching)
             }
             try? await Task.sleep(for: interval)
         }
@@ -53,9 +92,39 @@ final class BotsModel {
         if self.notes[botID] != notes { self.notes[botID] = notes }
     }
 
+    /// Everything the conversation shows, including the steps of a run in progress.
+    func refreshConversation(botID: String, using api: any MachBoostAPIProtocol) async throws {
+        // Runs first: a run that has just finished has already posted its reply.
+        try await refresh(botID: botID, using: api)
+        if let messages = try await loadMessages(botID: botID, limit: Self.messageLimit, using: api),
+           self.messages[botID] != messages {
+            self.messages[botID] = messages
+        }
+        for run in runs[botID] ?? []
+        where run.state.isActive || details[run.id]?.run.state.isActive == true {
+            // The second case picks up the last steps of a run that has just ended.
+            try await loadDetail(runID: run.id, using: api)
+        }
+    }
+
     func loadDetail(runID: String, using api: any MachBoostAPIProtocol) async throws {
         let detail = try await service(api).botRun(id: runID)
         if details[runID] != detail { details[runID] = detail }
+    }
+
+    func send(_ content: String, to botID: String, using api: any MachBoostAPIProtocol) async throws {
+        let receipt = try await service(api).sendBotMessage(botID: botID, content: content)
+        if messages[botID]?.contains(where: { $0.id == receipt.message.id }) != true {
+            messages[botID, default: []].append(receipt.message)
+        }
+        try? await refresh(using: api)
+        try? await refreshConversation(botID: botID, using: api)
+    }
+
+    func clearMessages(botID: String, using api: any MachBoostAPIProtocol) async throws {
+        try await service(api).clearBotMessages(botID: botID)
+        // The server keeps messages that are still waiting for an answer.
+        try await refreshConversation(botID: botID, using: api)
     }
 
     func perform(
@@ -68,6 +137,57 @@ final class BotsModel {
 
     func tools(using api: any MachBoostAPIProtocol) async throws -> BotToolsResponse {
         try await service(api).botTools()
+    }
+
+    func bot(id: String) -> BotSummary? {
+        overview?.bots.first { $0.id == id }
+    }
+
+    // MARK: Unread replies
+
+    func latestReply(botID: String) -> BotMessage? {
+        latestReplies[botID]
+    }
+
+    func isUnread(botID: String) -> Bool {
+        guard let latest = latestReplies[botID] else { return false }
+        return latest.id > readMessages[botID, default: 0]
+    }
+
+    /// Record the open conversation as read, but only while someone can see it.
+    func markReadIfWatching(botID: String) {
+        guard isWatching(botID), isUnread(botID: botID), let latest = latestReplies[botID] else { return }
+        readMessages[botID] = latest.id
+        store.readMessages = readMessages
+    }
+
+    private func isWatching(_ botID: String) -> Bool {
+        openBotID == botID && NSApplication.shared.isActive
+    }
+
+    private func refreshLatestReplies(using api: any MachBoostAPIProtocol) async throws {
+        for bot in overview?.bots ?? [] where hasConversations {
+            _ = try await loadMessages(botID: bot.id, limit: Self.latestMessageLimit, using: api)
+        }
+    }
+
+    /// Nil when the server has no conversations.
+    private func loadMessages(
+        botID: String,
+        limit: Int,
+        using api: any MachBoostAPIProtocol
+    ) async throws -> [BotMessage]? {
+        do {
+            let messages = try await service(api).botMessages(botID: botID, limit: limit)
+            if !hasConversations { hasConversations = true }
+            let latest = messages.last { $0.role == .bot }
+            if latestReplies[botID] != latest { latestReplies[botID] = latest }
+            markReadIfWatching(botID: botID)
+            return messages
+        } catch let error as MachBoostAPIError where error.isMissingEndpoint {
+            hasConversations = false
+            return nil
+        }
     }
 
     private func service(_ api: any MachBoostAPIProtocol) throws -> any MachBoostBotAPI {
@@ -150,6 +270,13 @@ struct BotExample: Identifiable, Equatable {
 }
 
 enum BotFormat {
+    static let webTool = "read_web_page"
+    private static let webServerID = "web"
+
+    /// Built-in web reading. A connector's tool may share the name but not the source.
+    static func isWebPage(_ call: BotApproval.Call) -> Bool {
+        call.tool == webTool && (call.serverID ?? webServerID) == webServerID
+    }
     static let weekdays = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 
     static func schedule(_ schedule: BotSchedule) -> String {
@@ -173,6 +300,41 @@ enum BotFormat {
         }
     }
 
+    static func web(_ access: BotWebAccess) -> String {
+        switch access {
+        case .off: "Off"
+        case .ask: "Asks before each page"
+        case .allow: "Reads public pages without asking"
+        }
+    }
+
+    /// One line on what a bot can reach, for the conversation.
+    static func access(_ bot: BotSummary) -> String {
+        var parts: [String] = []
+        if let root = bot.fileRoot { parts.append("Reads \(URL(fileURLWithPath: root).lastPathComponent)") }
+        switch bot.web {
+        case .ask: parts.append("Web, asks first")
+        case .allow: parts.append("Web")
+        case .off, nil: break
+        }
+        if !bot.grants.isEmpty { parts.append(count(bot.grants.count, "tool")) }
+        if let teammates = bot.teammates, !teammates.isEmpty { parts.append(count(teammates.count, "teammate")) }
+        return parts.isEmpty ? "No access to files, tools, or the web" : parts.joined(separator: " · ")
+    }
+
+    private static func count(_ value: Int, _ noun: String) -> String {
+        "\(value) \(noun)\(value == 1 ? "" : "s")"
+    }
+
+    static func trigger(_ run: BotRun) -> String {
+        switch run.trigger {
+        case "schedule": "Scheduled"
+        case "message": "From your chat"
+        case "teammate": "Asked by a teammate"
+        default: "Started by you"
+        }
+    }
+
     /// Exactly what an approval covers. Invisible characters are spelled out,
     /// because they could make the text read differently from what would be sent.
     static func arguments(_ value: JSONValue) -> String {
@@ -184,7 +346,20 @@ enum BotFormat {
         else {
             return "The arguments could not be displayed."
         }
-        return text.unicodeScalars.reduce(into: "") { result, scalar in
+        return visible(text)
+    }
+
+    /// The whole address of a page a bot wants to read, or nil if the call holds
+    /// anything else that would have to be shown too.
+    static func webAddress(_ call: BotApproval.Call) -> String? {
+        guard isWebPage(call), case let .object(values) = call.arguments, values.count == 1,
+              case let .string(address) = values["url"]
+        else { return nil }
+        return address
+    }
+
+    static func visible(_ text: String) -> String {
+        text.unicodeScalars.reduce(into: "") { result, scalar in
             if scalar.properties.generalCategory == .format {
                 result += "\\u{\(String(scalar.value, radix: 16))}"
             } else {
@@ -209,6 +384,13 @@ enum BotFormat {
             $0.replacingOccurrences(of: "\($1.key) reached", with: "\($1.value) reached")
         }
         return text.prefix(1).uppercased() + text.dropFirst()
+    }
+
+    /// Today's messages show only the time.
+    static func time(_ seconds: Double) -> String {
+        let date = Date(timeIntervalSince1970: seconds)
+        return Calendar.current.isDateInToday(date)
+            ? date.formatted(date: .omitted, time: .shortened) : Self.date(seconds)
     }
 
     static func date(_ seconds: Double) -> String {
