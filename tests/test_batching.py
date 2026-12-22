@@ -8,6 +8,7 @@ from machboost.batching import (
     BatchRequest,
     BatchToken,
     BatchedAccelerator,
+    PrefillPacer,
     PromptCacheSettings,
     validate_max_batch,
 )
@@ -172,6 +173,38 @@ class BatchEngineTests(unittest.TestCase):
         for value in (0, 65, -1):
             with self.assertRaises(ValueError):
                 validate_max_batch(value)
+
+
+class PrefillPacerTests(unittest.TestCase):
+    def test_slices_follow_measured_speed_and_stay_bounded(self):
+        pacer = PrefillPacer(busy_seconds=0.15, idle_seconds=1.0)
+        self.assertEqual(pacer.slice_tokens(streaming=False), 2048)
+        self.assertEqual(pacer.slice_tokens(streaming=True), 512)
+        pacer.record_prefill(1_000, 1.0)
+        self.assertEqual(pacer.slice_tokens(streaming=True), 128)
+        self.assertEqual(pacer.slice_tokens(streaming=False), 960)
+        for _ in range(50):
+            pacer.record_prefill(100, 10.0)
+        self.assertEqual(pacer.slice_tokens(streaming=True), 64)
+        for _ in range(50):
+            pacer.record_prefill(100_000, 1.0)
+        self.assertEqual(pacer.slice_tokens(streaming=False), 2048)
+
+    def test_streams_are_owed_decode_time_after_each_slice(self):
+        pacer = PrefillPacer(decode_share=0.5)
+        self.assertFalse(pacer.decode_only())
+        pacer.record_prefill(512, 0.2)
+        self.assertTrue(pacer.decode_only())
+        pacer.record_decode(0.15)
+        self.assertTrue(pacer.decode_only())
+        pacer.record_decode(0.06)
+        self.assertFalse(pacer.decode_only())
+
+    def test_tiny_prompts_do_not_distort_the_speed_estimate(self):
+        pacer = PrefillPacer()
+        pacer.record_prefill(1_000, 1.0)
+        pacer.record_prefill(3, 0.05)
+        self.assertEqual(pacer.slice_tokens(streaming=False), 960)
 
 
 class Detokenizer:
