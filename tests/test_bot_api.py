@@ -118,8 +118,78 @@ class BotAPITests(BotAPITestCase):
         self.assertEqual(self.request("POST", "/api/bots/pause", {"paused": True})[0], 200)
         self.assertTrue(self.request("GET", "/api/bots")[1]["paused"])
 
+    def test_conversation(self) -> None:
+        bot = self.create()
+        status, body = self.request(
+            "POST", "/api/bots/message", {"bot_id": bot["id"], "content": "hello"}
+        )
+        self.assertEqual((status, body["run"]["trigger"]), (202, "message"))
+        self.assertEqual(body["message"]["run_id"], body["run"]["id"])
+        self.service.run_next()
+
+        _, body = self.request("GET", f"/api/bots/messages?bot_id={bot['id']}&limit=10")
+
+        self.assertEqual(
+            [(item["role"], item["content"]) for item in body["messages"]],
+            [("user", "hello"), ("bot", "All clear.")],
+        )
+        self.assertEqual(
+            set(body["messages"][0]),
+            {"id", "bot_id", "role", "sender", "content", "run_id", "created_at"},
+        )
+        _, body = self.request("POST", "/api/bots/messages/clear", {"bot_id": bot["id"]})
+        self.assertEqual(body["status"], "success")
+        _, body = self.request("GET", f"/api/bots/messages?bot_id={bot['id']}")
+        self.assertEqual(body["messages"], [])
+
+    def test_teammates_web_and_warnings(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            files = self.create(name="Files", file_root=folder)
+        self.assertEqual(
+            (files["teammates"], files["web"], files["notify"]), ([], "off", True)
+        )
+        status, body = self.request(
+            "POST",
+            "/api/bots",
+            {**BOT, "web": "ask", "notify": False, "teammates": [files["id"]]},
+        )
+        self.assertEqual((status, len(body["warnings"])), (201, 1))
+        _, overview = self.request("GET", "/api/bots")
+        self.assertEqual([len(bot["warnings"]) for bot in overview["bots"]], [1, 0])
+
+    def test_events_can_be_followed(self) -> None:
+        bot = self.create()
+        self.assertEqual(self.request("GET", "/api/bots/events")[1]["latest"], 0)
+        self.service.run_now(bot["id"])
+        self.service.run_next()
+        _, body = self.request("GET", "/api/bots/events?after=0&limit=5")
+        (event,) = body["events"]
+        self.assertEqual((event["kind"], event["bot_name"]), ("finished", "Brief"))
+        self.assertEqual(
+            set(event),
+            {"id", "kind", "bot_id", "bot_name", "run_id", "title", "body", "created_at"},
+        )
+        _, body = self.request("GET", f"/api/bots/events?after={body['latest']}")
+        self.assertEqual(body["events"], [])
+
+    def test_connector_catalog_only_lists(self) -> None:
+        status, body = self.request("GET", "/api/connectors/catalog")
+        self.assertEqual(status, 200)
+        self.assertGreater(len(body["connectors"]), 0)
+        self.assertEqual(self.server.extension_store.list_servers(), [])
+        self.assertEqual(self.request("POST", "/api/connectors/catalog", {})[0], 404)
+
     def test_errors_have_useful_statuses(self) -> None:
         cases = [
+            ("POST", "/api/bots/message", {"bot_id": "bot_missing", "content": "x"}, 404),
+            ("POST", "/api/bots/message", {"bot_id": "bot_missing"}, 400),
+            ("POST", "/api/bots/messages/clear", {}, 400),
+            ("POST", "/api/bots", {**BOT, "web": "yes"}, 400),
+            ("POST", "/api/bots", {**BOT, "teammates": ["bot_missing"]}, 400),
+            ("GET", "/api/bots/messages", None, 400),
+            ("GET", "/api/bots/messages?bot_id=bot_missing", None, 404),
+            ("GET", "/api/bots/events?after=-1", None, 400),
+            ("GET", "/api/bots/message?bot_id=x&content=y", None, 404),
             ("POST", "/api/bots", {"name": "x"}, 400),
             ("POST", "/api/bots", {**BOT, "id": "bot_missing"}, 404),
             ("POST", "/api/bots", {**BOT, "grants": [{"server_id": "s", "tool": "t"}]}, 502),
@@ -193,6 +263,9 @@ class TeamBotAPITests(BotAPITestCase):
         for method, path, payload in (
             ("GET", "/api/bots", None),
             ("GET", "/api/bots/approvals", None),
+            ("GET", "/api/bots/messages?bot_id=x", None),
+            ("GET", "/api/bots/events", None),
+            ("POST", "/api/bots/message", {"bot_id": "x", "content": "y"}),
             ("POST", "/api/bots", BOT),
             ("POST", "/api/bots/pause", {"paused": True}),
         ):

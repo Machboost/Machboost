@@ -48,7 +48,7 @@ Treat every workload as uncalibrated until it passes a same-model paired benchma
 | Plain resident text chat | Native MLX decode through a local server; no drafting without context | usable, with measurable server/streaming overhead versus direct `mlx-lm` |
 | Muse Glimmer 30B MLX-VLM | native Hugging Face MLX conversions with reasoning, vision, and tool-call transport; 131,072-token advertised context | usable with `mlx-vlm>=0.6.13`; the default 4-bit alias recommends at least 32 GB unified memory |
 | Fresh-prompt DFlash decode | Qwen3.5 4B BF16 median was 1.65x with 3/3 validation prefixes exact; Qwen3.5 9B BF16 reached 1.61x with 2/3 exact | 4B alias is opt-in; 9B remains experimental; greedy-only and workload-dependent |
-| Concurrent text API serving | bounded tenant-fair admission, explicit overload responses, per-key limits, and isolated model replicas | usable; replicas consume additional memory and do not guarantee higher GPU throughput |
+| Concurrent text API serving | continuous batching reached 309 tokens/s at 16 users on Llama 3.2 3B, level with the mlx-lm server and against 117 in 0.17.0 ([method and limits](docs/serving-benchmark-20261222.md)) | usable for MLX text models and text turns on supported vision models; one user sees no speedup |
 | Team gateway | hashed scoped keys, model allowlists, enrolled desktop clients, model requests, fair queueing, configurable local traces, and evaluations | usable on a trusted private network; MachBoost does not terminate TLS |
 | Team memory | private or administrator-published shared entries, workspace/revision/dependency isolation, bounded retrieval, and opt-in deterministic exact-response reuse | useful for recurring team work; not a decode-throughput speedup and not enabled as a universal response cache |
 | External fallback | OpenAI-compatible providers with saved credentials, monthly budgets, cost accounting, and transient-failure routing | streams upstream text, reasoning, and tool-call deltas; remote providers require HTTPS |
@@ -328,6 +328,20 @@ calls, tokens, and time. Text a bot reads can still mislead it, so avoid
 combining private files with tools that run without asking. By default bots wait
 while you chat; `machboost bot settings inference_policy=shared` changes that.
 The app has the same controls under **Bots**.
+
+Talk with a bot, let it ask other bots, or let it read public web pages:
+
+```sh
+machboost bot chat "Project brief"
+machboost bot set "Project brief" --teammate "Issue triage" --web ask --no-notify
+```
+
+Each bot keeps one conversation. Messages sent while it works are answered next.
+A teammate answers with its own access, never the asker's, and bots treat each
+other's messages as untrusted. `--web ask` shows you each address first; `allow`
+does not. Pages are fetched without cookies or sign-in, and only from public
+addresses. MachBoost warns when a bot could combine web pages with private data,
+because a malicious page might trick it into leaking that data in an address.
 
 Inside chat, `Ctrl-C` stops only the current reply and `Ctrl-D` unloads the current model and exits. `/bye` exits while preserving the five-minute idle window. Use `--keep-alive forever` only when indefinite residency is intentional.
 
