@@ -46,9 +46,8 @@ class LanguageModelView:
 
     def __init__(self, model: Any) -> None:
         self._language_model = model.language_model
-        self.layers = getattr(model.language_model, "layers", None) or (
-            model.language_model.model.layers
-        )
+        layers = getattr(model.language_model, "layers", None)
+        self.layers = model.language_model.model.layers if layers is None else layers
         _use_row_positions(self.layers)
 
     def __call__(self, inputs: Any, cache: Any = None, **options: Any) -> Any:
