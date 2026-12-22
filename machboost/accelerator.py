@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from copy import copy
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional, Sequence, Tuple, Union
 
@@ -50,6 +51,22 @@ class AcceleratorResult:
 
 
 @dataclass(frozen=True)
+class DraftSettings:
+    """Per-request settings that do not affect the loaded weights."""
+
+    ngram: int = DEFAULT_NGRAM
+    max_draft_tokens: int = DEFAULT_MAX_DRAFT_TOKENS
+    candidate_limit: int = 1
+    reentry_probe_tokens: int = 0
+    boost_enabled: bool = True
+    cache_enabled: Optional[bool] = None
+
+
+class LiteralContext(tuple):
+    """Context text that must never be interpreted as file paths."""
+
+
+@dataclass(frozen=True)
 class CalibrationResult:
     enabled: bool
     summary: dict[str, Any]
@@ -77,6 +94,7 @@ class Accelerator:
         self.candidate_limit = max(1, int(candidate_limit))
         self.reentry_probe_tokens = max(0, int(reentry_probe_tokens))
         self.boost_enabled = bool(boost_enabled)
+        self.cache_enabled: Optional[bool] = None
         self.on_stop: Optional[Callable[[], None]] = None
         self.context_tokens = self._encode_many(self.context_texts)
 
@@ -172,6 +190,13 @@ class Accelerator:
             boost_enabled=boost_enabled,
         )
 
+    def with_settings(self, settings: DraftSettings) -> "Accelerator":
+        """Share the loaded model while drafting with one request's settings."""
+        view = copy(self)
+        for name, value in asdict(settings).items():
+            setattr(view, name, value)
+        return view
+
     def generate(
         self,
         prompt: str,
@@ -265,6 +290,8 @@ class Accelerator:
         on_text: Optional[Callable[[str], None]] = None,
         generation_options: Optional[dict[str, Any]] = None,
     ) -> AcceleratorResult:
+        if self.cache_enabled is not None and hasattr(self.service, "cache_enabled"):
+            self.service.cache_enabled = self.cache_enabled
         prompt_tokens = self.service.encode(prompt)
         from .generation import output_token_limit
 
@@ -482,12 +509,13 @@ class Accelerator:
 def resolve_context(context: Optional[Union[Iterable[str], str]], *, max_chars: int = 200_000) -> list[str]:
     texts: list[str] = []
     remaining = max(0, max_chars)
+    literal = isinstance(context, LiteralContext)
     for item in _items(context):
         if remaining <= 0:
             break
         try:
             path = Path(item).expanduser()
-            is_path = path.exists()
+            is_path = not literal and path.exists()
         except (OSError, ValueError):
             is_path = False
         chunks = read_context_paths([str(path)], max_chars=remaining) if is_path else [item]
