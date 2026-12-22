@@ -1,5 +1,6 @@
 import io
 import json
+import os
 import tempfile
 import types
 import unittest
@@ -1206,6 +1207,8 @@ class CLITests(unittest.TestCase):
             max_queue=12,
             queue_timeout=7.5,
             max_batch=None,
+            max_models=None,
+            allowed_origins=[],
             api_token="secret",
             require_auth=True,
             team_store=None,
@@ -1213,6 +1216,33 @@ class CLITests(unittest.TestCase):
         self.assertIn("Serving 3 replica(s)", output.getvalue())
         self.assertIn("Bearer authentication", output.getvalue())
         self.assertEqual(errors.getvalue(), "")
+
+    def test_serve_forwards_security_and_residency_settings(self):
+        args = cli.build_parser().parse_args(
+            [
+                "serve",
+                "--max-models",
+                "2",
+                "--allow-origin",
+                "studio.local",
+                "--allow-origin",
+                "https://chat.example.com",
+                "--trust-repo",
+                "owner/custom",
+            ]
+        )
+        environment = {"MACHBOOST_TRUSTED_REPOS": "owner/first"}
+        with (
+            patch.dict("os.environ", environment),
+            patch.object(cli, "serve_runtime") as serve_runtime,
+        ):
+            cli.run_serve(args, output_stream=io.StringIO(), error_stream=io.StringIO())
+            trusted = os.environ["MACHBOOST_TRUSTED_REPOS"]
+
+        options = serve_runtime.call_args.kwargs
+        self.assertEqual(options["max_models"], 2)
+        self.assertEqual(options["allowed_origins"], ["studio.local", "https://chat.example.com"])
+        self.assertEqual(trusted, "owner/custom,owner/first")
 
     def test_serve_refuses_lan_bind_without_api_token(self):
         output = io.StringIO()
