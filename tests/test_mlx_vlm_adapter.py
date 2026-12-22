@@ -51,6 +51,38 @@ class FakeProcessor:
         self.tokenizer = FakeTokenizer(decoded)
 
 
+class CharacterTokenizer:
+    """One token per character, plus a special end token."""
+
+    end = 1
+
+    def encode(self, text):
+        return [ord(character) for character in text]
+
+    def decode(self, token_ids, *, skip_special_tokens=False):
+        return "".join("<eos>" if token == self.end else chr(token) for token in token_ids)
+
+
+def character_stream(text, *, ended=True, calls=None):
+    """Yield rows shaped like mlx-vlm: the closing row names the end token."""
+
+    def stream(model, processor, prompt, **kwargs):
+        if calls is not None:
+            calls.append(kwargs)
+        for index, character in enumerate(text, 1):
+            yield SimpleNamespace(
+                text=character, token=ord(character), generation_tokens=index, finish_reason=None
+            )
+        yield SimpleNamespace(
+            text="",
+            token=CharacterTokenizer.end if ended else ord(text[-1]),
+            generation_tokens=len(text) + ended,
+            finish_reason="stop" if ended else "length",
+        )
+
+    return stream
+
+
 class FakeVisionStream:
     def __init__(self) -> None:
         self.calls = []
@@ -231,6 +263,73 @@ class MLXVLMAcceleratorTests(unittest.TestCase):
         self.assertEqual("".join(emitted), "’re welcome!")
         self.assertEqual(text, "You’re welcome!")
         self.assertEqual(stats.generated_tokens, 3)
+
+    def character_accelerator(self, stream, **config):
+        accelerator = MLXVLMAccelerator(
+            SimpleNamespace(config={"model_type": "gemma4", **config}),
+            CharacterTokenizer(),
+            model_name="fake-gemma",
+            asset_cache_dir=self.root / "character-assets",
+            stream_generate_fn=stream,
+            apply_chat_template_fn=lambda _processor, _config, messages, **_kwargs: "".join(
+                row["content"] for row in messages
+            ),
+        )
+        self.addCleanup(accelerator.close)
+        return accelerator
+
+    def chat(self, accelerator, content="hi", **options):
+        emitted = []
+        text, stats = accelerator.generate_chat(
+            [{"role": "user", "content": content}],
+            on_text=emitted.append,
+            **{"max_tokens": 100, **options},
+        )
+        self.assertEqual("".join(emitted), text)
+        return text, stats
+
+    def test_the_end_token_never_reaches_the_answer(self):
+        text, stats = self.chat(self.character_accelerator(character_stream("Hello.")))
+        self.assertEqual(text, "Hello.")
+        self.assertEqual(stats.done_reason, "stop")
+
+    def test_an_end_marker_written_as_text_is_kept(self):
+        answer = "Gemma ends a sequence with <eos>."
+        text, _ = self.chat(self.character_accelerator(character_stream(answer)))
+        self.assertEqual(text, answer)
+
+    def test_the_last_token_is_kept_when_the_limit_ends_generation(self):
+        accelerator = self.character_accelerator(character_stream("Hello", ended=False))
+        text, stats = self.chat(accelerator, max_tokens=5)
+        self.assertEqual(text, "Hello")
+        self.assertEqual(stats.done_reason, "length")
+
+    def test_stop_strings_end_generation_without_leaking(self):
+        accelerator = self.character_accelerator(character_stream("one END two"))
+        text, stats = self.chat(accelerator, stop_strings=["END"])
+        self.assertEqual(text, "one ")
+        self.assertEqual(stats.done_reason, "stop")
+        self.assertEqual(stats.generated_tokens, len("one END"))
+
+    def test_sampling_options_use_the_names_mlx_vlm_expects(self):
+        calls = []
+        self.chat(
+            self.character_accelerator(character_stream("ok", calls=calls)),
+            generation_options={"top_p": 0.5, "seed": 7, "repeat_penalty": 1.2, "repeat_last_n": 32},
+        )
+        self.assertEqual(calls[0]["top_p"], 0.5)
+        self.assertEqual(calls[0]["seed"], 7)
+        self.assertEqual(calls[0]["repetition_penalty"], 1.2)
+        self.assertEqual(calls[0]["repetition_context_size"], 32)
+
+    def test_context_limits_apply_to_vision_models(self):
+        accelerator = self.character_accelerator(
+            character_stream("ok"), text_config={"max_position_embeddings": 50}
+        )
+        with self.assertRaisesRegex(ValueError, "prompt is too long: 60 tokens > 50"):
+            self.chat(accelerator, "x" * 60)
+        _, stats = self.chat(accelerator, "x" * 60, num_ctx=40, max_tokens=10)
+        self.assertEqual(stats.context_truncated_tokens, 30)
 
     def test_cold_vision_resize_reaches_native_stream_and_stats(self):
         decision = ColdVisionDecision(
