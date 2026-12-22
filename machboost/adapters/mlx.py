@@ -9,6 +9,7 @@ from typing import Any, Callable, Iterable, Optional, Sequence, Tuple
 
 from machboost.core import Token, TokenSeq
 from machboost.generation import output_token_limit
+from machboost.models import cached_repo_path
 from machboost.model_trust import (
     is_trusted,
     repository_code,
@@ -66,6 +67,12 @@ def _patch_gemma4_sanitize() -> None:
 
     sanitize._machboost_shared_kv = True
     model_class.sanitize = sanitize
+
+
+def _load_source(model: str, revision: Optional[str]) -> str:
+    """Prefer a complete local copy, so loading never starts a download."""
+    path = None if revision else cached_repo_path(model)
+    return model if path is None else str(path)
 
 
 @dataclass(frozen=True)
@@ -143,7 +150,7 @@ class MLXCausalLMService:
         _patch_gemma4_sanitize()
         try:
             model, tokenizer = load(
-                model_name_or_path,
+                _load_source(model_name_or_path, revision),
                 tokenizer_config=tokenizer_config,
                 model_config=without_repository_code(model_name_or_path, model_config),
                 adapter_path=adapter_path,
