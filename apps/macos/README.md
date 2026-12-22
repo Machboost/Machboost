@@ -42,7 +42,12 @@ a separate MachBoost installation.
 - an Apps screen that connects Claude Desktop's third-party inference gateway
   to this Mac or a saved authenticated MachBoost host
 - an Extensions screen for local stdio or remote Streamable HTTP MCP servers
-  and reusable chat instructions, with connector secrets kept local
+  and reusable chat instructions, with connector secrets kept local, and a list
+  of known connectors that fill in the form without connecting to anything
+- a choice between a regular chat and a bot, with a lasting conversation for each
+  bot, inline approvals, teammates, optional web reading, and notifications
+- a private browser pane beside a bot conversation; the bot sees a page only
+  after you review and send its text, and has no way to control the browser
 - menu-bar lifecycle, optional launch at login, EdDSA-verified Sparkle updates,
   automatic checks, and a manual **Check Now** action
 - localhost serving by default; authenticated LAN serving is opt-in
