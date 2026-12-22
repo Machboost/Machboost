@@ -1,3 +1,4 @@
+import importlib.util
 import unittest
 from types import ModuleType, SimpleNamespace
 from unittest.mock import patch
@@ -127,6 +128,46 @@ def cloneable_cache_service(target, prompt_len):
         cache_factory=lambda model: [CloneableFakeCache()],
         cache_can_trim=lambda cache: False,
     )
+
+
+class EmbeddingTest(unittest.TestCase):
+    def embed(self, model):
+        mlx = ModuleType("mlx")
+        mlx.core = ModuleType("mlx.core")
+        with patch.dict("sys.modules", {"mlx": mlx, "mlx.core": mlx.core}):
+            mlx.core.array = lambda values: values
+            tokenizer = SimpleNamespace(encode=lambda text, **_: [1, 2])
+            return MLXCausalLMService(model, tokenizer).embed(["text"])
+
+    def test_models_without_hidden_states_are_refused(self):
+        with self.assertRaisesRegex(ValueError, "does not expose hidden states"):
+            self.embed(SimpleNamespace(embed_tokens=lambda _tokens: None))
+
+    def test_token_scores_are_not_returned_as_embeddings(self):
+        scores = SimpleNamespace(ndim=3, shape=(1, 2, 64))
+        model = SimpleNamespace(
+            args=SimpleNamespace(vocab_size=64), model=lambda _tokens: scores
+        )
+        with self.assertRaisesRegex(ValueError, "token scores instead of hidden states"):
+            self.embed(model)
+
+    @unittest.skipUnless(importlib.util.find_spec("mlx_lm"), "MLX is not installed")
+    def test_embeddings_depend_on_word_order(self):
+        import mlx.core as mx
+        from mlx_lm.models import llama
+
+        with mx.stream(mx.cpu):
+            model = llama.Model(
+                llama.ModelArgs(
+                    model_type="llama", hidden_size=32, num_hidden_layers=2,
+                    intermediate_size=64, num_attention_heads=4, rms_norm_eps=1e-5,
+                    vocab_size=64,
+                )
+            )
+            tokenizer = SimpleNamespace(encode=lambda text, **_: [ord(c) % 60 for c in text])
+            first, second = MLXCausalLMService(model, tokenizer).embed(["ab cd", "cd ab"])
+        self.assertAlmostEqual(sum(value * value for value in first), 1.0, places=4)
+        self.assertLess(sum(a * b for a, b in zip(first, second)), 0.999)
 
 
 class MLXAdapterTest(unittest.TestCase):
