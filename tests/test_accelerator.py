@@ -298,6 +298,22 @@ class AcceleratorTests(unittest.TestCase):
         self.assertGreater(stats.accepted_draft_tokens, 0)
         self.assertFalse(service.tokenizer.last_kwargs["enable_thinking"])
 
+    def test_speaker_labels_in_an_answer_survive_a_chat_template(self):
+        completion = "log:\nUser: root\nAssistant: none"
+        service = ScriptedService("<user>hi</user><assistant>", completion)
+        messages = [{"role": "user", "content": "hi"}]
+        service.tokenizer = FakeChatTokenizer()
+        text, _ = Accelerator(service).generate_chat(messages, max_tokens=len(completion))
+        self.assertEqual(text, completion)
+
+    def test_speaker_labels_end_a_generic_prompt(self):
+        completion = "Fine.\nUser: and you?"
+        service = ScriptedService("User: hi\nAssistant:", completion)
+        text, _ = Accelerator(service).generate_chat(
+            [{"role": "user", "content": "hi"}], max_tokens=len(completion)
+        )
+        self.assertEqual(text, "Fine.")
+
     def test_generate_chat_forwards_thinking_mode_to_template(self):
         completion = "analysis complete"
         rendered_prompt = "<user>solve</user><assistant>"
