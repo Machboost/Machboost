@@ -151,6 +151,8 @@ class BatchBackend(Protocol):
 
     def reset(self) -> None: ...
 
+    def idle(self) -> None: ...
+
     def close(self) -> None: ...
 
 
@@ -172,6 +174,7 @@ class BatchEngine:
         self._waiting: deque[_Submission] = deque()
         self._active: dict[int, _Submission] = {}
         self._closed = False
+        self._worked = False
         self._lock = threading.Lock()
         self._steps = 0
         self._decoded = 0
@@ -263,6 +266,9 @@ class BatchEngine:
     def _loop(self) -> None:
         while True:
             busy = bool(self._active or self._waiting)
+            if not busy and self._worked:
+                self._worked = False
+                self._guard(lambda backend: backend.idle())
             if not self._drain(block=not busy):
                 break
             self._drop_cancelled()
@@ -273,6 +279,7 @@ class BatchEngine:
         self._fail_all(error)
         if self.backend is not None:
             self.backend.close()
+            self.backend = None
 
     def _drain(self, *, block: bool) -> bool:
         while True:
@@ -318,6 +325,7 @@ class BatchEngine:
             self._peak = max(self._peak, len(self._active))
 
     def _step(self) -> None:
+        self._worked = True
         results = self._guard(lambda backend: backend.step()) or ()
         self._steps += 1
         for uid, token in results:
@@ -533,6 +541,10 @@ class MLXBatchBackend:
         self._reported.clear()
         self._batch = self._new_batch()
 
+    def idle(self) -> None:
+        """Return buffers freed by finished requests to the system."""
+        self._mx.clear_cache()
+
     def close(self) -> None:
         self._batch.close()
         self._requests.clear()
@@ -563,6 +575,8 @@ class MLXBatchBackend:
         request, _ = self._requests[uid]
         store = self._store(request.prompt_cache)
         if store is not None and cache is not None:
+            # A lazy extract would keep the whole batch it came from in memory.
+            self._mx.eval([layer.state for layer in cache])
             store.insert_cache(self._key(request), list(tokens), cache)
 
     def _sampler(self, request: BatchRequest, prompt_length: int) -> tuple[Any, list[Any]]:
