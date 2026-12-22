@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Optional, Sequence
 
 from ..accelerator import StopStringFilter, truncate_at_stop_strings
+from .mlx import _load_source
 from ..batched_vision import stream_text_rows, vision_batch_backend
 from ..batching import BatchEngine, PromptCacheSettings
 from ..generation import output_token_limit
@@ -268,7 +269,7 @@ class MLXVLMAccelerator:
         try:
             model, processor = instance._executor.submit(
                 load,
-                model_name,
+                _load_source(model_name, revision),
                 lazy=lazy,
                 revision=revision,
                 **load_kwargs,
