@@ -14,6 +14,7 @@ from .core import (
     Token,
     machboost,
 )
+from .generation import output_token_limit
 from .reasoning import ThinkingStreamSplitter
 
 TEXT_SUFFIXES = {
@@ -268,12 +269,33 @@ class Accelerator:
         generation_options: Optional[dict[str, Any]] = None,
     ) -> AcceleratorResult:
         prompt_tokens = self.service.encode(prompt)
-        from .generation import output_token_limit
-
         max_tokens = output_token_limit(
             max_tokens, model=getattr(self.service, "model", None),
             tokenizer=getattr(self.service, "tokenizer", None), prompt_tokens=len(prompt_tokens),
         )
+        result = self._decode_prompt(
+            prompt_tokens,
+            max_tokens=max_tokens,
+            context=context,
+            stop_tokens=stop_tokens,
+            stop_strings=stop_strings,
+            on_text=on_text,
+            generation_options=generation_options,
+        )
+        done_reason = "length" if len(result.tokens) >= max_tokens else "stop"
+        return replace(result, stats=replace(result.stats, done_reason=done_reason))
+
+    def _decode_prompt(
+        self,
+        prompt_tokens: Tuple[Token, ...],
+        *,
+        max_tokens: int,
+        context: Optional[Union[Iterable[str], str]],
+        stop_tokens: Optional[Iterable[Token]],
+        stop_strings: Optional[Iterable[str]],
+        on_text: Optional[Callable[[str], None]],
+        generation_options: Optional[dict[str, Any]],
+    ) -> AcceleratorResult:
         token_streamer = self._on_tokens(on_text)
         run_context_tokens = self.context_tokens + self._encode_many(resolve_context(context))
         if generation_options or not self.boost_enabled or (not run_context_tokens and callable(getattr(self.service, "generate_tokens", None))):
@@ -680,6 +702,28 @@ def trailing_stop_prefix_length(text: str, stop_strings: Iterable[str]) -> int:
                 longest = max(longest, length)
                 break
     return longest
+
+
+class StopStringFilter:
+    """Cut streamed text at the first stop string, holding back partial matches."""
+
+    def __init__(self, stop_strings: Optional[Iterable[str]]) -> None:
+        self.stop_strings = tuple(stop for stop in stop_strings or () if stop)
+        self.buffer = ""
+        self.stopped = False
+
+    def feed(self, text: str, *, final: bool = False) -> str:
+        if self.stopped or not self.stop_strings:
+            return "" if self.stopped else text
+        self.buffer += text
+        stop_index = first_stop_index(self.buffer, self.stop_strings)
+        if stop_index is not None:
+            ready, self.buffer, self.stopped = self.buffer[:stop_index], "", True
+            return ready
+        keep = 0 if final else trailing_stop_prefix_length(self.buffer, self.stop_strings)
+        ready = self.buffer[: len(self.buffer) - keep]
+        self.buffer = self.buffer[len(ready) :]
+        return ready
 
 
 class TokenTextStreamer:
