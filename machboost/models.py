@@ -966,6 +966,58 @@ def _latest_snapshot(repository_dir: Path) -> Optional[Path]:
     return max(candidates, key=lambda path: path.stat().st_mtime_ns).resolve()
 
 
+def ollama_show_metadata(repository: str, backend: str) -> dict[str, Any]:
+    """Describe a downloaded model with the fields Ollama clients read."""
+    snapshot = cached_repo_path(repository)
+    config = _read_optional_json(snapshot / "config.json") if snapshot is not None else {}
+    capabilities = (
+        _snapshot_model_metadata(repository, backend, snapshot, config=config)["capabilities"]
+        if snapshot is not None
+        else _resolution_capabilities(resolve_model(repository, backend))
+    )
+    names = {"chat": "completion", "reasoning": "thinking"}
+    family = str(config.get("model_type") or "mlx")
+    text_config = config.get("text_config")
+    text_config = text_config if isinstance(text_config, dict) else config
+    model_info: dict[str, Any] = {"general.architecture": family}
+    for field, value in (
+        ("context_length", _context_length_from_config(config)),
+        ("embedding_length", text_config.get("hidden_size")),
+        ("block_count", text_config.get("num_hidden_layers")),
+    ):
+        if value is not None:
+            model_info[f"{family}.{field}"] = value
+    quantization = config.get("quantization")
+    bits = quantization.get("bits") if isinstance(quantization, dict) else None
+    return {
+        "capabilities": list(dict.fromkeys(names.get(item, item) for item in capabilities)),
+        "details": {
+            "parent_model": "",
+            "format": "safetensors",
+            "family": family,
+            "families": [family],
+            "parameter_size": "",
+            "quantization_level": f"{bits}bit" if bits else "",
+        },
+        "model_info": model_info,
+        "template": _snapshot_chat_template(snapshot),
+        "parameters": "",
+    }
+
+
+def _snapshot_chat_template(snapshot: Optional[Path]) -> str:
+    if snapshot is None:
+        return ""
+    try:
+        return (snapshot / "chat_template.jinja").read_text(encoding="utf-8")
+    except OSError:
+        template = _read_optional_json(snapshot / "tokenizer_config.json").get("chat_template")
+    if isinstance(template, list):
+        named = {row.get("name"): row.get("template") for row in template if isinstance(row, dict)}
+        template = named.get("default")
+    return template if isinstance(template, str) else ""
+
+
 def _snapshot_model_metadata(
     repository: str,
     backend: str,
