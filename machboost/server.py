@@ -3,6 +3,7 @@ from __future__ import annotations
 import gc
 import hmac
 import inspect
+import io
 import json
 import math
 import os
@@ -15,14 +16,15 @@ import time
 import uuid
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
+from functools import wraps
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional, Sequence
 from urllib.parse import parse_qs, urlparse
 
 from . import __version__
-from .accelerator import Accelerator, render_chat_prompt
+from .accelerator import Accelerator, DraftSettings, render_chat_prompt
 from .claude_desktop import (
     claude_desktop_models,
     estimate_anthropic_input_tokens,
@@ -76,7 +78,39 @@ from .batching import (
     default_max_batch,
     validate_max_batch,
 )
-from .scheduler import ReplicaPool, RequestAdmissionError
+from .access import (
+    ACCESS_OPTION,
+    PrincipalAccess,
+    PrincipalWorkspaces,
+    request_access,
+    require_inference,
+    require_models,
+    require_permission,
+    visible_metrics,
+    visible_models,
+)
+from .http_limits import (
+    ConnectionLimiter,
+    DisconnectWatcher,
+    HTTPLimits,
+    PollingDisconnectWatcher,
+    RequestReader,
+    ResponseWriter,
+    is_disconnect,
+    usable_connections,
+)
+from .http_security import ALLOWED_ORIGINS_ENV, AllowlistRequestGuard, RequestGuard
+from .model_trust import AnyModelAvailable, DownloadedModelsOnly, ModelAvailability
+from .request_inputs import (
+    ImageFetcher,
+    PublicImageFetcher,
+    check_options,
+    request_context,
+    request_images,
+    request_messages,
+)
+from .residency import MemoryAwareResidency, PendingLoad, Resident, ResidencyPolicy
+from .scheduler import EVICTED_REASON, ReplicaPool, RequestAdmissionError
 from .team import (
     TeamAccessError,
     TeamAdmissionController,
@@ -93,6 +127,10 @@ DEFAULT_KEEP_ALIVE = 300.0
 DEFAULT_REPLICAS = 1
 DEFAULT_PROMPT_CACHE_SIZE = 32
 LISTEN_BACKLOG = 512
+SHUTDOWN_TIMEOUT_ENV = "MACHBOOST_SHUTDOWN_TIMEOUT"
+DEFAULT_SHUTDOWN_TIMEOUT = 10.0
+CAPACITY_POLL_SECONDS = 0.1
+EVICTION_RETRIES = 3
 DEFAULT_MAX_QUEUE = 64
 DEFAULT_QUEUE_TIMEOUT = 300.0
 MAX_REPLICAS = 8
@@ -249,6 +287,11 @@ class OperationRegistry:
             operation.cancel_event.set()
             return True
 
+    def cancel_all(self) -> None:
+        with self._lock:
+            for operation in self._active.values():
+                operation.cancel_event.set()
+
     def snapshot(self) -> dict[str, Any]:
         now = self.clock()
         with self._lock:
@@ -312,24 +355,37 @@ def parse_keep_alive(value: Any, *, default: float = DEFAULT_KEEP_ALIVE) -> floa
 
 @dataclass(frozen=True)
 class ModelConfig:
+    """How to load a model.
+
+    Fields that do not change its weights are not compared, so requests that
+    differ only in those share one resident copy.
+    """
+
     model: str
     backend: str
-    context_paths: tuple[str, ...] = ()
-    max_context_chars: int = 200_000
-    ngram: int = 2
-    max_draft_tokens: int = 8
-    candidate_limit: int = 1
-    reentry_probe_tokens: int = 0
-    boost_enabled: bool = True
+    context_paths: tuple[str, ...] = field(default=(), compare=False)
+    max_context_chars: int = field(default=200_000, compare=False)
+    ngram: int = field(default=2, compare=False)
+    max_draft_tokens: int = field(default=8, compare=False)
+    candidate_limit: int = field(default=1, compare=False)
+    reentry_probe_tokens: int = field(default=0, compare=False)
+    boost_enabled: bool = field(default=True, compare=False)
     device: str = "auto"
-    local_files_only: bool = False
-    cache_enabled: bool = True
-    lazy: bool = False
-    vision_cache_size: int = 20
+    local_files_only: bool = field(default=False, compare=False)
+    cache_enabled: bool = field(default=True, compare=False)
+    lazy: bool = field(default=False, compare=False)
+    vision_cache_size: int = field(default=20, compare=False)
     replicas: int = DEFAULT_REPLICAS
     draft_model: Optional[str] = None
     draft_quant: Optional[str] = None
     verify_mode: str = "adaptive"
+
+    @property
+    def repositories(self) -> tuple[str, ...]:
+        """Weights this process would load. Ollama keeps its own in another process."""
+        if self.backend == "ollama-mlx":
+            return ()
+        return tuple(name for name in (self.model, self.draft_model) if name)
 
 
 class ThreadBoundAccelerator:
@@ -402,6 +458,7 @@ class LoadedModel:
     replica_accelerators: tuple[Any, ...] = ()
     max_queue: int = DEFAULT_MAX_QUEUE
     queue_timeout: float = DEFAULT_QUEUE_TIMEOUT
+    size_bytes: int = 0
 
     def __post_init__(self) -> None:
         self.lock = threading.RLock()
@@ -515,6 +572,24 @@ class GenerationResult:
         }
 
 
+def retry_when_evicted(method: Callable[..., Any]) -> Callable[..., Any]:
+    """Load a model again if it was unloaded before the request reached it.
+
+    Eviction only closes idle models, so a retried request never emitted output.
+    """
+
+    @wraps(method)
+    def run(*args: Any, **kwargs: Any) -> Any:
+        for attempt in range(EVICTION_RETRIES + 1):
+            try:
+                return method(*args, **kwargs)
+            except RequestAdmissionError as exc:
+                if exc.reason != EVICTED_REASON or attempt == EVICTION_RETRIES:
+                    raise
+
+    return run
+
+
 class RuntimeManager:
     def __init__(
         self,
@@ -526,8 +601,23 @@ class RuntimeManager:
         max_queue: int = DEFAULT_MAX_QUEUE,
         queue_timeout: float = DEFAULT_QUEUE_TIMEOUT,
         max_batch: Optional[int] = None,
+        residency: Optional[ResidencyPolicy] = None,
+        availability: Optional[ModelAvailability] = None,
+        image_fetcher: Optional[ImageFetcher] = None,
+        shutdown_timeout: Optional[float] = None,
     ) -> None:
         self.loader = loader or load_accelerator
+        self.residency = residency or MemoryAwareResidency()
+        # A custom loader decides for itself which models exist.
+        self.availability = availability or (
+            DownloadedModelsOnly() if loader is None else AnyModelAvailable()
+        )
+        self.image_fetcher = image_fetcher or PublicImageFetcher()
+        self.shutdown_timeout = float(
+            os.environ.get(SHUTDOWN_TIMEOUT_ENV, DEFAULT_SHUTDOWN_TIMEOUT)
+            if shutdown_timeout is None
+            else shutdown_timeout
+        )
         self.max_batch = (
             default_max_batch() if max_batch is None else validate_max_batch(max_batch)
         )
@@ -544,6 +634,8 @@ class RuntimeManager:
         self.max_queue = max_queue
         self.queue_timeout = queue_timeout
         self._models: dict[ModelConfig, LoadedModel] = {}
+        self._loading: dict[ModelConfig, PendingLoad] = {}
+        self._closing = False
         self._lock = threading.RLock()
         self.operations = OperationRegistry(clock=clock)
 
@@ -593,51 +685,153 @@ class RuntimeManager:
         *,
         options: Optional[dict[str, Any]] = None,
         keep_alive: Any = None,
+        cancel_event: Optional[threading.Event] = None,
     ) -> tuple[LoadedModel, float]:
         options = dict(options or {})
         config = model_config(model, options, replicas=self.replicas)
         ttl = parse_keep_alive(keep_alive, default=self.default_keep_alive)
         self.evict_expired()
-        with self._lock:
-            entry = self._models.get(config)
-            if entry is not None:
-                entry.keep_alive = ttl
-                entry.last_used_at = self.clock()
-                return entry, 0.0
+        started = self.clock()
+        wait_limit = _optional_float(options.get("queue_timeout"))
+        wait_limit = self.queue_timeout if wait_limit is None else wait_limit
+        deadline = None if wait_limit < 0 else time.monotonic() + wait_limit
+        size: Optional[int] = None
+        waited = False
+        while True:
+            check_cancelled(cancel_event)
+            with self._lock:
+                if self._closing:
+                    raise RequestAdmissionError(
+                        "server is shutting down", reason="server_unavailable"
+                    )
+                entry = self._models.get(config)
+                if entry is not None:
+                    entry.keep_alive = ttl
+                    entry.last_used_at = self.clock()
+                    return entry, max(0.0, self.clock() - started) if waited else 0.0
+                pending = self._loading.get(config)
+                evicted: list[LoadedModel] = []
+                reserved = False
+                if pending is None and size is not None:
+                    reserved, evicted = self._reserve(config, size)
+            if reserved:
+                return self._load(config, ttl, started, evicted)
+            self._release(evicted)
+            if pending is not None:
+                waited = True
+                while not pending.done.wait(CAPACITY_POLL_SECONDS):
+                    check_cancelled(cancel_event)
+                if pending.error is not None:
+                    raise pending.error
+            elif size is None:
+                # Both read the disk, so neither may run under the manager lock.
+                self.availability.check(config.repositories, request_access(options))
+                size = self._size_of(config)
+            elif deadline is not None and time.monotonic() >= deadline:
+                raise RequestAdmissionError(
+                    "timed out waiting for busy models to free memory",
+                    reason="queue_timeout",
+                )
+            elif not evicted:
+                time.sleep(CAPACITY_POLL_SECONDS)
 
-            started = self.clock()
-            accelerators = []
-            try:
-                for replica_index in range(config.replicas):
-                    if self.thread_bound_mlx and config.backend == "mlx":
-                        accelerators.append(
-                            BatchedAccelerator(
-                                lambda: self.loader(config),
-                                max_batch=self.max_batch,
-                                worker_name=f"machboost-{replica_index}",
-                            )
-                        )
-                    else:
-                        accelerators.append(self.loader(config))
-            except Exception:
-                for loaded_accelerator in accelerators:
-                    release_accelerator(loaded_accelerator)
-                raise
+    def _size_of(self, config: ModelConfig) -> int:
+        return self.residency.size_of(config.repositories) * config.replicas
+
+    def _reserve(self, config: ModelConfig, size: int) -> tuple[bool, list[LoadedModel]]:
+        """Claim room for a load, detaching idle models. Requires the manager lock."""
+        residents = [
+            Resident(key, entry.size_bytes, entry.last_used_at, entry.scheduler.is_idle())
+            for key, entry in self._models.items()
+        ] + [
+            Resident(key, load.size_bytes, load.started_at, False)
+            for key, load in self._loading.items()
+        ]
+        placement = self.residency.place(residents, size)
+        if not placement.fits:
+            return False, []
+        detached = [self._detach_idle(key) for key in placement.evict]
+        evicted = [entry for entry in detached if entry is not None]
+        if len(evicted) < len(detached):
+            return False, evicted  # One became busy in the meantime; choose again.
+        self._loading[config] = PendingLoad(size, self.clock())
+        return True, evicted
+
+    def _detach_idle(self, config: ModelConfig) -> Optional[LoadedModel]:
+        """Remove a model nobody is using. The caller must release it."""
+        entry = self._models[config]
+        if not entry.lock.acquire(blocking=False):
+            return None
+        try:
+            if not entry.scheduler.try_close_idle():
+                return None
+            return self._models.pop(config)
+        finally:
+            entry.lock.release()
+
+    def _release(self, entries: Iterable[LoadedModel]) -> None:
+        for entry in entries:
+            with entry.lock:
+                release_entry_accelerators(entry)
+
+    def _load(
+        self, config: ModelConfig, ttl: float, started: float, evicted: list[LoadedModel]
+    ) -> tuple[LoadedModel, float]:
+        pending = self._loading[config]
+        try:
+            self._release(evicted)
+            accelerators = self._load_accelerators(config)
             finished = self.clock()
-            load_duration = max(0.0, finished - started)
             entry = LoadedModel(
                 config=config,
                 accelerator=accelerators[0],
                 loaded_at=finished,
                 last_used_at=finished,
                 keep_alive=ttl,
-                load_duration_s=load_duration,
+                load_duration_s=max(0.0, finished - started),
                 replica_accelerators=tuple(accelerators),
                 max_queue=self.max_queue,
                 queue_timeout=self.queue_timeout,
+                # The size was unknown beforehand if loading downloaded the model.
+                size_bytes=pending.size_bytes or self._size_of(config),
             )
-            self._models[config] = entry
-            return entry, load_duration
+            with self._lock:
+                closing = self._closing
+                if not closing:
+                    self._models[config] = entry
+            if closing:
+                self._release([entry])
+                raise RequestAdmissionError(
+                    "server is shutting down", reason="server_unavailable"
+                )
+            return entry, entry.load_duration_s
+        except BaseException as exc:
+            pending.error = exc
+            raise
+        finally:
+            with self._lock:
+                del self._loading[config]
+            pending.done.set()
+
+    def _load_accelerators(self, config: ModelConfig) -> list[Any]:
+        accelerators: list[Any] = []
+        try:
+            for replica_index in range(config.replicas):
+                if self.thread_bound_mlx and config.backend == "mlx":
+                    accelerators.append(
+                        BatchedAccelerator(
+                            lambda: self.loader(config),
+                            max_batch=self.max_batch,
+                            worker_name=f"machboost-{replica_index}",
+                        )
+                    )
+                else:
+                    accelerators.append(self.loader(config))
+        except Exception:
+            for loaded_accelerator in accelerators:
+                release_accelerator(loaded_accelerator)
+            raise
+        return accelerators
 
     def warm(self, entry: LoadedModel) -> tuple[float, bool]:
         if not self._reserve_warmup(entry):
@@ -704,6 +898,7 @@ class RuntimeManager:
                 entry.last_used_at = finished
         return duration, True
 
+    @retry_when_evicted
     def chat(
         self,
         model: str,
@@ -719,7 +914,13 @@ class RuntimeManager:
     ) -> GenerationResult:
         check_cancelled(cancel_event)
         options = dict(options or {})
-        entry, load_duration = self.get_or_load(model, options=options, keep_alive=keep_alive)
+        access = request_access(options)
+        check_options(options, access)
+        messages = request_messages(messages, access, self.image_fetcher)
+        entry, load_duration = self.get_or_load(
+            model, options=options, keep_alive=keep_alive, cancel_event=cancel_event
+        )
+        context = request_context(context, options, access, backend=entry.config.backend)
         check_cancelled(cancel_event)
         max_tokens = int(options.get("num_predict", options.get("max_tokens", 128)))
         started = self.clock()
@@ -870,7 +1071,10 @@ class RuntimeManager:
                 if options.get("_tools"):
                     chat_kwargs["tools"] = options["_tools"]
                 text, stats = run_batched(
-                    accelerator.generate_chat, runtime_messages, **chat_kwargs, **batch_options
+                    with_request_settings(accelerator, options).generate_chat,
+                    runtime_messages,
+                    **chat_kwargs,
+                    **batch_options,
                 )
             if options.get("_format") is not None:
                 validate_structured_output(text, options["_format"])
@@ -925,6 +1129,7 @@ class RuntimeManager:
             done_reason=generation_done_reason(stats, max_tokens),
         )
 
+    @retry_when_evicted
     def generate(
         self,
         model: str,
@@ -941,7 +1146,13 @@ class RuntimeManager:
     ) -> GenerationResult:
         check_cancelled(cancel_event)
         options = dict(options or {})
-        entry, load_duration = self.get_or_load(model, options=options, keep_alive=keep_alive)
+        access = request_access(options)
+        check_options(options, access)
+        images = request_images(images, access, self.image_fetcher)
+        entry, load_duration = self.get_or_load(
+            model, options=options, keep_alive=keep_alive, cancel_event=cancel_event
+        )
+        context = request_context(context, options, access, backend=entry.config.backend)
         check_cancelled(cancel_event)
         max_tokens = int(options.get("num_predict", options.get("max_tokens", 128)))
         started = self.clock()
@@ -1063,7 +1274,10 @@ class RuntimeManager:
                 if generation_options:
                     generate_kwargs["generation_options"] = generation_options
                 text, stats = run_batched(
-                    accelerator.generate, runtime_prompt, **generate_kwargs, **batch_options
+                    with_request_settings(accelerator, options).generate,
+                    runtime_prompt,
+                    **generate_kwargs,
+                    **batch_options,
                 )
             if options.get("_format") is not None:
                 validate_structured_output(text, options["_format"])
@@ -1118,6 +1332,7 @@ class RuntimeManager:
             done_reason=generation_done_reason(stats, max_tokens),
         )
 
+    @retry_when_evicted
     def embed(
         self,
         model: str,
@@ -1125,15 +1340,17 @@ class RuntimeManager:
         *,
         options: Optional[dict[str, Any]] = None,
         keep_alive: Any = None,
+        cancel_event: Optional[threading.Event] = None,
     ) -> dict[str, Any]:
         options = dict(options or {})
         entry, load_duration = self.get_or_load(
-            model, options=options, keep_alive=keep_alive
+            model, options=options, keep_alive=keep_alive, cancel_event=cancel_event
         )
         started = self.clock()
         with entry.scheduler.slot(
             tenant_key=_optional_string(options.get("_tenant_key")),
             timeout=_optional_float(options.get("queue_timeout")),
+            cancel_event=cancel_event,
         ) as lease:
             accelerator = lease.resource
             service = getattr(accelerator, "service", None)
@@ -1283,18 +1500,38 @@ class RuntimeManager:
             "repositories": list(repositories),
         }
 
-    def stop(self, model: Optional[str] = None) -> int:
+    def stop(self, model: Optional[str] = None, *, timeout: Optional[float] = None) -> int:
+        """Unload models once their requests finish, or give up after a timeout."""
         targets = model_targets(model) if model else None
+        deadline = None if timeout is None else time.monotonic() + timeout
+
+        def remaining() -> Optional[float]:
+            return None if deadline is None else max(0.0, deadline - time.monotonic())
+
+        with self._lock:
+            loads = [
+                load
+                for config, load in self._loading.items()
+                if targets is None or config.model in targets
+            ]
+        for load in loads:
+            load.done.wait(remaining())
         with self._lock:
             configs = [
                 config for config in self._models if targets is None or config.model in targets
             ]
             entries = [self._models.pop(config) for config in configs]
         for entry in entries:
-            entry.scheduler.close(wait=True)
-            with entry.lock:
-                release_entry_accelerators(entry)
+            if entry.scheduler.close(wait=True, timeout=remaining()):
+                self._release([entry])
         return len(entries)
+
+    def shutdown(self) -> int:
+        """Cancel running requests and unload, without waiting on a stuck client."""
+        with self._lock:
+            self._closing = True
+        self.operations.cancel_all()
+        return self.stop(timeout=self.shutdown_timeout)
 
     def delete_model_weights(self, model: str) -> dict[str, Any]:
         targets = set(model_repositories(model))
@@ -1334,22 +1571,15 @@ class RuntimeManager:
 
     def evict_expired(self) -> int:
         now = self.clock()
-        entries: list[LoadedModel] = []
         with self._lock:
-            for config, entry in list(self._models.items()):
-                if entry.expires_at is None or entry.expires_at > now:
-                    continue
-                if not entry.lock.acquire(blocking=False):
-                    continue
-                if not entry.scheduler.try_close_idle():
-                    entry.lock.release()
-                    continue
-                entries.append(self._models.pop(config))
-        for entry in entries:
-            try:
-                release_entry_accelerators(entry)
-            finally:
-                entry.lock.release()
+            expired = [
+                config
+                for config, entry in self._models.items()
+                if entry.expires_at is not None and entry.expires_at <= now
+            ]
+            detached = [self._detach_idle(config) for config in expired]
+        entries = [entry for entry in detached if entry is not None]
+        self._release(entries)
         return len(entries)
 
     def ps(self) -> list[dict[str, Any]]:
@@ -1384,7 +1614,7 @@ class RuntimeManager:
         }
 
     def close(self) -> None:
-        self.stop()
+        self.shutdown()
 
 
 def validate_replicas(value: Any) -> int:
@@ -1406,29 +1636,45 @@ def model_config(
         if resolution.backend.endswith("-vlm")
         else validate_replicas(replicas)
     )
-    paths = options.get("context_paths") or options.get("context") or ()
-    if isinstance(paths, str):
-        paths = (paths,)
+    settings = draft_settings(options)
+    is_dflash = resolution.backend == "dflash"
     return ModelConfig(
         model=resolution.model,
         backend=resolution.backend,
-        context_paths=tuple(str(path) for path in paths),
         max_context_chars=int(options.get("max_context_chars", 200_000)),
+        ngram=settings.ngram,
+        max_draft_tokens=settings.max_draft_tokens,
+        candidate_limit=settings.candidate_limit,
+        reentry_probe_tokens=settings.reentry_probe_tokens,
+        boost_enabled=settings.boost_enabled,
+        device=str(options.get("device", "auto")) if resolution.backend == "hf" else "auto",
+        local_files_only=bool(options.get("local_files_only", False)),
+        cache_enabled=bool(settings.cache_enabled),
+        lazy=bool(options.get("lazy", False)),
+        vision_cache_size=max(1, int(options.get("vision_cache_size", 20))),
+        replicas=effective_replicas,
+        draft_model=_optional_string(options.get("draft_model")) if is_dflash else None,
+        draft_quant=_optional_string(options.get("draft_quant")) if is_dflash else None,
+        verify_mode=str(options.get("verify_mode", "adaptive")) if is_dflash else "adaptive",
+    )
+
+
+def draft_settings(options: dict[str, Any]) -> DraftSettings:
+    return DraftSettings(
         ngram=int(options.get("ngram", 2)),
         max_draft_tokens=int(options.get("max_draft_tokens", 8)),
         candidate_limit=max(1, int(options.get("candidate_limit", 1))),
         reentry_probe_tokens=max(0, int(options.get("reentry_probe_tokens", 0))),
         boost_enabled=not bool(options.get("no_boost", False)),
-        device=str(options.get("device", "auto")),
-        local_files_only=bool(options.get("local_files_only", False)),
         cache_enabled=not bool(options.get("strict", False)),
-        lazy=bool(options.get("lazy", False)),
-        vision_cache_size=max(1, int(options.get("vision_cache_size", 20))),
-        replicas=effective_replicas,
-        draft_model=_optional_string(options.get("draft_model")),
-        draft_quant=_optional_string(options.get("draft_quant")),
-        verify_mode=str(options.get("verify_mode", "adaptive")),
     )
+
+
+def with_request_settings(accelerator: Any, options: dict[str, Any]) -> Any:
+    """Apply settings that vary by request without loading the model again."""
+    if isinstance(accelerator, (Accelerator, BatchedAccelerator)):
+        return accelerator.with_settings(draft_settings(options))
+    return accelerator
 
 
 def load_accelerator(config: ModelConfig) -> Accelerator:
@@ -1802,7 +2048,12 @@ class MachBoostHTTPServer(ThreadingHTTPServer):
         provider_store: Optional[ProviderStore] = None,
         model_store: Optional[ModelStore] = None,
         extension_store: Optional[ExtensionStore] = None,
+        request_guard: Optional[RequestGuard] = None,
+        limits: Optional[HTTPLimits] = None,
+        disconnects: Optional[DisconnectWatcher] = None,
     ) -> None:
+        self.request_guard = request_guard or AllowlistRequestGuard.from_environment()
+        self.limits = limits or HTTPLimits.from_environment()
         self.manager = manager or RuntimeManager(
             default_keep_alive=-1.0 if team_store is not None else DEFAULT_KEEP_ALIVE
         )
@@ -1827,7 +2078,9 @@ class MachBoostHTTPServer(ThreadingHTTPServer):
         self.team_admission = TeamAdmissionController()
         if self.require_auth and not self.api_token:
             raise ValueError("secured serving requires MACHBOOST_API_TOKEN")
+        self.connections = ConnectionLimiter(usable_connections(self.limits.max_connections))
         super().__init__(server_address, MachBoostRequestHandler)
+        self.disconnects = disconnects or PollingDisconnectWatcher(self.limits)
         self._reaper_stop = threading.Event()
         self._reaper = threading.Thread(
             target=self._reap_expired_models,
@@ -1840,7 +2093,29 @@ class MachBoostHTTPServer(ThreadingHTTPServer):
         while not self._reaper_stop.wait(1.0):
             self.manager.evict_expired()
 
+    def process_request(self, request: Any, client_address: Any) -> None:
+        if not self.connections.acquire(request):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self.connections.release()
+            raise
+
+    def process_request_thread(self, request: Any, client_address: Any) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.connections.release()
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        # Clients leave mid-response routinely; that is not a server error.
+        if not is_disconnect(sys.exc_info()[1]):
+            super().handle_error(request, client_address)
+
     def server_close(self) -> None:
+        self.disconnects.close()
         self._reaper_stop.set()
         self._reaper.join(timeout=2.0)
         self.manager.close()
@@ -1859,13 +2134,26 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = f"MachBoost/{__version__}"
 
+    def setup(self) -> None:
+        super().setup()
+        limits = self.server.limits  # type: ignore[attr-defined]
+        self.rfile.close()
+        self.rfile = io.BufferedReader(RequestReader(self.connection, limits))
+        self.wfile = ResponseWriter(self.connection, limits)
+
     @property
     def runtime(self) -> RuntimeManager:
         return self.server.manager  # type: ignore[attr-defined]
 
     @property
-    def workspaces(self) -> WorkspaceStore:
-        return self.server.workspace_store  # type: ignore[attr-defined]
+    def workspaces(self) -> WorkspaceStore | PrincipalWorkspaces:
+        store = self.server.workspace_store  # type: ignore[attr-defined]
+        if self.principal.kind == "admin":
+            return store
+        return PrincipalWorkspaces(store, self.principal)
+
+    def visible_models(self) -> list[dict[str, Any]]:
+        return visible_models(self.runtime.ps(), self.principal)
 
     @property
     def teams(self) -> Optional[TeamStore]:
@@ -2077,21 +2365,27 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
             route = {"mode": route}
         if not isinstance(route, dict):
             raise ValueError("machboost.route must be an object or mode string")
+        provider_model = str(route.get("model") or "").strip() or None
+        require_inference(self.principal, provider_model)
         return (
             str(route.get("mode") or "local_only").strip().lower(),
             str(route.get("provider_id") or "").strip() or None,
-            str(route.get("model") or "").strip() or None,
+            provider_model,
         )
 
     def resolve_local_model(
-        self, model: str, options: dict[str, Any]
+        self, model: str, options: dict[str, Any], *, inference: bool = True
     ) -> tuple[str, dict[str, Any], Optional[StoredModel]]:
+        if inference:
+            require_inference(self.principal, model)
+        else:
+            require_models(self.principal, model)
         source, stored = self.models.resolve(model)
-        return (
-            source,
-            apply_stored_model(stored, options) if stored is not None else options,
-            stored,
-        )
+        if stored is not None:
+            options = apply_stored_model(stored, options)
+        # Assigned last, so neither the client nor a stored model can supply it.
+        options[ACCESS_OPTION] = PrincipalAccess.for_principal(self.principal)
+        return source, options, stored
 
     def apply_skill_instructions(
         self,
@@ -2121,7 +2415,7 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
         rows = ollama_model_rows(
             catalog_rows(),
             self.models.list(),
-            self.runtime.ps(),
+            self.visible_models(),
         )
         names: list[str] = []
         seen_targets: set[tuple[str, str]] = set()
@@ -2340,6 +2634,18 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
         )
 
     def do_GET(self) -> None:
+        try:
+            self.route_get()
+        except (BrokenPipeError, ConnectionResetError):
+            return
+        except TeamAccessError as exc:
+            self.send_error_json(exc.status, str(exc), code=exc.reason)
+        except (RuntimeError, TypeError, ValueError) as exc:
+            self.send_error_json(400, str(exc))
+        except Exception as exc:
+            self.send_error_json(500, f"server error: {exc}")
+
+    def route_get(self) -> None:
         parsed = urlparse(self.path)
         path = parsed.path
         status = {
@@ -2380,7 +2686,7 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
             ]
             loaded = [
                 row
-                for row in self.runtime.ps()
+                for row in self.visible_models()
                 if self.principal.permits_model(
                     str(row.get("requested_model") or row.get("model") or "")
                 )
@@ -2456,12 +2762,12 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
                     **self.teams.status(),
                     **self.server.team_admission.snapshot(),  # type: ignore[attr-defined]
                 }
-            self.send_json(metrics)
+            self.send_json(visible_metrics(metrics, self.principal))
             return
         if path == "/api/ps":
             if not self.require_scope("models:read"):
                 return
-            self.send_json({"models": self.runtime.ps()})
+            self.send_json({"models": self.visible_models()})
             return
         if path == "/api/workspaces":
             if not self.require_scope("workspaces:read"):
@@ -2565,10 +2871,13 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
                 {
                     "schema": "machboost.extensions.v1",
                     "mcp_servers": [
-                        server.to_dict() for server in self.extensions.list_servers()
+                        server.to_dict(include_connection=self.principal.kind == "admin")
+                        for server in self.extensions.list_servers()
                     ],
                     "skills": [skill.to_dict() for skill in self.extensions.list_skills()],
-                    "gateway_tools": list(MCP_GATEWAY_TOOLS),
+                    "gateway_tools": (
+                        list(MCP_GATEWAY_TOOLS) if self.principal.permits("mcp:call") else []
+                    ),
                 }
             )
             return
@@ -2604,7 +2913,14 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
                 limit=int(_query_value(query, "limit") or 100),
             )
             self.send_json(
-                {"schema": "machboost.memories.v1", "memories": [item.to_dict() for item in records]}
+                {
+                    "schema": "machboost.memories.v1",
+                    "memories": [
+                        item.to_dict()
+                        for item in records
+                        if self.principal.permits_workspace(item.workspace_id)
+                    ],
+                }
             )
             return
         if path == "/api/providers":
@@ -2626,7 +2942,7 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
             models = ollama_model_rows(
                 catalog_rows(),
                 self.models.list(),
-                self.runtime.ps(),
+                self.visible_models(),
             )
             if path == "/v1/models":
                 claude_models = claude_desktop_models(
@@ -2882,7 +3198,7 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
                 self.send_json({"schema": "machboost.mcp-tools.v1", "tools": tools})
                 return
             if path == "/api/mcp/search":
-                if not self.require_scope("inference"):
+                if not self.require_scope("mcp:call"):
                     return
                 tools = self.mcp.search_tools(
                     required_string(payload, "query"),
@@ -2891,7 +3207,7 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
                 self.send_json({"schema": "machboost.mcp-tools.v1", "tools": tools})
                 return
             if path == "/api/mcp/call":
-                if not self.require_scope("inference"):
+                if not self.require_scope("mcp:call"):
                     return
                 arguments = payload.get("arguments") or {}
                 if not isinstance(arguments, dict):
@@ -2934,6 +3250,7 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
                     required_string(payload, "name"),
                     scopes=tuple(payload.get("scopes") or ("inference", "models:read", "workspaces:read")),
                     allowed_models=tuple(payload.get("allowed_models") or ()),
+                    allowed_workspaces=tuple(payload.get("allowed_workspaces") or ()),
                     max_concurrent=int(payload.get("max_concurrent") or 2),
                     requests_per_minute=int(payload.get("requests_per_minute") or 60),
                 )
@@ -3113,7 +3430,7 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
                     return
                 model = required_string(payload, "model", aliases=("name",))
                 runtime_model, options, _ = self.resolve_local_model(
-                    model, dict(payload.get("options") or {})
+                    model, dict(payload.get("options") or {}), inference=False
                 )
                 entry, load_duration = self.runtime.get_or_load(
                     runtime_model,
@@ -3155,7 +3472,7 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
             if path == "/api/shutdown":
                 if self.teams is not None and not self.require_team_admin():
                     return
-                unloaded = self.runtime.stop()
+                unloaded = self.runtime.shutdown()
                 self.send_json({"status": "success", "unloaded": unloaded})
                 threading.Thread(target=self.server.shutdown, daemon=True).start()
                 return
@@ -3165,7 +3482,7 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
                 model = str(payload.get("model") or payload.get("name") or "")
                 source, stored = self.models.resolve(model)
                 resolved_model = resolve_model(source).model
-                matches = [item for item in self.runtime.ps() if item["model"] == resolved_model]
+                matches = [item for item in self.visible_models() if item["model"] == resolved_model]
                 body = {
                     "model": model,
                     "resolved_model": resolved_model,
@@ -3249,6 +3566,7 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
         if not messages:
             keep_alive = payload.get("keep_alive")
             if parse_keep_alive(keep_alive, default=self.runtime.default_keep_alive) == 0:
+                require_permission(self.principal, "models:write")
                 unloaded = self.runtime.stop(runtime_model)
                 self.send_json(
                     {
@@ -3371,11 +3689,17 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
                     ),
                     input_data=messages,
                 ),
-                external=lambda: self.external_chat(
-                    payload,
-                    messages=messages,
-                    provider_id=provider_id,
-                    provider_model=provider_model,
+                external=lambda: self.run_traced_operation(
+                    request_id,
+                    "chat",
+                    model,
+                    lambda cancel_event: self.external_chat(
+                        payload,
+                        messages=messages,
+                        provider_id=provider_id,
+                        provider_model=provider_model,
+                    ),
+                    input_data=messages,
                 ),
             )
             if source == "external":
@@ -3597,11 +3921,18 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
         )
         runtime_model, options, _ = self.resolve_local_model(model, options)
         options["_tenant_key"] = self.principal.id
-        result = self.runtime.embed(
-            runtime_model,
-            inputs,
-            options=options,
-            keep_alive=payload.get("keep_alive"),
+        result = self.run_traced_operation(
+            request_identifier(payload, "embed"),
+            "embed",
+            model,
+            lambda cancel_event: self.runtime.embed(
+                runtime_model,
+                inputs,
+                options=options,
+                keep_alive=payload.get("keep_alive"),
+                cancel_event=cancel_event,
+            ),
+            input_data=inputs,
         )
         if path == "/api/embeddings":
             self.send_json({"embedding": result["embeddings"][0]})
@@ -3637,6 +3968,7 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
         if not prompt and not normalize_image_list(payload.get("images")):
             keep_alive = payload.get("keep_alive")
             if parse_keep_alive(keep_alive, default=self.runtime.default_keep_alive) == 0:
+                require_permission(self.principal, "models:write")
                 unloaded = self.runtime.stop(runtime_model)
                 self.send_json(
                     {
@@ -4590,11 +4922,17 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
                     ),
                     input_data=messages,
                 ),
-                external=lambda: self.external_chat(
-                    payload,
-                    messages=messages,
-                    provider_id=provider_id,
-                    provider_model=provider_model,
+                external=lambda: self.run_traced_operation(
+                    request_id,
+                    "chat",
+                    model,
+                    lambda cancel_event: self.external_chat(
+                        payload,
+                        messages=messages,
+                        provider_id=provider_id,
+                        provider_model=provider_model,
+                    ),
+                    input_data=messages,
                 ),
             )
             if source == "external":
@@ -5057,6 +5395,12 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
         started_at = time.time()
         status = "failed"
         result: Any = None
+
+        def watched(cancel_event: threading.Event) -> Any:
+            disconnects = self.server.disconnects  # type: ignore[attr-defined]
+            with disconnects.watch(self.connection, cancel_event):
+                return callback(cancel_event)
+
         try:
             admission = self.server.team_admission  # type: ignore[attr-defined]
             with admission.slot(self.principal, model):
@@ -5064,7 +5408,7 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
                     request_id,
                     kind,
                     model,
-                    callback,
+                    watched,
                     principal_id=self.principal.id,
                 )
             status = "completed"
@@ -5112,6 +5456,10 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
         evaluator = "deterministic"
         if evaluator_model:
             evaluator = f"local-model:{evaluator_model}"
+            judge_model, judge_options, _ = self.resolve_local_model(
+                evaluator_model,
+                {"max_tokens": 128, "temperature": 0.0, "_tenant_key": self.principal.id},
+            )
             for trace in traces[:20]:
                 output = trace.get("output")
                 if not output:
@@ -5124,7 +5472,7 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
                     )
                     continue
                 judge = self.runtime.chat(
-                    evaluator_model,
+                    judge_model,
                     [
                         {
                             "role": "system",
@@ -5143,7 +5491,7 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
                             ),
                         },
                     ],
-                    options={"max_tokens": 128, "temperature": 0.0, "_tenant_key": self.principal.id},
+                    options=judge_options,
                     keep_alive=payload.get("keep_alive", "10m"),
                 )
                 scores.append(parse_judge_score(trace["id"], judge.text))
@@ -5216,6 +5564,14 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
                     )
                 return True
         if not self.server.require_auth:  # type: ignore[attr-defined]
+            denial = self.server.request_guard.denial(self.headers)  # type: ignore[attr-defined]
+            if denial is not None:
+                self.send_error_json(
+                    403,
+                    f"{denial}; add it to {ALLOWED_ORIGINS_ENV} or send an API token",
+                    code="origin_denied",
+                )
+                return False
             self._principal = TeamPrincipal(
                 id="local",
                 name="Local user",
@@ -5241,7 +5597,14 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
             raise ValueError("request body exceeds permitted size")
         if length <= 0:
             return {}
-        raw = decode_body(self.rfile.read(length), self.headers.get("Content-Encoding", ""))
+        try:
+            body = self.rfile.read(length)
+        except TimeoutError as exc:
+            self.send_error_json(408, "request body was not received in time")
+            raise ConnectionResetError("request body timed out") from exc
+        if len(body) < length:
+            raise ConnectionResetError("client closed before sending the request body")
+        raw = decode_body(body, self.headers.get("Content-Encoding", ""))
         value = json.loads(raw.decode("utf-8"))
         if not isinstance(value, dict):
             raise ValueError("request body must be a JSON object")
@@ -5333,6 +5696,10 @@ def request_identifier(payload: dict[str, Any], prefix: str) -> str:
 
 
 def normalize_messages(messages: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    if not isinstance(messages, (list, tuple)) or not all(
+        isinstance(message, dict) for message in messages
+    ):
+        raise ValueError("messages must be a list of message objects")
     normalized: list[dict[str, Any]] = []
     for message in messages:
         role = str(message.get("role") or "user")
@@ -6776,6 +7143,8 @@ def serve(
     require_auth: bool = False,
     team_store: Optional[TeamStore] = None,
     max_batch: Optional[int] = None,
+    max_models: Optional[int] = None,
+    allowed_origins: Sequence[str] = (),
 ) -> None:
     if manager is None:
         manager = RuntimeManager(
@@ -6786,6 +7155,7 @@ def serve(
             max_queue=max_queue,
             queue_timeout=queue_timeout,
             max_batch=max_batch,
+            residency=MemoryAwareResidency(max_models=max_models),
         )
     server = MachBoostHTTPServer(
         (host, int(port)),
@@ -6793,6 +7163,7 @@ def serve(
         api_token=api_token,
         require_auth=require_auth,
         team_store=team_store,
+        request_guard=AllowlistRequestGuard.from_environment(allowed_origins),
     )
     if ready is not None:
         ready(server)
