@@ -258,6 +258,18 @@ class BatchedAcceleratorTests(unittest.TestCase):
         self.assertEqual([call[2] for call in calls], ["worker", "worker"])
         self.assertEqual(accelerator.service.configured[0]["namespace"], "tenant:a")
 
+    def test_embeddings_run_on_the_model_thread(self):
+        accelerator = self.accelerator()
+        threads = []
+
+        def embed(texts):
+            threads.append(threading.current_thread().name)
+            return [[float(len(text))] for text in texts]
+
+        accelerator.service.embed = embed
+        self.assertEqual(accelerator.embed(["a", "bcd"]), [[1.0], [3.0]])
+        self.assertEqual(threads, ["worker", "worker"])
+
     def test_models_that_cannot_batch_still_serve_one_at_a_time(self):
         def unsupported(service, *, max_batch):
             raise ValueError("cache does not support batching")
