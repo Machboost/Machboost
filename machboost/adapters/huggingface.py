@@ -74,9 +74,12 @@ class HuggingFaceCausalLMService:
 
     def embed(self, texts: Sequence[str]) -> list[list[float]]:
         torch = _torch()
-        layer = getattr(self.model, "get_input_embeddings", lambda: None)()
-        if layer is None:
-            raise ValueError("model does not expose an input embedding layer")
+        # base_model is the network without its token-scoring head.
+        body = getattr(self.model, "base_model", None)
+        if not callable(body):
+            raise ValueError(
+                "this model does not expose hidden states, so it cannot produce embeddings"
+            )
         results: list[list[float]] = []
         with torch.inference_mode():
             for text in texts:
@@ -84,7 +87,13 @@ class HuggingFaceCausalLMService:
                 if not tokens:
                     raise ValueError("embedding input cannot be empty")
                 input_ids = torch.tensor([tokens], dtype=torch.long, device=self.device)
-                pooled = layer(input_ids)[0].mean(dim=0)
+                hidden = getattr(body(input_ids=input_ids), "last_hidden_state", None)
+                if hidden is None:
+                    raise ValueError(
+                        "this model does not return hidden states, so it cannot "
+                        "produce embeddings"
+                    )
+                pooled = hidden[0].float().mean(dim=0)
                 pooled = pooled / pooled.norm(p=2).clamp_min(1e-12)
                 results.append([float(value) for value in pooled.detach().cpu().tolist()])
         return results
