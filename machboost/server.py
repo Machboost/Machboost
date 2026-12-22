@@ -26,6 +26,8 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from . import __version__
 from .accelerator import Accelerator, DraftSettings, render_chat_prompt
+from .bot_api import BotEndpoints, is_bot_path, local_bot_service
+from .bots import BotService
 from .chat_prompt import (
     omit_tool_images,
     structured_tool_arguments,
@@ -2137,6 +2139,7 @@ class MachBoostHTTPServer(ThreadingHTTPServer):
         limits: Optional[HTTPLimits] = None,
         disconnects: Optional[DisconnectWatcher] = None,
         pool: Any = None,
+        bot_service: Optional[BotService] = None,
     ) -> None:
         self.request_guard = request_guard or AllowlistRequestGuard.from_environment()
         self.limits = limits or HTTPLimits.from_environment()
@@ -2170,6 +2173,13 @@ class MachBoostHTTPServer(ThreadingHTTPServer):
         self.pool = pool
         if pool is not None:
             pool.attach(self)
+        self.bots = bot_service or local_bot_service(
+            shared_database or (self.workspace_store.home.parent / "bots.sqlite3"),
+            runtime=self.manager,
+            connectors=self.mcp_connectors,
+            models=self.model_store,
+            teams=self.team_store,
+        )
         self._reaper_stop = threading.Event()
         self._reaper = threading.Thread(
             target=self._reap_expired_models,
@@ -2209,6 +2219,8 @@ class MachBoostHTTPServer(ThreadingHTTPServer):
             self.pool.close()
         self._reaper_stop.set()
         self._reaper.join(timeout=2.0)
+        self.bots.close()
+        self.bots.store.close()
         self.manager.close()
         if self.memory_store is not None:
             self.memory_store.close()
@@ -2982,6 +2994,9 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
                 }
             )
             return
+        if is_bot_path(path):
+            self.handle_bots(path, query=parse_qs(parsed.query))
+            return
         if path == "/api/memory/status":
             if not self.require_scope("workspaces:read"):
                 return
@@ -3191,6 +3206,9 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
                     },
                     status=202 if cancelled else 404,
                 )
+                return
+            if is_bot_path(path):
+                self.handle_bots(path, payload=payload)
                 return
             if path == "/api/memory":
                 if not self.require_scope("workspaces:write"):
@@ -3600,6 +3618,7 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
             if path == "/api/shutdown":
                 if self.teams is not None and not self.require_team_admin():
                     return
+                self.server.bots.close()  # type: ignore[attr-defined]
                 unloaded = self.runtime.shutdown()
                 self.send_json({"status": "success", "unloaded": unloaded})
                 threading.Thread(target=self.server.shutdown, daemon=True).start()
@@ -3680,6 +3699,21 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
         except Exception as exc:
             if not self.wfile.closed:
                 self.send_error_json(500, f"server error: {exc}")
+
+    def handle_bots(
+        self,
+        path: str,
+        *,
+        query: Optional[dict[str, list[str]]] = None,
+        payload: Optional[dict[str, Any]] = None,
+    ) -> None:
+        if not self.require_scope("team:admin"):
+            return
+        endpoints = BotEndpoints(self.server.bots)  # type: ignore[attr-defined]
+        status, body = (
+            endpoints.get(path, query or {}) if payload is None else endpoints.post(path, payload)
+        )
+        self.send_json(body, status=status)
 
     def handle_ollama_chat(self, payload: dict[str, Any]) -> None:
         model = required_string(payload, "model")
@@ -6915,6 +6949,7 @@ def serve(
     )
     if ready is not None:
         ready(server)
+    server.bots.start()
     try:
         server.serve_forever(poll_interval=0.2)
     finally:

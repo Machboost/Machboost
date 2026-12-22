@@ -47,6 +47,9 @@ struct RootView: View {
             }
 #endif
         }
+        .task(id: appState.serverIsRunning) {
+            await appState.bots.poll(every: .seconds(15)) { appState.serverIsRunning ? appState.api : nil }
+        }
         .sheet(isPresented: onboardingBinding) {
             ModelOnboardingView()
         }
@@ -173,6 +176,13 @@ struct RootView: View {
             VStack(alignment: .leading, spacing: 2) {
                 sidebarSectionTitle("Workspace")
                 navigationRow("Apps", symbol: "square.grid.2x2", destination: .apps)
+                navigationRow(
+                    "Bots",
+                    symbol: "sparkles",
+                    trailing: appState.bots.approvals.isEmpty
+                        ? nil : "\(appState.bots.approvals.count) waiting",
+                    destination: .bots
+                )
                 navigationRow("Connections", symbol: "point.3.connected.trianglepath.dotted", destination: .connections)
                 navigationRow("Extensions", symbol: "puzzlepiece.extension", destination: .extensions)
                 navigationRow("Models", symbol: "shippingbox", destination: .models)
@@ -240,10 +250,16 @@ struct RootView: View {
             .padding(.bottom, 4)
     }
 
-    private func navigationRow(_ title: String, symbol: String, destination: SidebarDestination) -> some View {
+    private func navigationRow(
+        _ title: String,
+        symbol: String,
+        trailing: String? = nil,
+        destination: SidebarDestination
+    ) -> some View {
         SidebarRow(
             title: title,
             symbol: symbol,
+            trailing: trailing,
             selected: selection == destination
         ) {
             selection = destination
@@ -272,6 +288,8 @@ struct RootView: View {
             }
         case .apps:
             AppsView()
+        case .bots:
+            BotsView()
         case .connections:
             ConnectionsView()
         case .extensions:
@@ -358,6 +376,7 @@ struct RootView: View {
         }
         switch ProcessInfo.processInfo.environment["MACHBOOST_UI_TEST_DESTINATION"] {
         case "apps": return .apps
+        case "bots": return .bots
         case "connections": return .connections
         case "extensions": return .extensions
         case "models": return .models

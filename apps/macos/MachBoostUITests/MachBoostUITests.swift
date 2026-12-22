@@ -41,6 +41,7 @@ final class MachBoostUITests: XCTestCase {
         }
 
         XCTAssertTrue(app.staticTexts["Chats"].exists)
+        XCTAssertTrue(app.staticTexts["Bots"].exists)
         XCTAssertTrue(app.staticTexts["Connections"].exists)
         XCTAssertTrue(app.staticTexts["Models"].exists)
         XCTAssertTrue(app.staticTexts["Server"].exists)
@@ -609,6 +610,64 @@ final class MachBoostUITests: XCTestCase {
         )
         XCTAssertTrue(app.staticTexts["Telemetry"].exists)
         XCTAssertTrue(app.staticTexts["Disabled"].exists)
+    }
+
+    @MainActor
+    func testBotsOfferExamplesAndCreateOneWithoutAccess() {
+        let app = launchApp(environment: ["MACHBOOST_UI_TEST_DESTINATION": "bots"])
+        XCTAssertTrue(app.staticTexts["Start with an example"].waitForExistence(timeout: 10))
+        XCTAssertTrue(
+            app.staticTexts["Bots run while MachBoost is open and your Mac is awake"].exists
+        )
+
+        app.buttons["Use Morning project brief"].click()
+        let save = app.buttons["save-bot"]
+        XCTAssertTrue(save.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["example-folder"].exists)
+        XCTAssertFalse(save.isEnabled)
+        app.buttons["Cancel"].click()
+
+        let practice = app.buttons["Use Daily practice question"]
+        XCTAssertTrue(practice.waitForHittable(timeout: 5))
+        practice.click()
+        XCTAssertTrue(save.waitForExistence(timeout: 5))
+        XCTAssertTrue(save.waitForHittable(timeout: 5))
+        XCTAssertTrue(save.isEnabled)
+        save.click()
+
+        let bot = app.buttons["bot-Daily practice question"]
+        XCTAssertTrue(bot.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["Start with an example"].exists)
+        bot.click()
+        XCTAssertTrue(app.staticTexts["No file access"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testBotApprovalPauseAndHistory() {
+        let app = launchApp(environment: [
+            "MACHBOOST_UI_TEST_DESTINATION": "bots",
+            "MACHBOOST_UI_TEST_BOTS": "1",
+        ])
+        let allow = app.buttons["Allow once"]
+        XCTAssertTrue(allow.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Issue triage wants to use add_comment"].exists)
+        XCTAssertTrue(app.staticTexts.containing(
+            NSPredicate(format: "value CONTAINS %@", "Which macOS version")
+        ).firstMatch.exists)
+        allow.click()
+        XCTAssertTrue(allow.waitForNonExistence(timeout: 5))
+
+        app.buttons["bots-pause"].click()
+        XCTAssertTrue(app.buttons["Resume bots"].waitForExistence(timeout: 5))
+
+        app.buttons["bot-Morning project brief"].click()
+        XCTAssertTrue(app.buttons["All bots"].waitForExistence(timeout: 5))
+        let run = app.buttons["bot-run_brief"]
+        XCTAssertTrue(run.waitForExistence(timeout: 5))
+        run.click()
+        XCTAssertTrue(app.staticTexts["Replied"].waitForExistence(timeout: 5))
+        app.buttons["Notes"].click()
+        XCTAssertTrue(app.buttons["Delete note"].waitForExistence(timeout: 5))
     }
 
     @MainActor

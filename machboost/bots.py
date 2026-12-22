@@ -26,7 +26,10 @@ from typing import Any, Callable, ContextManager, Iterator, Optional, Protocol, 
 import uuid
 from zoneinfo import ZoneInfo
 
+from .code_search import candidate_files
 from .coding import MAX_FILE_BYTES, SKIP_DIRECTORIES, CodingWorkspace, coding_tools
+from .scheduler import RequestAdmissionError
+from .team import TeamPrincipal
 
 LOGGER = logging.getLogger(__name__)
 
@@ -74,6 +77,10 @@ class BotToolUnavailable(BotError):
 
 class BotCancelled(RuntimeError):
     """Generation stopped before it completed."""
+
+
+class BotModelBusy(RuntimeError):
+    """The model queue could not take the request. Trying later is safe."""
 
 
 def _payload(cls: type, value: Any) -> dict[str, Any]:
@@ -321,6 +328,7 @@ class BotSettings:
     max_prompt_chars: int = 48_000
     max_tool_output_chars: int = 12_000
     cold_keep_alive: float = 300.0
+    queue_retry_seconds: float = 30.0
     failure_limit: int = 3
     retention_days: int = 30
     max_notes: int = 50
@@ -356,6 +364,7 @@ class BotRun:
     cancel_requested: bool
     scheduled_for: Optional[float]
     queued_at: float
+    not_before: Optional[float]
     started_at: Optional[float]
     finished_at: Optional[float]
     steps: int
@@ -489,7 +498,7 @@ class BotStore(Protocol):
 
     def tokens_since(self, bot_id: str, since: float) -> int: ...
 
-    def park(self, run_id: str) -> None: ...
+    def park(self, run_id: str, *, not_before: Optional[float] = None) -> None: ...
 
     def finish(
         self,
@@ -606,6 +615,7 @@ class SQLiteBotStore:
                     cancel_requested INTEGER NOT NULL DEFAULT 0,
                     scheduled_for REAL,
                     queued_at REAL NOT NULL,
+                    not_before REAL,
                     started_at REAL,
                     finished_at REAL,
                     steps INTEGER NOT NULL DEFAULT 0,
@@ -820,12 +830,14 @@ class SQLiteBotStore:
                 row = self._connection.execute(
                     """
                     SELECT id FROM bot_runs AS run
-                    WHERE state = 'queued' OR (state = 'waiting_approval' AND NOT EXISTS (
+                    WHERE (state = 'queued' AND COALESCE(not_before, 0) <= ?)
+                    OR (state = 'waiting_approval' AND NOT EXISTS (
                         SELECT 1 FROM bot_approvals
                         WHERE run_id = run.id AND state = 'pending'
                     ))
                     ORDER BY queued_at, rowid LIMIT 1
-                    """
+                    """,
+                    (now,),
                 ).fetchone()
                 if row is None:
                     return None
@@ -971,11 +983,12 @@ class SQLiteBotStore:
         )
         return int(row["total"])
 
-    def park(self, run_id: str) -> None:
+    def park(self, run_id: str, *, not_before: Optional[float] = None) -> None:
         with self._lock, self._connection:
             self._connection.execute(
-                "UPDATE bot_runs SET state = 'queued' WHERE id = ? AND state = 'running'",
-                (run_id,),
+                "UPDATE bot_runs SET state = 'queued', not_before = ? "
+                "WHERE id = ? AND state = 'running'",
+                (not_before, run_id),
             )
 
     def finish(
@@ -1431,15 +1444,14 @@ class GrantedBotTools:
     def _search(
         self, root: Path, arguments: dict[str, Any], cancel_event: threading.Event
     ) -> str:
-        # Not CodingWorkspace.search_code: its fallback follows symlinked files, and
-        # a hostile regular expression would stall the whole server.
+        # Literal text only: an unattended bot must not supply regular expressions.
         query = _text(arguments.get("query"), "query")
         base = (root / str(arguments.get("path") or ".")).resolve()
         if not base.is_relative_to(root):
             raise ValueError("path is outside the selected folder")
         deadline = self.clock() + self.store.settings().tool_timeout_seconds
         rows: list[str] = []
-        for path in _files(base):
+        for path in candidate_files(base, tuple(SKIP_DIRECTORIES)):
             if cancel_event.is_set() or self.clock() >= deadline:
                 rows.append("... search stopped early")
                 break
@@ -1460,16 +1472,6 @@ class GrantedBotTools:
                 rows[MAX_SEARCH_MATCHES:] = ["... more matches omitted"]
                 break
         return "\n".join(rows) or "No matches."
-
-
-def _files(base: Path) -> Iterator[Path]:
-    if base.is_file():
-        yield base
-        return
-    for current, directories, names in os.walk(base):
-        directories[:] = sorted(name for name in directories if name not in SKIP_DIRECTORIES)
-        for name in sorted(names):
-            yield Path(current) / name
 
 
 def _fingerprint(server: Any, spec: dict[str, Any]) -> str:
@@ -1614,11 +1616,17 @@ class RuntimeBotModel:
     """Generate on the resident runtime under the bot's own principal."""
 
     def __init__(
-        self, runtime: Any, settings: Callable[[], BotSettings], *, models: Any = None
+        self,
+        runtime: Any,
+        settings: Callable[[], BotSettings],
+        *,
+        models: Any = None,
+        teams: Any = None,
     ) -> None:
         self.runtime = runtime
         self.settings = settings
         self.models = models
+        self.teams = teams
 
     def complete(
         self,
@@ -1654,21 +1662,66 @@ class RuntimeBotModel:
                 cancel_event=stopped,
             )
 
+        request_id = f"bot-{uuid.uuid4().hex}"
+        started_at = time.time()
+        status, result = "failed", None
         try:
             result = self.runtime.run_operation(
-                f"bot-{uuid.uuid4().hex}", "chat", bot.model, generate, principal_id=principal
+                request_id, "chat", bot.model, generate, principal_id=principal
             )
+            status = "completed"
         except Exception as exc:
             # Backends report cancellation with different exception types.
             if stopped.is_set():
+                status = "cancelled"
                 raise BotCancelled("generation was stopped") from exc
+            if isinstance(exc, RequestAdmissionError):
+                raise BotModelBusy(str(exc)) from exc
             raise
+        finally:
+            self._trace(bot, request_id, status, started_at, messages, result)
         content, calls = result_content_and_tool_calls(result)
         return BotReply(
             content=content,
             tool_calls=tuple(calls),
             tokens=int((result.stats or {}).get("generated_tokens") or 0),
             truncated=result.done_reason == "length",
+        )
+
+    def _trace(
+        self,
+        bot: BotConfig,
+        request_id: str,
+        status: str,
+        started_at: float,
+        messages: Sequence[dict[str, Any]],
+        result: Any,
+    ) -> None:
+        if self.teams is None:
+            return
+        stats = getattr(result, "stats", None) or {}
+        self.teams.record_trace(
+            request_id=request_id,
+            principal=TeamPrincipal(
+                id=f"{BOT_PRINCIPAL_PREFIX}{bot.id}",
+                name=bot.name,
+                scopes=("inference",),
+                allowed_models=(bot.model,),
+                max_concurrent=1,
+                requests_per_minute=0,
+                kind="bot",
+            ),
+            endpoint="/api/bots/run",
+            model=bot.model,
+            status=status,
+            started_at=started_at,
+            finished_at=time.time(),
+            prompt_tokens=int(stats.get("prompt_tokens") or 0),
+            completion_tokens=int(stats.get("generated_tokens") or 0),
+            time_to_first_token_s=getattr(result, "time_to_first_token_s", None),
+            input_data=list(messages),
+            output_text=getattr(result, "text", None),
+            metadata={"kind": "bot"},
         )
 
     def _resolve(self, name: str) -> tuple[str, dict[str, Any]]:
@@ -2048,9 +2101,12 @@ class BotService:
                     )
                 finally:
                     preempted = lease.preempted
-                    # Giving way to a chat should not use up the bot's own time.
-                    if not preempted:
-                        self.store.add_active(run.id, self.clock() - started)
+                # Only finished attempts count: giving way or queueing is not the bot's doing.
+                self.store.add_active(run.id, self.clock() - started)
+        except BotModelBusy:
+            retry = self.wall_clock() + self.store.settings().queue_retry_seconds
+            self.store.park(run.id, not_before=retry)
+            return False
         except BotCancelled:
             if preempted or stop.is_set():
                 return True

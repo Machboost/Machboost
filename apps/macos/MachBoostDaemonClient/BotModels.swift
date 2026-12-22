@@ -1,0 +1,468 @@
+import Foundation
+
+public struct BotSchedule: Codable, Equatable, Sendable {
+    public enum Kind: String, Codable, CaseIterable, Sendable {
+        case manual, interval, daily
+    }
+
+    public var kind: Kind
+    public var everySeconds: Int?
+    public var at: String?
+    /// Monday is 0.
+    public var weekdays: [Int]
+    public var timezone: String?
+
+    public init(
+        kind: Kind = .manual,
+        everySeconds: Int? = nil,
+        at: String? = nil,
+        weekdays: [Int] = Array(0 ... 6),
+        timezone: String? = nil
+    ) {
+        self.kind = kind
+        self.everySeconds = everySeconds
+        self.at = at
+        self.weekdays = weekdays
+        self.timezone = timezone
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case kind, at, weekdays, timezone
+        case everySeconds = "every_seconds"
+    }
+}
+
+public struct BotToolGrant: Codable, Equatable, Sendable {
+    public let serverID: String
+    public let tool: String
+    public let effect: String
+    public let mode: String
+    public let fingerprint: String
+
+    public init(serverID: String, tool: String, effect: String, mode: String, fingerprint: String) {
+        self.serverID = serverID
+        self.tool = tool
+        self.effect = effect
+        self.mode = mode
+        self.fingerprint = fingerprint
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case tool, effect, mode, fingerprint
+        case serverID = "server_id"
+    }
+}
+
+public struct BotBudget: Codable, Equatable, Sendable {
+    public var maxSteps: Int
+    public var maxToolCalls: Int
+    public var maxTokensPerStep: Int
+    public var maxTokensPerRun: Int
+    public var maxTokensPerDay: Int
+    public var maxActiveSeconds: Int
+
+    public init(
+        maxSteps: Int,
+        maxToolCalls: Int,
+        maxTokensPerStep: Int,
+        maxTokensPerRun: Int,
+        maxTokensPerDay: Int,
+        maxActiveSeconds: Int
+    ) {
+        self.maxSteps = maxSteps
+        self.maxToolCalls = maxToolCalls
+        self.maxTokensPerStep = maxTokensPerStep
+        self.maxTokensPerRun = maxTokensPerRun
+        self.maxTokensPerDay = maxTokensPerDay
+        self.maxActiveSeconds = maxActiveSeconds
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case maxSteps = "max_steps"
+        case maxToolCalls = "max_tool_calls"
+        case maxTokensPerStep = "max_tokens_per_step"
+        case maxTokensPerRun = "max_tokens_per_run"
+        case maxTokensPerDay = "max_tokens_per_day"
+        case maxActiveSeconds = "max_active_seconds"
+    }
+}
+
+/// What the editor sends. A missing budget leaves the server's limits alone.
+public struct BotDraft: Encodable, Equatable, Sendable {
+    public var id: String?
+    public var name: String
+    public var instructions: String
+    public var model: String
+    public var enabled: Bool
+    public var schedule: BotSchedule
+    public var grants: [BotToolGrant]
+    public var fileRoot: String?
+    public var budget: BotBudget?
+
+    public init(
+        id: String? = nil,
+        name: String = "",
+        instructions: String = "",
+        model: String = "",
+        enabled: Bool = true,
+        schedule: BotSchedule = BotSchedule(),
+        grants: [BotToolGrant] = [],
+        fileRoot: String? = nil,
+        budget: BotBudget? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.instructions = instructions
+        self.model = model
+        self.enabled = enabled
+        self.schedule = schedule
+        self.grants = grants
+        self.fileRoot = fileRoot
+        self.budget = budget
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, instructions, model, enabled, schedule, grants, budget
+        case fileRoot = "file_root"
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeIfPresent(id, forKey: .id)
+        try container.encode(name, forKey: .name)
+        try container.encode(instructions, forKey: .instructions)
+        try container.encode(model, forKey: .model)
+        try container.encode(enabled, forKey: .enabled)
+        try container.encode(schedule, forKey: .schedule)
+        try container.encode(grants, forKey: .grants)
+        // An omitted key would keep the bot's access to its previous folder.
+        try container.encode(fileRoot, forKey: .fileRoot)
+        try container.encodeIfPresent(budget, forKey: .budget)
+    }
+}
+
+public struct BotRun: Codable, Equatable, Identifiable, Sendable {
+    public enum State: String, Codable, Sendable {
+        case queued, running, succeeded, failed, cancelled, interrupted
+        case waitingApproval = "waiting_approval"
+        case budgetExceeded = "budget_exceeded"
+
+        public var isActive: Bool {
+            self == .queued || self == .running || self == .waitingApproval
+        }
+    }
+
+    public let id: String
+    public let botID: String
+    public let trigger: String
+    public let state: State
+    public let queuedAt: Double
+    public let startedAt: Double?
+    public let finishedAt: Double?
+    public let steps: Int
+    public let toolCalls: Int
+    public let tokens: Int
+    public let result: String?
+    public let error: String?
+
+    public init(
+        id: String,
+        botID: String,
+        trigger: String,
+        state: State,
+        queuedAt: Double,
+        startedAt: Double? = nil,
+        finishedAt: Double? = nil,
+        steps: Int = 0,
+        toolCalls: Int = 0,
+        tokens: Int = 0,
+        result: String? = nil,
+        error: String? = nil
+    ) {
+        self.id = id
+        self.botID = botID
+        self.trigger = trigger
+        self.state = state
+        self.queuedAt = queuedAt
+        self.startedAt = startedAt
+        self.finishedAt = finishedAt
+        self.steps = steps
+        self.toolCalls = toolCalls
+        self.tokens = tokens
+        self.result = result
+        self.error = error
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, trigger, state, steps, tokens, result, error
+        case botID = "bot_id"
+        case queuedAt = "queued_at"
+        case startedAt = "started_at"
+        case finishedAt = "finished_at"
+        case toolCalls = "tool_calls"
+    }
+}
+
+public struct BotStatus: Codable, Equatable, Sendable {
+    public let nextRunAt: Double?
+    public let failures: Int
+    public let disabledReason: String?
+    public let lastRun: BotRun?
+
+    public init(
+        nextRunAt: Double? = nil,
+        failures: Int = 0,
+        disabledReason: String? = nil,
+        lastRun: BotRun? = nil
+    ) {
+        self.nextRunAt = nextRunAt
+        self.failures = failures
+        self.disabledReason = disabledReason
+        self.lastRun = lastRun
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case failures
+        case nextRunAt = "next_run_at"
+        case disabledReason = "disabled_reason"
+        case lastRun = "last_run"
+    }
+}
+
+public struct BotSummary: Decodable, Equatable, Identifiable, Sendable {
+    public let id: String
+    public let name: String
+    public let instructions: String
+    public let model: String
+    public let enabled: Bool
+    public let schedule: BotSchedule
+    public let grants: [BotToolGrant]
+    public let fileRoot: String?
+    public let budget: BotBudget
+    public let status: BotStatus
+
+    public init(
+        id: String,
+        name: String,
+        instructions: String,
+        model: String,
+        enabled: Bool,
+        schedule: BotSchedule,
+        grants: [BotToolGrant],
+        fileRoot: String?,
+        budget: BotBudget,
+        status: BotStatus
+    ) {
+        self.id = id
+        self.name = name
+        self.instructions = instructions
+        self.model = model
+        self.enabled = enabled
+        self.schedule = schedule
+        self.grants = grants
+        self.fileRoot = fileRoot
+        self.budget = budget
+        self.status = status
+    }
+
+    public var draft: BotDraft {
+        BotDraft(
+            id: id,
+            name: name,
+            instructions: instructions,
+            model: model,
+            enabled: enabled,
+            schedule: schedule,
+            grants: grants,
+            fileRoot: fileRoot,
+            budget: budget
+        )
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, instructions, model, enabled, schedule, grants, budget, status
+        case fileRoot = "file_root"
+    }
+}
+
+public struct BotSettings: Decodable, Equatable, Sendable {
+    public enum InferencePolicy: String, Codable, Sendable {
+        case idle, shared
+    }
+
+    public let inferencePolicy: InferencePolicy
+
+    public init(inferencePolicy: InferencePolicy = .idle) {
+        self.inferencePolicy = inferencePolicy
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case inferencePolicy = "inference_policy"
+    }
+}
+
+public struct BotsOverview: Decodable, Equatable, Sendable {
+    public let bots: [BotSummary]
+    public let running: Bool
+    public let paused: Bool
+    public let pendingApprovals: Int
+    public let settings: BotSettings
+
+    public init(
+        bots: [BotSummary] = [],
+        running: Bool = false,
+        paused: Bool = false,
+        pendingApprovals: Int = 0,
+        settings: BotSettings = BotSettings()
+    ) {
+        self.bots = bots
+        self.running = running
+        self.paused = paused
+        self.pendingApprovals = pendingApprovals
+        self.settings = settings
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case bots, running, paused, settings
+        case pendingApprovals = "pending_approvals"
+    }
+}
+
+public struct BotApproval: Decodable, Equatable, Identifiable, Sendable {
+    public struct Call: Decodable, Equatable, Sendable {
+        public let botID: String
+        public let serverID: String
+        public let tool: String
+        public let arguments: JSONValue
+
+        public init(botID: String, serverID: String, tool: String, arguments: JSONValue) {
+            self.botID = botID
+            self.serverID = serverID
+            self.tool = tool
+            self.arguments = arguments
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case tool, arguments
+            case botID = "bot_id"
+            case serverID = "server_id"
+        }
+    }
+
+    public let id: String
+    public let runID: String
+    public let callHash: String
+    public let expiresAt: Double
+    public let call: Call
+
+    public init(id: String, runID: String, callHash: String, expiresAt: Double, call: Call) {
+        self.id = id
+        self.runID = runID
+        self.callHash = callHash
+        self.expiresAt = expiresAt
+        self.call = call
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, call
+        case runID = "run_id"
+        case callHash = "call_hash"
+        case expiresAt = "expires_at"
+    }
+}
+
+public struct BotStep: Decodable, Equatable, Identifiable, Sendable {
+    public struct Message: Decodable, Equatable, Sendable {
+        public let role: String
+        public let content: String
+        public let name: String?
+        public let toolCalls: [APIToolCall]?
+
+        public init(
+            role: String,
+            content: String,
+            name: String? = nil,
+            toolCalls: [APIToolCall]? = nil
+        ) {
+            self.role = role
+            self.content = content
+            self.name = name
+            self.toolCalls = toolCalls
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case role, content, name
+            case toolCalls = "tool_calls"
+        }
+    }
+
+    public let seq: Int
+    public let state: String
+    public let message: Message
+    public var id: Int { seq }
+
+    public init(seq: Int, state: String, message: Message) {
+        self.seq = seq
+        self.state = state
+        self.message = message
+    }
+}
+
+public struct BotRunDetail: Decodable, Equatable, Sendable {
+    public let run: BotRun
+    public let steps: [BotStep]
+
+    public init(run: BotRun, steps: [BotStep]) {
+        self.run = run
+        self.steps = steps
+    }
+}
+
+public struct BotNote: Decodable, Equatable, Identifiable, Sendable {
+    public let id: String
+    public let content: String
+
+    public init(id: String, content: String) {
+        self.id = id
+        self.content = content
+    }
+}
+
+public struct BotTool: Decodable, Equatable, Identifiable, Sendable {
+    public let serverID: String
+    public let serverName: String
+    public let tool: String
+    public let description: String?
+    public let fingerprint: String
+    public var id: String { "\(serverID)/\(tool)" }
+
+    public init(
+        serverID: String,
+        serverName: String,
+        tool: String,
+        description: String?,
+        fingerprint: String
+    ) {
+        self.serverID = serverID
+        self.serverName = serverName
+        self.tool = tool
+        self.description = description
+        self.fingerprint = fingerprint
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case tool, description, fingerprint
+        case serverID = "server_id"
+        case serverName = "server_name"
+    }
+}
+
+public struct BotToolsResponse: Decodable, Equatable, Sendable {
+    public let tools: [BotTool]
+    public let errors: [String: String]
+
+    public init(tools: [BotTool] = [], errors: [String: String] = [:]) {
+        self.tools = tools
+        self.errors = errors
+    }
+}

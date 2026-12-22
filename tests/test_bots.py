@@ -18,6 +18,7 @@ from machboost.bots import (
     BotCancelled,
     BotConfig,
     BotConflict,
+    BotModelBusy,
     BotNotFound,
     BotReply,
     BotSchedule,
@@ -32,6 +33,8 @@ from machboost.bots import (
     interactive_activity,
 )
 from machboost.extensions import ExtensionStore
+from machboost.scheduler import RequestAdmissionError
+from machboost.team import TeamStore
 
 WAIT_SECONDS = 10.0
 
@@ -938,6 +941,22 @@ class ConcurrencyTests(BotTestCase):
         self.model.replies = [cancelled]
         self.assertEqual(self.run_bot(self.bot()).state, "cancelled")
 
+    def test_full_model_queue_is_retried_later_without_counting_against_the_bot(self) -> None:
+        bot = self.bot()
+
+        def busy(_cancel):
+            self.clock.advance(50)
+            raise BotModelBusy("model request queue is full")
+
+        self.model.replies = [busy, BotReply("Finished.")]
+        run = self.run_bot(bot)
+
+        self.assertEqual((run.state, run.active_seconds), ("queued", 0.0))
+        self.assertIsNone(self.service.run_next())
+        self.wall.advance(self.store.settings().queue_retry_seconds)
+        self.assertEqual(self.service.run_next().state, "succeeded")
+        self.assertEqual(self.store.status(bot.id)["failures"], 0)
+
     def test_several_bots_generate_at_once_up_to_the_cap(self) -> None:
         self.service.update_settings({"inference_policy": "shared", "max_active_runs": 2})
         together = threading.Barrier(2, timeout=WAIT_SECONDS)
@@ -1021,9 +1040,9 @@ class RuntimeModelTests(BotTestCase):
         runtime.ps = lambda: list(loaded)
         return runtime
 
-    def complete(self, runtime, cancel_event=None):
+    def complete(self, runtime, cancel_event=None, **values):
         bot = BotConfig(name="x", instructions="x", model="org/model", id="bot_1")
-        return RuntimeBotModel(runtime, self.store.settings).complete(
+        return RuntimeBotModel(runtime, self.store.settings, **values).complete(
             bot,
             [{"role": "user", "content": "go"}],
             [],
@@ -1082,6 +1101,38 @@ class RuntimeModelTests(BotTestCase):
         for self.cancel_operation in (True, False):
             with self.subTest(operation=self.cancel_operation), self.assertRaises(BotCancelled):
                 self.complete(runtime, stop)
+
+    def test_queue_rejection_is_reported_as_busy(self) -> None:
+        def chat(*_args, **_values):
+            raise RequestAdmissionError("model request queue is full", reason="queue_full")
+
+        with self.assertRaises(BotModelBusy):
+            self.complete(self.runtime(chat))
+
+    def test_generations_are_traced_in_team_mode(self) -> None:
+        teams = TeamStore(self.root / "team.sqlite3")
+        self.addCleanup(teams.close)
+
+        def chat(*_args, **_values):
+            return SimpleNamespace(
+                text="ok",
+                tool_calls=(),
+                stats={"prompt_tokens": 4, "generated_tokens": 2},
+                done_reason="stop",
+            )
+
+        def broken(*_args, **_values):
+            raise ValueError("bad weights")
+
+        self.complete(self.runtime(chat), teams=teams)
+        with self.assertRaises(ValueError):
+            self.complete(self.runtime(broken), teams=teams)
+
+        traces = teams.list_traces()
+        self.assertEqual({trace["status"] for trace in traces}, {"completed", "failed"})
+        done = next(trace for trace in traces if trace["status"] == "completed")
+        self.assertEqual(done["principal"]["id"], "bot:bot_1")
+        self.assertEqual(done["completion_tokens"], 2)
 
     @unittest.skipIf(importlib.util.find_spec("mcp") is None, "mcp is not installed")
     def test_background_run_on_a_real_runtime_and_connector(self) -> None:

@@ -304,6 +304,31 @@ MachBoost bundles the MCP client runtime. A configured connector runs only when
 a user or approved model tool call invokes it; merely adding one does not send
 chat content to that server.
 
+Create a bot to run a task on a schedule with a local model:
+
+```sh
+machboost bot add "Project brief" \
+  --model qwen3:4b \
+  --folder ~/Projects/atlas \
+  --daily 08:30 --days mon,tue,wed,thu,fri \
+  --instructions "Summarize what changed and what looks unfinished."
+machboost bot run "Project brief" --wait
+machboost bot list
+machboost bot approvals
+```
+
+Bots run while MachBoost is running and the computer is awake; missed times
+collapse into one run. A new bot can only save short notes. `--folder` adds
+read-only access to one folder. Connector tools are granted one at a time:
+`--ask CONNECTOR/TOOL` waits for your approval of the exact call every time, and
+`--allow-read CONNECTOR/TOOL` runs without asking. A grant stops working if the
+connector or tool changes. Running a bot starts the connectors it was granted.
+Bots never run shell commands or edit files, and each has limits on steps, tool
+calls, tokens, and time. Text a bot reads can still mislead it, so avoid
+combining private files with tools that run without asking. By default bots wait
+while you chat; `machboost bot settings inference_policy=shared` changes that.
+The app has the same controls under **Bots**.
+
 Inside chat, `Ctrl-C` stops only the current reply and `Ctrl-D` unloads the current model and exits. `/bye` exits while preserving the five-minute idle window. Use `--keep-alive forever` only when indefinite residency is intentional.
 
 ### Muse Glimmer 30B MLX

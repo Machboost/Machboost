@@ -161,7 +161,7 @@ enum DebugSnapshot {
             let window = NSApplication.shared.windows
                 .filter({ $0.isVisible && $0.contentView != nil })
                 .max(by: { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }),
-            let content = window.contentView
+            let content = (window.attachedSheet ?? window).contentView
         else {
             return
         }
