@@ -3,6 +3,7 @@ from __future__ import annotations
 import gc
 import hmac
 import inspect
+import itertools
 import json
 import math
 import os
@@ -15,11 +16,11 @@ import time
 import uuid
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional, Sequence
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 from . import __version__
 from .accelerator import Accelerator, render_chat_prompt
@@ -33,6 +34,7 @@ from .claude_desktop import (
     estimate_anthropic_input_tokens,
     resolve_claude_desktop_model,
 )
+from .generation import ContextWindowError, context_window, output_token_limit
 from .extensions import ExtensionStore, MCPConnectorManager, MCP_GATEWAY_TOOLS
 from .memory import CacheNamespace, MemorySearch, TeamMemoryStore, exchange_memory
 from .model_store import ModelStore, StoredModel, apply_stored_model
@@ -42,6 +44,7 @@ from .models import (
     model_repositories,
     model_targets,
     ollama_model_manifest,
+    ollama_show_metadata,
     preflight_model,
     repository_download_state,
     resolve_model,
@@ -50,9 +53,12 @@ from .models import (
 from .ollama_compat import (
     apply_generate_template,
     normalize_openai_format,
+    JSONFenceFilter,
     normalize_ollama_options,
+    strip_json_fence,
     structured_output_instruction,
-    truncate_messages,
+    fit_messages,
+    fit_prompt,
     truncate_prompt,
     validate_structured_output,
 )
@@ -68,8 +74,10 @@ from .protocols import (
     compact_claude_code_messages,
     compact_claude_code_tools,
     is_claude_code_request,
+    note_repeated_tool_calls,
     response_body,
     response_message_item,
+    responses_custom_tool_names,
     responses_messages,
     responses_tools,
     select_anthropic_tools,
@@ -97,6 +105,8 @@ DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 11435
 DEFAULT_KEEP_ALIVE = 300.0
 DEFAULT_REPLICAS = 1
+ANTHROPIC_TOOL_LIMIT_ENV = "MACHBOOST_ANTHROPIC_TOOL_LIMIT"
+COMPACT_AGENT_PROMPTS_ENV = "MACHBOOST_COMPACT_AGENT_PROMPTS"
 DEFAULT_PROMPT_CACHE_SIZE = 32
 LISTEN_BACKLOG = 512
 DEFAULT_MAX_QUEUE = 64
@@ -727,7 +737,8 @@ class RuntimeManager:
         options = dict(options or {})
         entry, load_duration = self.get_or_load(model, options=options, keep_alive=keep_alive)
         check_cancelled(cancel_event)
-        max_tokens = int(options.get("num_predict", options.get("max_tokens", 128)))
+        max_tokens = requested_output_tokens(options)
+        emit, finish_emit = structured_emit(emit, options)
         started = self.clock()
         first_emit_at: Optional[float] = None
 
@@ -747,6 +758,10 @@ class RuntimeManager:
             if emit_thinking is not None:
                 emit_thinking(text)
 
+        def admit() -> None:
+            if on_admitted is not None:
+                on_admitted()
+
         affinity_key = request_affinity_key(
             options,
             image_sources=message_image_sources(messages),
@@ -758,8 +773,6 @@ class RuntimeManager:
             cancel_event=cancel_event,
         ) as lease:
             check_cancelled(cancel_event)
-            if on_admitted is not None:
-                on_admitted()
             accelerator = lease.resource
             batch_options = batch_request_options(accelerator, options, cancel_event)
             if not batch_options:
@@ -778,6 +791,7 @@ class RuntimeManager:
             if entry.config.backend == "ollama-mlx":
                 from .adapters.ollama_mlx import OllamaMLXCancelled
 
+                admit()
                 try:
                     text, stats = accelerator.generate_chat(
                         runtime_messages,
@@ -803,6 +817,7 @@ class RuntimeManager:
                 except OllamaMLXCancelled as exc:
                     raise RequestCancelled(str(exc)) from exc
             elif entry.config.backend.endswith("-vlm"):
+                admit()
                 text, stats = accelerator.generate_chat(
                     runtime_messages,
                     max_tokens=max_tokens,
@@ -829,34 +844,37 @@ class RuntimeManager:
                         options.get("_reasoning_strength")
                     ),
                     cache_key=affinity_key,
+                    **vision_text_options(options, chat=True),
                 )
             else:
                 runtime_messages = omit_tool_images(runtime_messages)
                 if messages_have_images(runtime_messages):
                     raise ValueError("image inputs require a vision model and VLM backend")
                 runtime_messages = template_messages(runtime_messages)
+                service = prompt_service(accelerator)
+
+                def render(rows: Sequence[dict[str, Any]]) -> str:
+                    return render_chat_prompt(
+                        service,
+                        rows,
+                        tools=options.get("_tools"),
+                        enable_thinking=options.get("_think", False),
+                    )
+
                 if options.get("num_ctx") is not None:
-                    runtime_messages, truncated_context_tokens = truncate_messages(
-                        accelerator.service,
+                    runtime_messages, max_tokens, truncated_context_tokens = fit_messages(
+                        service,
                         runtime_messages,
-                        render=lambda value: render_chat_prompt(
-                            accelerator.service,
-                            value,
-                            tools=options.get("_tools"),
-                            enable_thinking=options.get("_think", False),
-                        ),
+                        render=render,
                         num_ctx=int(options["num_ctx"]),
                         max_tokens=max_tokens,
                         truncate=bool(options.get("truncate", options.get("shift", True))),
                     )
-                    if max_tokens < 0:
-                        rendered = render_chat_prompt(
-                            accelerator.service, runtime_messages,
-                            tools=options.get("_tools"), enable_thinking=options.get("_think", False),
-                        )
-                        max_tokens = int(options["num_ctx"]) - len(accelerator.service.encode(rendered))
-                        if max_tokens < 1:
-                            raise ValueError("The prompt fills num_ctx; shorten or summarize it.")
+                else:
+                    check_prompt_fits(service, runtime_messages, render)
+                # Problems found above are reported as an HTTP error; after this
+                # point the response has started and they become stream events.
+                admit()
                 chat_kwargs: dict[str, Any] = {
                     "max_tokens": max_tokens,
                     "context": context,
@@ -881,14 +899,17 @@ class RuntimeManager:
                     accelerator.generate_chat, runtime_messages, **chat_kwargs, **batch_options
                 )
             if options.get("_format") is not None:
-                validate_structured_output(text, options["_format"])
+                finish_emit()
+                text = structured_answer(text, options)
             check_cancelled(cancel_event)
             with entry.lock:
                 entry.requests += 1
                 entry.last_used_at = self.clock()
         finished = self.clock()
         stats = stats_dict(stats)
-        stats["context_truncated_tokens"] = truncated_context_tokens
+        stats["context_truncated_tokens"] = (
+            truncated_context_tokens or stats.get("context_truncated_tokens") or 0
+        )
         request_duration = max(0.0, finished - started)
         ttft = stats.get("time_to_first_token_seconds")
         if first_emit_at is not None:
@@ -951,7 +972,25 @@ class RuntimeManager:
         options = dict(options or {})
         entry, load_duration = self.get_or_load(model, options=options, keep_alive=keep_alive)
         check_cancelled(cancel_event)
-        max_tokens = int(options.get("num_predict", options.get("max_tokens", 128)))
+        if not images and prompt_uses_chat_template(entry.accelerator, options):
+            result = self.chat(
+                model,
+                [{"role": "user", "content": prompt}],
+                options=options,
+                keep_alive=keep_alive,
+                context=context,
+                emit=emit,
+                emit_thinking=emit_thinking,
+                on_admitted=on_admitted,
+                cancel_event=cancel_event,
+            )
+            return replace(
+                result,
+                load_duration_s=load_duration,
+                total_duration_s=result.total_duration_s + load_duration,
+            )
+        max_tokens = requested_output_tokens(options)
+        emit, finish_emit = structured_emit(emit, options)
         started = self.clock()
         first_emit_at: Optional[float] = None
 
@@ -1041,12 +1080,13 @@ class RuntimeManager:
                         options.get("vision_calibration")
                     ),
                     cache_key=affinity_key,
+                    **vision_text_options(options, chat=False),
                 )
             else:
                 if images:
                     raise ValueError("image inputs require a vision model and VLM backend")
                 if options.get("num_ctx") is not None:
-                    runtime_prompt, truncated_context_tokens = truncate_prompt(
+                    runtime_prompt, max_tokens, truncated_context_tokens = fit_prompt(
                         accelerator.service,
                         runtime_prompt,
                         num_ctx=int(options["num_ctx"]),
@@ -1054,10 +1094,6 @@ class RuntimeManager:
                         truncate=bool(options.get("truncate", options.get("shift", True))),
                         num_keep=int(options.get("num_keep", 0)),
                     )
-                    if max_tokens < 0:
-                        max_tokens = int(options["num_ctx"]) - len(accelerator.service.encode(runtime_prompt))
-                        if max_tokens < 1:
-                            raise ValueError("The prompt fills num_ctx; shorten or summarize it.")
                 generate_kwargs: dict[str, Any] = {
                     "max_tokens": max_tokens,
                     "context": context,
@@ -1074,14 +1110,17 @@ class RuntimeManager:
                     accelerator.generate, runtime_prompt, **generate_kwargs, **batch_options
                 )
             if options.get("_format") is not None:
-                validate_structured_output(text, options["_format"])
+                finish_emit()
+                text = structured_answer(text, options)
             check_cancelled(cancel_event)
             with entry.lock:
                 entry.requests += 1
                 entry.last_used_at = self.clock()
         finished = self.clock()
         stats = stats_dict(stats)
-        stats["context_truncated_tokens"] = truncated_context_tokens
+        stats["context_truncated_tokens"] = (
+            truncated_context_tokens or stats.get("context_truncated_tokens") or 0
+        )
         request_duration = max(0.0, finished - started)
         ttft = stats.get("time_to_first_token_seconds")
         if first_emit_at is not None:
@@ -1145,7 +1184,11 @@ class RuntimeManager:
         ) as lease:
             accelerator = lease.resource
             service = getattr(accelerator, "service", None)
-            embed = getattr(service, "embed", None)
+            embed = getattr(
+                accelerator if isinstance(accelerator, BatchedAccelerator) else service,
+                "embed",
+                None,
+            )
             if not callable(embed):
                 raise ValueError("selected model/backend does not support embeddings")
             prepared: list[str] = []
@@ -2655,7 +2698,36 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
             else:
                 self.send_json({"models": models})
             return
+        if path.startswith("/v1/models/"):
+            if not self.require_scope("models:read"):
+                return
+            name = unquote(path.removeprefix("/v1/models/"))
+            known = {
+                item["name"]
+                for item in ollama_model_rows(
+                    catalog_rows(), self.models.list(), self.runtime.ps()
+                )
+            }
+            if name not in known:
+                self.send_error_json(
+                    404, f"model {name!r} is not available", code="model_not_found"
+                )
+                return
+            self.send_json({"id": name, "object": "model", "owned_by": "machboost"})
+            return
         self.send_error_json(404, f"unknown endpoint: {path}")
+
+    def do_HEAD(self) -> None:
+        """Answer the probes clients use to check that a server is running."""
+        self.do_GET()
+
+    def do_DELETE(self) -> None:
+        # Ollama deletes with this verb. No other route may be reached by it.
+        path = urlparse(self.path).path
+        if path == "/api/delete":
+            self.do_POST()
+        else:
+            self.send_error_json(404, f"unknown endpoint: {path}")
 
     def do_POST(self) -> None:
         path = urlparse(self.path).path
@@ -3172,9 +3244,11 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
                     return
                 model = str(payload.get("model") or payload.get("name") or "")
                 source, stored = self.models.resolve(model)
-                resolved_model = resolve_model(source).model
+                resolution = resolve_model(source)
+                resolved_model = resolution.model
                 matches = [item for item in self.runtime.ps() if item["model"] == resolved_model]
                 body = {
+                    **ollama_show_metadata(resolved_model, resolution.backend),
                     "model": model,
                     "resolved_model": resolved_model,
                     "loaded": bool(matches),
@@ -3233,7 +3307,7 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
                 self.send_error_json(exc.status, str(exc), code=exc.reason)
         except (ImportError, RuntimeError, TypeError, ValueError) as exc:
             if not self.wfile.closed:
-                self.send_error_json(400, str(exc))
+                self.send_error_json(400, str(exc), code=getattr(exc, "code", None))
         except Exception as exc:
             if not self.wfile.closed:
                 self.send_error_json(500, f"server error: {exc}")
@@ -3641,6 +3715,8 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
         prompt = str(payload.get("prompt") or "")
         user_query = prompt
         options = normalize_ollama_options(payload)
+        # Ollama prompts the model through its chat template unless raw is set.
+        options["_chat_template"] = True
         runtime_model, options, _ = self.resolve_local_model(model, options)
         merge_candidate_context = should_merge_candidate_context(
             runtime_model, options
@@ -3902,9 +3978,10 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
                 payload,
                 normalize_messages(responses_messages(payload)),
             ),
-            openai_options(translated),
+            {"truncate": False, **openai_options(translated)},
         )
         request_id = request_identifier(payload, "resp")
+        custom_tools = responses_custom_tool_names(payload.get("tools"))
 
         if not bool(payload.get("stream", False)):
             result = self.run_traced_operation(
@@ -3935,6 +4012,8 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
                     model=prepared.model,
                     text=content,
                     tool_calls=tool_calls,
+                    status=responses_status(result, tool_calls),
+                    custom_tools=custom_tools,
                     usage=usage_from_result(result),
                     metadata=openai_machboost_result(
                         result,
@@ -3950,8 +4029,13 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
         streamed_text = ""
         message_item_id = f"msg_{request_id.removeprefix('resp_')}"
 
+        sequence = itertools.count()
+
         def event(event_type: str, **values: Any) -> None:
-            self.write_named_sse(event_type, {"type": event_type, **values})
+            self.write_named_sse(
+                event_type,
+                {"type": event_type, "sequence_number": next(sequence), **values},
+            )
 
         def on_admitted() -> None:
             nonlocal stream_started
@@ -3966,8 +4050,8 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
                 metadata={},
                 status="in_progress",
             )
-            event("response.created", response=started, sequence_number=0)
-            event("response.in_progress", response=started, sequence_number=1)
+            event("response.created", response=started)
+            event("response.in_progress", response=started)
 
         def start_text() -> None:
             nonlocal text_started
@@ -4032,7 +4116,7 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
                 raise
             event(
                 "response.failed",
-                response={"id": request_id, "object": "response", "status": "failed", "error": {"code": "server_error", "message": str(exc)}},
+                response={"id": request_id, "object": "response", "status": "failed", "error": {"code": getattr(exc, "code", None) or "server_error", "message": str(exc)}},
             )
             return
 
@@ -4046,6 +4130,8 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
             model=prepared.model,
             text=content,
             tool_calls=tool_calls,
+            status=responses_status(result, tool_calls),
+            custom_tools=custom_tools,
             usage=usage_from_result(result),
             metadata=openai_machboost_result(
                 result,
@@ -4075,19 +4161,14 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
             output_index = 1
         for item in completed["output"][output_index:]:
             index = output_index
-            event("response.output_item.added", output_index=index, item={**item, "status": "in_progress", "arguments": ""})
-            event(
-                "response.function_call_arguments.delta",
-                item_id=item["id"],
-                output_index=index,
-                delta=item["arguments"],
+            field, name = (
+                ("input", "response.custom_tool_call_input")
+                if item["type"] == "custom_tool_call"
+                else ("arguments", "response.function_call_arguments")
             )
-            event(
-                "response.function_call_arguments.done",
-                item_id=item["id"],
-                output_index=index,
-                arguments=item["arguments"],
-            )
+            event("response.output_item.added", output_index=index, item={**item, "status": "in_progress", field: ""})
+            event(f"{name}.delta", item_id=item["id"], output_index=index, delta=item[field])
+            event(f"{name}.done", item_id=item["id"], output_index=index, **{field: item[field]})
             event("response.output_item.done", output_index=index, item=item)
             output_index += 1
         self.remember_exchange(
@@ -4096,7 +4177,7 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
             user_text=prepared.user_query,
             assistant_text=result.text,
         )
-        event("response.completed", response=completed)
+        event(f"response.{completed['status']}", response=completed)
 
     def handle_anthropic_message(self, payload: dict[str, Any]) -> None:
         session_title = claude_code_session_title(payload)
@@ -4177,19 +4258,13 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
             payload,
             self.headers.get("User-Agent", ""),
         )
-        repeated_calls = (
-            repeated_completed_anthropic_calls(payload) if claude_code else set()
-        )
-        if claude_code:
+        compact = claude_code and compact_agent_prompts()
+        if compact:
             selected_tools = compact_claude_code_tools(selected_tools)
-        active_tools = [] if repeated_calls else selected_tools
-        tools = anthropic_tools(active_tools)
+        tools = anthropic_tools(selected_tools)
         if tools:
             translated["tools"] = tools
             translated["tool_choice"] = compatibility_tool_choice(payload.get("tool_choice"))
-        elif repeated_calls:
-            translated["tools"] = []
-            translated["tool_choice"] = "none"
         if not translated.get("affinity_key") and not (
             isinstance(translated.get("machboost_options"), dict)
             and translated["machboost_options"].get("affinity_key")
@@ -4207,36 +4282,22 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
                 else "high"
             )
         messages = anthropic_messages(payload)
-        if claude_code:
+        if compact:
             messages = compact_claude_code_messages(
                 messages,
                 selected_tool_names={
-                    str(tool.get("name") or "") for tool in active_tools
+                    str(tool.get("name") or "") for tool in selected_tools
                 },
             )
-        if repeated_calls:
-            descriptions = ", ".join(
-                f"{name}({arguments})" for name, arguments in sorted(repeated_calls)
-            )
-            recovery = (
-                "Tool-loop recovery: these unchanged calls already completed twice: "
-                f"{descriptions[:2_000]}. Tools are disabled for this response. "
-                "Answer the user's original request now using the existing tool results."
-            )
-            if messages and messages[0].get("role") == "system":
-                messages[0] = {
-                    **messages[0],
-                    "content": f"{messages[0].get('content') or ''}\n\n{recovery}",
-                }
-            else:
-                messages.insert(0, {"role": "system", "content": recovery})
+        if claude_code:
+            messages = note_repeated_tool_calls(messages)
         prepared = self.prepare_compat_chat(
             payload,
             self.apply_skill_instructions(
                 payload,
                 normalize_messages(messages),
             ),
-            openai_options(translated),
+            {"truncate": False, **openai_options(translated)},
         )
         request_id = request_identifier(payload, "msg")
 
@@ -4257,17 +4318,6 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
             content, tool_calls = result_content_and_tool_calls(
                 result, prepared.options.get("_tools") or ()
             )
-            suppressed = [
-                call for call in tool_calls if tool_call_signature(call) in repeated_calls
-            ]
-            tool_calls = [
-                call for call in tool_calls if tool_call_signature(call) not in repeated_calls
-            ]
-            if suppressed and not tool_calls and not content:
-                content = (
-                    "MachBoost stopped an unchanged tool call that already completed "
-                    "twice. Continue from the existing result instead of rerunning it."
-                )
             self.remember_exchange(
                 prepared.memory,
                 prepared.workspace,
@@ -4302,7 +4352,6 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
         streamed_thinking = ""
         thinking_block_text = ""
         streamed_text = ""
-        suppressed_calls: list[dict[str, Any]] = []
 
         def event(event_type: str, **values: Any) -> None:
             self.write_named_sse(event_type, {"type": event_type, **values})
@@ -4391,9 +4440,6 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
 
         def emit_tool(call: dict[str, Any]) -> None:
             nonlocal thinking_index, text_index, next_block_index
-            if tool_call_signature(call) in repeated_calls:
-                suppressed_calls.append(call)
-                return
             close_thinking()
             if text_index is not None:
                 event("content_block_stop", index=text_index)
@@ -4445,32 +4491,17 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
         except Exception as exc:
             if not stream_started:
                 raise
-            event("error", error={"type": "api_error", "message": str(exc)})
+            kind = "invalid_request_error" if isinstance(exc, ContextWindowError) else "api_error"
+            event("error", error={"type": kind, "message": str(exc)})
             return
 
         content, tool_calls = result_content_and_tool_calls(
             result, prepared.options.get("_tools") or ()
         )
-        final_suppressed = [
-            call for call in tool_calls if tool_call_signature(call) in repeated_calls
-        ]
-        tool_calls = [
-            call for call in tool_calls if tool_call_signature(call) not in repeated_calls
-        ]
         if remaining := stream_remainder(result.thinking, streamed_thinking):
             emit_thinking(remaining)
         if remaining := stream_remainder(content, streamed_text):
             emit(remaining)
-        if (
-            (suppressed_calls or final_suppressed)
-            and not tool_calls
-            and not streamed_text
-            and not content
-        ):
-            emit(
-                "MachBoost stopped an unchanged tool call that already completed "
-                "twice. Continue from the existing result instead of rerunning it."
-            )
         close_thinking()
         if text_index is not None:
             event("content_block_stop", index=text_index)
@@ -4553,6 +4584,8 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
             normalize_messages(payload.get("messages") or ()),
         )
         user_query = latest_user_text(messages)
+        if self.route_config(payload)[0] != "external_only":
+            reject_unsupported_openai_fields(payload)
         options = openai_options(payload)
         runtime_model, options, _ = self.resolve_local_model(model, options)
         merge_candidate_context = should_merge_candidate_context(
@@ -4668,7 +4701,7 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
                     {
                         "index": 0,
                         "message": message,
-                        "finish_reason": "tool_calls" if tool_calls else "stop",
+                        "finish_reason": openai_finish_reason(result, tool_calls),
                     }
                 ],
                 "usage": usage_from_result(result),
@@ -4711,6 +4744,21 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
             nonlocal stream_started
             self.start_stream("text/event-stream")
             stream_started = True
+            self.write_sse(
+                {
+                    "id": request_id,
+                    "object": "chat.completion.chunk",
+                    "created": int(time.time()),
+                    "model": model,
+                    "choices": [
+                        {
+                            "index": 0,
+                            "delta": {"role": "assistant", "content": ""},
+                            "finish_reason": None,
+                        }
+                    ],
+                }
+            )
 
         def emit(text: str) -> None:
             nonlocal streamed_content
@@ -4836,7 +4884,7 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
                     {
                         "index": 0,
                         "delta": {},
-                        "finish_reason": "tool_calls" if tool_calls else "stop",
+                        "finish_reason": openai_finish_reason(result, tool_calls),
                     }
                 ],
                 "machboost": openai_machboost_result(
@@ -4844,13 +4892,25 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
                 ),
             }
         )
+        if include_stream_usage(payload):
+            self.write_sse(
+                {
+                    "id": request_id,
+                    "object": "chat.completion.chunk",
+                    "created": int(time.time()),
+                    "model": model,
+                    "choices": [],
+                    "usage": usage_from_result(result),
+                }
+            )
         self.wfile.write(b"data: [DONE]\n\n")
         self.wfile.flush()
 
     def handle_openai_completion(self, payload: dict[str, Any]) -> None:
         model = required_string(payload, "model")
-        prompt = str(payload.get("prompt") or "")
+        prompt = completion_prompt_text(payload.get("prompt"))
         user_query = prompt
+        reject_unsupported_openai_fields(payload)
         options = openai_options(payload)
         runtime_model, options, _ = self.resolve_local_model(model, options)
         merge_candidate_context = should_merge_candidate_context(
@@ -4917,7 +4977,13 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
                 "object": "text_completion",
                 "created": int(time.time()),
                 "model": model,
-                "choices": [{"index": 0, "text": result.text, "finish_reason": "stop"}],
+                "choices": [
+                    {
+                        "index": 0,
+                        "text": result.text,
+                        "finish_reason": openai_finish_reason(result),
+                    }
+                ],
                 "usage": usage_from_result(result),
                 "machboost": openai_machboost_result(
                     result, workspace=workspace, memory=memory_context
@@ -5006,12 +5072,25 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
                 "object": "text_completion",
                 "created": int(time.time()),
                 "model": model,
-                "choices": [{"index": 0, "text": "", "finish_reason": "stop"}],
+                "choices": [
+                    {"index": 0, "text": "", "finish_reason": openai_finish_reason(result)}
+                ],
                 "machboost": openai_machboost_result(
                     result, workspace=workspace, memory=memory_context
                 ),
             }
         )
+        if include_stream_usage(payload):
+            self.write_sse(
+                {
+                    "id": request_id,
+                    "object": "text_completion",
+                    "created": int(time.time()),
+                    "model": model,
+                    "choices": [],
+                    "usage": usage_from_result(result),
+                }
+            )
         self.wfile.write(b"data: [DONE]\n\n")
         self.wfile.flush()
 
@@ -5286,7 +5365,8 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
         for name, value in (headers or {}).items():
             self.send_header(name, value)
         self.end_headers()
-        self.wfile.write(body)
+        if self.command != "HEAD":
+            self.wfile.write(body)
 
     def send_error_json(
         self,
@@ -5297,10 +5377,9 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
     ) -> None:
         if self.headers_sent:
             return
-        payload = {"error": message}
-        if code is not None:
-            payload["code"] = code
-        self.send_json(payload, status=status)
+        self.send_json(
+            error_payload(urlparse(self.path).path, status, message, code), status=status
+        )
 
     @property
     def headers_sent(self) -> bool:
@@ -5329,6 +5408,32 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
 
     def log_message(self, format: str, *args: Any) -> None:
         return
+
+
+def error_payload(
+    path: str, status: int, message: str, code: Optional[str] = None
+) -> dict[str, Any]:
+    """Shape an error the way clients of each protocol parse it."""
+    kind = "invalid_request_error" if status < 500 else "api_error"
+    kind = {
+        401: "authentication_error",
+        403: "permission_error",
+        404: "not_found_error",
+        429: "rate_limit_error",
+        503: "overloaded_error",
+    }.get(status, kind)
+    if path.startswith("/v1/messages"):
+        payload: dict[str, Any] = {
+            "type": "error",
+            "error": {"type": kind, "message": message},
+        }
+    elif path.startswith("/v1/"):
+        payload = {"error": {"message": message, "type": kind, "param": None, "code": code}}
+    else:
+        payload = {"error": message}
+    if code is not None:
+        payload["code"] = code
+    return payload
 
 
 def required_string(payload: dict[str, Any], key: str, *, aliases: Sequence[str] = ()) -> str:
@@ -5789,6 +5894,85 @@ def messages_have_images(messages: Sequence[dict[str, Any]]) -> bool:
     return False
 
 
+def structured_emit(
+    emit: Optional[Callable[[str], None]], options: dict[str, Any]
+) -> tuple[Optional[Callable[[str], None]], Callable[[], None]]:
+    """Hide the Markdown fence models put around JSON while it streams."""
+    if emit is None or options.get("_format") is None or options.get("_tools"):
+        return emit, lambda: None
+    fence = JSONFenceFilter()
+    target = emit
+
+    def forward(text: str, *, final: bool = False) -> None:
+        if ready := fence.feed(text, final=final):
+            target(ready)
+
+    return forward, lambda: forward("", final=True)
+
+
+def structured_answer(text: str, options: dict[str, Any]) -> str:
+    """Validate a JSON answer. A turn that calls a tool has no answer to check."""
+    if options.get("_tools") and extract_tool_calls(text, options["_tools"])[1]:
+        return text
+    answer = strip_json_fence(text)
+    validate_structured_output(answer, options["_format"])
+    return answer
+
+
+def prompt_uses_chat_template(accelerator: Any, options: dict[str, Any]) -> bool:
+    if not options.get("_chat_template") or options.get("_raw") or options.get("_template"):
+        return False
+    tokenizer = getattr(getattr(accelerator, "service", None), "tokenizer", None)
+    return bool(getattr(tokenizer, "chat_template", None))
+
+
+def prompt_service(accelerator: Any) -> Any:
+    """Return an encoder that is safe to use while the model serves other requests."""
+    return getattr(accelerator, "prompt_service", None) or accelerator.service
+
+
+def check_prompt_fits(
+    service: Any,
+    messages: Sequence[dict[str, Any]],
+    render: Callable[[Sequence[dict[str, Any]]], str],
+) -> None:
+    """Reject an oversized prompt before the response starts."""
+    model, tokenizer = getattr(service, "model", None), getattr(service, "tokenizer", None)
+    window = context_window(model, tokenizer)
+    if window is None:
+        return
+    # Counting tokens costs a second encoding, so skip prompts that clearly fit.
+    characters = sum(len(str(message.get("content") or "")) for message in messages)
+    if characters <= window:
+        return
+    output_token_limit(
+        1, model=model, tokenizer=tokenizer, prompt_tokens=len(service.encode(render(messages)))
+    )
+
+
+def vision_text_options(options: dict[str, Any], *, chat: bool) -> dict[str, Any]:
+    """Return the text-generation options a vision request actually set."""
+    result: dict[str, Any] = {}
+    if options.get("stop"):
+        result["stop_strings"] = options["stop"]
+    sampling = text_generation_options(options)
+    sampling.pop("temperature", None)
+    if sampling:
+        result["generation_options"] = sampling
+    if chat and options.get("num_ctx") is not None:
+        result["num_ctx"] = int(options["num_ctx"])
+        result["truncate"] = bool(options.get("truncate", options.get("shift", True)))
+    return result
+
+
+def requested_output_tokens(options: dict[str, Any]) -> int:
+    """Return the client's output cap, or -1 to stop only at the context window."""
+    for key in ("num_predict", "max_tokens"):
+        if options.get(key) is not None:
+            return int(options[key])
+    return -1
+
+
 def text_generation_options(options: dict[str, Any]) -> dict[str, Any]:
     keys = (
         "temperature",
@@ -5822,13 +6006,38 @@ def ollama_mlx_generation_options(options: dict[str, Any]) -> dict[str, Any]:
     return {key: options[key] for key in keys if key in options}
 
 
+def reject_unsupported_openai_fields(payload: dict[str, Any]) -> None:
+    """Fail clearly rather than return an answer that ignores the request."""
+    if int(payload.get("n") or 1) != 1:
+        raise ValueError("n must be 1; send separate requests for more choices")
+    # Chat uses a boolean. Completions uses a count, where 0 is still a request.
+    logprobs = payload.get("logprobs")
+    if logprobs is not None and logprobs is not False:
+        raise ValueError("logprobs are not supported")
+
+
+def completion_prompt_text(prompt: Any) -> str:
+    if isinstance(prompt, list) and len(prompt) == 1:
+        prompt = prompt[0]
+    if prompt is None or isinstance(prompt, str):
+        return prompt or ""
+    raise ValueError("prompt must be one text value; send separate requests for more")
+
+
+def include_stream_usage(payload: dict[str, Any]) -> bool:
+    options = payload.get("stream_options")
+    return isinstance(options, dict) and bool(options.get("include_usage"))
+
+
 def openai_options(payload: dict[str, Any]) -> dict[str, Any]:
     options = dict(payload.get("machboost_options") or {})
     response_format = normalize_openai_format(payload)
     if response_format is not None:
         options["_format"] = response_format
-    if "max_tokens" in payload:
-        options["max_tokens"] = payload["max_tokens"]
+    for key in ("max_completion_tokens", "max_tokens"):
+        if payload.get(key) is not None:
+            options["max_tokens"] = payload[key]
+            break
     for key in (
         "affinity_key",
         "queue_timeout",
@@ -5837,7 +6046,7 @@ def openai_options(payload: dict[str, Any]) -> dict[str, Any]:
         "seed",
         "stop",
     ):
-        if key in payload:
+        if payload.get(key) is not None:
             options[key] = payload[key]
     if payload.get("tools") and payload.get("tool_choice") != "none":
         options["_tools"] = normalize_tools(payload["tools"])
@@ -5856,10 +6065,21 @@ def openai_options(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def anthropic_tool_limit() -> int:
+    """Cap on tools forwarded to the model. Zero, the default, forwards them all."""
     try:
-        return max(0, int(os.environ.get("MACHBOOST_ANTHROPIC_TOOL_LIMIT", "12")))
+        return max(0, int(os.environ.get(ANTHROPIC_TOOL_LIMIT_ENV, "0")))
     except ValueError:
-        return 12
+        return 0
+
+
+def compact_agent_prompts() -> bool:
+    """Opt in to a shorter coding-agent prompt, trading instructions for speed."""
+    return os.environ.get(COMPACT_AGENT_PROMPTS_ENV, "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
 
 
 def compatibility_tool_choice(choice: Any) -> Any:
@@ -5985,61 +6205,6 @@ def result_content_and_tool_calls(
     return content, calls
 
 
-def tool_call_signature(call: dict[str, Any]) -> tuple[str, str]:
-    function = dict(call.get("function") or {})
-    name = str(function.get("name") or "").strip()
-    arguments: Any = function.get("arguments") or {}
-    if isinstance(arguments, str):
-        try:
-            arguments = json.loads(arguments)
-        except (TypeError, ValueError, json.JSONDecodeError):
-            arguments = arguments.strip()
-    try:
-        encoded = json.dumps(
-            arguments,
-            sort_keys=True,
-            separators=(",", ":"),
-            ensure_ascii=True,
-        )
-    except TypeError:
-        encoded = str(arguments)
-    return name, encoded
-
-
-def repeated_completed_anthropic_calls(payload: dict[str, Any]) -> set[tuple[str, str]]:
-    """Find unchanged successful calls already executed twice in this agent turn."""
-    calls_by_id: dict[str, tuple[str, str]] = {}
-    completed: dict[tuple[str, str], int] = {}
-    raw_messages = payload.get("messages")
-    if not isinstance(raw_messages, list):
-        return set()
-    for message in raw_messages:
-        if not isinstance(message, dict):
-            continue
-        content = message.get("content")
-        if not isinstance(content, list):
-            continue
-        for part in content:
-            if not isinstance(part, dict):
-                continue
-            if part.get("type") == "tool_use":
-                call_id = str(part.get("id") or "")
-                if call_id:
-                    calls_by_id[call_id] = tool_call_signature(
-                        {
-                            "function": {
-                                "name": str(part.get("name") or ""),
-                                "arguments": part.get("input") or {},
-                            }
-                        }
-                    )
-            elif part.get("type") == "tool_result" and not bool(part.get("is_error")):
-                signature = calls_by_id.get(str(part.get("tool_use_id") or ""))
-                if signature is not None:
-                    completed[signature] = completed.get(signature, 0) + 1
-    return {signature for signature, count in completed.items() if count >= 2}
-
-
 def stream_remainder(final: str, streamed: str) -> str:
     """Return an unflushed tokenizer tail without duplicating streamed text."""
     if not final:
@@ -6081,6 +6246,22 @@ def usage_from_result(result: GenerationResult) -> dict[str, int]:
     prompt = int(result.stats.get("prompt_tokens", 0))
     completion = int(result.stats.get("generated_tokens", 0))
     return {"prompt_tokens": prompt, "completion_tokens": completion, "total_tokens": prompt + completion}
+
+
+def responses_status(
+    result: GenerationResult, tool_calls: Sequence[dict[str, Any]]
+) -> str:
+    if result.done_reason == "length" and not tool_calls:
+        return "incomplete"
+    return "completed"
+
+
+def openai_finish_reason(
+    result: GenerationResult, tool_calls: Sequence[dict[str, Any]] = ()
+) -> str:
+    if tool_calls:
+        return "tool_calls"
+    return "length" if result.done_reason == "length" else "stop"
 
 
 def generation_done_reason(stats: dict[str, Any], max_tokens: int) -> str:
