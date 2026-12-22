@@ -5,6 +5,7 @@ import MachBoostPersistence
 enum SidebarDestination: Hashable {
     case conversation(UUID)
     case apps
+    case bots
     case connections
     case extensions
     case models
