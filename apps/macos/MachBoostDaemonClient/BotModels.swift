@@ -87,7 +87,13 @@ public struct BotBudget: Codable, Equatable, Sendable {
     }
 }
 
+/// Whether a bot may read public web pages.
+public enum BotWebAccess: String, Codable, CaseIterable, Sendable {
+    case off, ask, allow
+}
+
 /// What the editor sends. A missing budget leaves the server's limits alone.
+/// Teammates, web, and notify stay nil for servers that would reject them.
 public struct BotDraft: Encodable, Equatable, Sendable {
     public var id: String?
     public var name: String
@@ -98,6 +104,9 @@ public struct BotDraft: Encodable, Equatable, Sendable {
     public var grants: [BotToolGrant]
     public var fileRoot: String?
     public var budget: BotBudget?
+    public var teammates: [String]?
+    public var web: BotWebAccess?
+    public var notify: Bool?
 
     public init(
         id: String? = nil,
@@ -108,7 +117,10 @@ public struct BotDraft: Encodable, Equatable, Sendable {
         schedule: BotSchedule = BotSchedule(),
         grants: [BotToolGrant] = [],
         fileRoot: String? = nil,
-        budget: BotBudget? = nil
+        budget: BotBudget? = nil,
+        teammates: [String]? = nil,
+        web: BotWebAccess? = nil,
+        notify: Bool? = nil
     ) {
         self.id = id
         self.name = name
@@ -119,10 +131,14 @@ public struct BotDraft: Encodable, Equatable, Sendable {
         self.grants = grants
         self.fileRoot = fileRoot
         self.budget = budget
+        self.teammates = teammates
+        self.web = web
+        self.notify = notify
     }
 
     enum CodingKeys: String, CodingKey {
         case id, name, instructions, model, enabled, schedule, grants, budget
+        case teammates, web, notify
         case fileRoot = "file_root"
     }
 
@@ -138,6 +154,9 @@ public struct BotDraft: Encodable, Equatable, Sendable {
         // An omitted key would keep the bot's access to its previous folder.
         try container.encode(fileRoot, forKey: .fileRoot)
         try container.encodeIfPresent(budget, forKey: .budget)
+        try container.encodeIfPresent(teammates, forKey: .teammates)
+        try container.encodeIfPresent(web, forKey: .web)
+        try container.encodeIfPresent(notify, forKey: .notify)
     }
 }
 
@@ -145,10 +164,14 @@ public struct BotRun: Codable, Equatable, Identifiable, Sendable {
     public enum State: String, Codable, Sendable {
         case queued, running, succeeded, failed, cancelled, interrupted
         case waitingApproval = "waiting_approval"
+        case waitingBot = "waiting_bot"
         case budgetExceeded = "budget_exceeded"
 
         public var isActive: Bool {
-            self == .queued || self == .running || self == .waitingApproval
+            switch self {
+            case .queued, .running, .waitingApproval, .waitingBot: true
+            case .succeeded, .failed, .cancelled, .interrupted, .budgetExceeded: false
+            }
         }
     }
 
@@ -240,6 +263,12 @@ public struct BotSummary: Decodable, Equatable, Identifiable, Sendable {
     public let fileRoot: String?
     public let budget: BotBudget
     public let status: BotStatus
+    /// The next three are nil when the server predates them.
+    public let teammates: [String]?
+    public let web: BotWebAccess?
+    public let notify: Bool?
+    /// Risky combinations of access, in the server's words.
+    public let warnings: [String]?
 
     public init(
         id: String,
@@ -251,7 +280,11 @@ public struct BotSummary: Decodable, Equatable, Identifiable, Sendable {
         grants: [BotToolGrant],
         fileRoot: String?,
         budget: BotBudget,
-        status: BotStatus
+        status: BotStatus,
+        teammates: [String]? = nil,
+        web: BotWebAccess? = nil,
+        notify: Bool? = nil,
+        warnings: [String]? = nil
     ) {
         self.id = id
         self.name = name
@@ -263,6 +296,10 @@ public struct BotSummary: Decodable, Equatable, Identifiable, Sendable {
         self.fileRoot = fileRoot
         self.budget = budget
         self.status = status
+        self.teammates = teammates
+        self.web = web
+        self.notify = notify
+        self.warnings = warnings
     }
 
     public var draft: BotDraft {
@@ -275,12 +312,16 @@ public struct BotSummary: Decodable, Equatable, Identifiable, Sendable {
             schedule: schedule,
             grants: grants,
             fileRoot: fileRoot,
-            budget: budget
+            budget: budget,
+            teammates: teammates,
+            web: web,
+            notify: notify
         )
     }
 
     enum CodingKeys: String, CodingKey {
         case id, name, instructions, model, enabled, schedule, grants, budget, status
+        case teammates, web, notify, warnings
         case fileRoot = "file_root"
     }
 }
@@ -291,13 +332,17 @@ public struct BotSettings: Decodable, Equatable, Sendable {
     }
 
     public let inferencePolicy: InferencePolicy
+    /// The longest message a bot accepts, if the server says.
+    public let maxMessageChars: Int?
 
-    public init(inferencePolicy: InferencePolicy = .idle) {
+    public init(inferencePolicy: InferencePolicy = .idle, maxMessageChars: Int? = nil) {
         self.inferencePolicy = inferencePolicy
+        self.maxMessageChars = maxMessageChars
     }
 
     enum CodingKeys: String, CodingKey {
         case inferencePolicy = "inference_policy"
+        case maxMessageChars = "max_message_chars"
     }
 }
 
@@ -331,11 +376,12 @@ public struct BotsOverview: Decodable, Equatable, Sendable {
 public struct BotApproval: Decodable, Equatable, Identifiable, Sendable {
     public struct Call: Decodable, Equatable, Sendable {
         public let botID: String
-        public let serverID: String
+        /// Missing for tools that are built in rather than offered by a connector.
+        public let serverID: String?
         public let tool: String
         public let arguments: JSONValue
 
-        public init(botID: String, serverID: String, tool: String, arguments: JSONValue) {
+        public init(botID: String, serverID: String?, tool: String, arguments: JSONValue) {
             self.botID = botID
             self.serverID = serverID
             self.tool = tool
@@ -464,5 +510,105 @@ public struct BotToolsResponse: Decodable, Equatable, Sendable {
     public init(tools: [BotTool] = [], errors: [String: String] = [:]) {
         self.tools = tools
         self.errors = errors
+    }
+}
+
+/// One entry in the conversation between a bot, its owner, and its teammates.
+public struct BotMessage: Decodable, Equatable, Identifiable, Sendable {
+    public enum Role: String, Decodable, Sendable {
+        case user, bot, peer
+    }
+
+    public let id: Int
+    public let botID: String
+    public let role: Role
+    public let sender: String
+    public let content: String
+    public let runID: String?
+    public let createdAt: Double
+
+    public init(
+        id: Int,
+        botID: String,
+        role: Role,
+        sender: String,
+        content: String,
+        runID: String? = nil,
+        createdAt: Double
+    ) {
+        self.id = id
+        self.botID = botID
+        self.role = role
+        self.sender = sender
+        self.content = content
+        self.runID = runID
+        self.createdAt = createdAt
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, role, sender, content
+        case botID = "bot_id"
+        case runID = "run_id"
+        case createdAt = "created_at"
+    }
+}
+
+/// The stored message and the run that will answer it.
+public struct BotMessageReceipt: Decodable, Equatable, Sendable {
+    public let message: BotMessage
+    public let run: BotRun?
+
+    public init(message: BotMessage, run: BotRun?) {
+        self.message = message
+        self.run = run
+    }
+}
+
+public struct BotEvent: Decodable, Equatable, Identifiable, Sendable {
+    public enum Kind: String, Decodable, Sendable {
+        case approval, finished, failed
+    }
+
+    public let id: Int
+    public let kind: Kind
+    public let botID: String
+    public let botName: String
+    public let runID: String?
+    public let title: String
+    public let body: String
+
+    public init(
+        id: Int,
+        kind: Kind,
+        botID: String,
+        botName: String,
+        runID: String?,
+        title: String,
+        body: String
+    ) {
+        self.id = id
+        self.kind = kind
+        self.botID = botID
+        self.botName = botName
+        self.runID = runID
+        self.title = title
+        self.body = body
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, kind, title, body
+        case botID = "bot_id"
+        case botName = "bot_name"
+        case runID = "run_id"
+    }
+}
+
+public struct BotEventsResponse: Decodable, Equatable, Sendable {
+    public let events: [BotEvent]
+    public let latest: Int
+
+    public init(events: [BotEvent] = [], latest: Int = 0) {
+        self.events = events
+        self.latest = latest
     }
 }
