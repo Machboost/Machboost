@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Optional, Sequence, Tuple, Union
 
 from .bench import BenchmarkResult, GatePolicy, benchmark as benchmark_service, measure_baseline, summarize_results
+from .chat_prompt import fallback_chat_prompt, render_chat, render_chat_prompt  # noqa: F401
 from .core import (
     DEFAULT_MAX_DRAFT_TOKENS,
     DEFAULT_MAX_SUFFIX_TOKENS,
@@ -207,16 +208,17 @@ class Accelerator:
         stop_strings: Optional[Iterable[str]] = None,
         generation_options: Optional[dict[str, Any]] = None,
     ):
-        prompt = render_chat_prompt(
+        prompt, templated = render_chat(
             self.service,
             messages,
             tools=tools,
             enable_thinking=enable_thinking,
         )
         stop_tokens = service_stop_token_ids(self.service)
-        chat_stop_strings = tuple(
-            dict.fromkeys((*CHAT_STOP_STRINGS, *(stop_strings or ())))
-        )
+        # A generic prompt has no end token of its own, so the model may start
+        # writing the next speaker. A real template makes those labels content.
+        default_stops = CHAT_STOP_STRINGS if templated else GENERIC_STOP_STRINGS
+        chat_stop_strings = tuple(dict.fromkeys((*default_stops, *(stop_strings or ()))))
         splitter = ThinkingStreamSplitter()
         reasoning_parts: list[str] = []
         content_parts: list[str] = []
@@ -541,73 +543,15 @@ def _iter_text_files(path: Path) -> Iterable[Path]:
             yield item
 
 
-CHAT_STOP_STRINGS = (
-    "<|im_end|>",
-    "<|endoftext|>",
+CHAT_STOP_STRINGS = ("<|im_end|>", "<|endoftext|>")
+GENERIC_STOP_STRINGS = (
+    *CHAT_STOP_STRINGS,
     "</s>",
     "\nUser:",
     "\nuser:",
     "\nAssistant:",
     "\nassistant:",
 )
-
-
-def render_chat_prompt(
-    service,
-    messages: Sequence[dict[str, Any]],
-    *,
-    tools: Optional[Sequence[dict[str, Any]]] = None,
-    enable_thinking: bool | str = False,
-) -> str:
-    tokenizer = getattr(service, "tokenizer", None)
-    apply_chat_template = getattr(tokenizer, "apply_chat_template", None)
-    if callable(apply_chat_template):
-        kwargs: dict[str, Any] = {
-            "tokenize": False,
-            "add_generation_prompt": True,
-            "enable_thinking": enable_thinking,
-        }
-        if tools:
-            kwargs["tools"] = list(tools)
-        for optional_key in ("enable_thinking", "tools", None):
-            try:
-                rendered = apply_chat_template(list(messages), **kwargs)
-                if rendered:
-                    return str(rendered)
-            except TypeError:
-                if optional_key is not None:
-                    kwargs.pop(optional_key, None)
-            except Exception:
-                break
-    return fallback_chat_prompt(messages, tools=tools)
-
-
-def fallback_chat_prompt(
-    messages: Sequence[dict[str, Any]],
-    *,
-    tools: Optional[Sequence[dict[str, Any]]] = None,
-) -> str:
-    lines: list[str] = []
-    if tools:
-        import json
-
-        lines.append(
-            "System: Available tools are listed as JSON below. To call tools, emit one "
-            "or more <tool_call> objects with name and arguments, then stop."
-        )
-        lines.append(json.dumps(list(tools), separators=(",", ":"), ensure_ascii=True))
-    for message in messages:
-        role = message.get("role", "user").strip().capitalize()
-        content = message.get("content", "")
-        if content is None:
-            content = ""
-        if message.get("tool_calls"):
-            import json
-
-            content = f"{content}\n{json.dumps(message['tool_calls'], separators=(',', ':'))}"
-        lines.append(f"{role}: {content}")
-    lines.append("Assistant:")
-    return "\n".join(lines)
 
 
 def service_stop_token_ids(service) -> Tuple[Token, ...]:
