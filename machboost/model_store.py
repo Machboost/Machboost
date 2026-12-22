@@ -122,7 +122,10 @@ class ModelStore:
         return [_from_row(row) for row in rows]
 
     def copy(self, source: str, destination: str) -> StoredModel:
-        original = self.get(source)
+        original = self.find(source)
+        if original is None:
+            # Ollama clients also copy base models, which have no saved settings.
+            return self.create(destination, source)
         return self.create(
             destination,
             original.source,
