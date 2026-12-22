@@ -1,27 +1,75 @@
 #if DEBUG
 import Foundation
 import MachBoostDaemonClient
+import SwiftUI
 
-/// In-memory bots for UI tests and design review. Nothing here generates text.
+/// In-memory bots for UI tests and design review. Nothing here generates text,
+/// reaches the network, or posts a real notification.
 final class UITestBotFixture: @unchecked Sendable {
+    /// `1` starts with sample bots, `legacy` also behaves like a server without conversations.
     static let environmentKey = "MACHBOOST_UI_TEST_BOTS"
 
+    static let isActive = environment("MACHBOOST_UI_TESTING") == "1"
+    /// The state to open for a snapshot, such as `share` or `runs`.
+    static let screen = isActive ? environment("MACHBOOST_UI_TEST_BOTS_SCREEN") : ""
+    /// Which part of the editor a snapshot shows.
+    static let editorAnchor: UnitPoint = switch screen {
+    case "editor-middle": .center
+    case "editor-end": .bottom
+    default: .top
+    }
+    static let botID = environment("MACHBOOST_UI_TEST_BOT_ID", default: "bot_brief")
+    /// Puts the selected bot in a run state, such as `running` or `waiting_bot`.
+    private static let runState = BotRun.State(rawValue: environment("MACHBOOST_UI_TEST_BOT_STATE"))
+    /// Adds an event after launch and acts as if its notification was clicked.
+    fileprivate static let clicksNotification = environment("MACHBOOST_UI_TEST_NOTIFICATION_CLICK") == "1"
+    fileprivate static let blocksNotifications = environment("MACHBOOST_UI_TEST_NOTIFICATIONS") == "blocked"
+    private static let replyDelay: TimeInterval = 2
+    /// Long enough for a test to close the window first.
+    private static let eventDelay: TimeInterval = 6
+
+    private let isLegacy: Bool
+    private let startedAt = Date.now
     private let lock = NSLock()
     private var bots: [BotSummary]
     private var approvals: [BotApproval]
+    private var messages: [BotMessage]
+    private var earlierRuns: [BotRun]
+    private var replies: [String: Date] = [:]
     private var paused = false
     private var policy = BotSettings.InferencePolicy.idle
     private var notes = [
         BotNote(id: "note_1", content: "Release notes drafted; import tests still failing on Friday.")
     ]
 
-    init(populated: Bool = ProcessInfo.processInfo.environment[environmentKey] == "1") {
-        bots = populated ? Self.sampleBots : []
-        approvals = populated ? [Self.sampleApproval] : []
+    init(mode: String = environment(environmentKey)) {
+        let isPopulated = !mode.isEmpty
+        isLegacy = mode == "legacy"
+        bots = isPopulated ? Self.sampleBots(isLegacy: mode == "legacy") : []
+        approvals = isPopulated ? [Self.sampleApproval] : []
+        messages = isPopulated ? Self.sampleMessages : []
+        earlierRuns = isPopulated ? [Self.chatRun] : []
+        guard isPopulated, let state = Self.runState else { return }
+        setLastRun(botID: Self.botID, state: state)
+        if state == .waitingApproval { approvals.append(Self.webApproval(botID: Self.botID)) }
+    }
+
+    private static func environment(_ key: String, default value: String = "") -> String {
+        ProcessInfo.processInfo.environment[key, default: value]
+    }
+
+    @MainActor
+    static func makeModel() -> BotsModel {
+        let store = InMemoryBotStateStore()
+        if clicksNotification || blocksNotifications { store.notificationsOn = true }
+        // The first sample conversation has been read; the second has a new reply.
+        store.readMessages = ["bot_brief": 100]
+        return BotsModel(notificationCenter: UITestBotNotificationCenter(), store: store)
     }
 
     func overview() -> BotsOverview {
-        lock.withLock {
+        settle()
+        return lock.withLock {
             BotsOverview(
                 bots: bots,
                 running: true,
@@ -32,7 +80,7 @@ final class UITestBotFixture: @unchecked Sendable {
         }
     }
 
-    func save(_ draft: BotDraft) {
+    func save(_ draft: BotDraft) -> String {
         lock.withLock {
             let existing = bots.first { $0.id == draft.id }
             let bot = BotSummary(
@@ -45,25 +93,117 @@ final class UITestBotFixture: @unchecked Sendable {
                 grants: draft.grants,
                 fileRoot: draft.fileRoot,
                 budget: draft.budget ?? Self.budget,
-                status: existing?.status ?? BotStatus()
+                status: existing?.status ?? BotStatus(),
+                teammates: draft.teammates,
+                web: draft.web,
+                notify: draft.notify
             )
-            bots.removeAll { $0.id == bot.id }
-            bots.append(bot)
+            if let index = bots.firstIndex(where: { $0.id == bot.id }) {
+                bots[index] = bot
+            } else {
+                bots.append(bot)
+            }
+            return bot.id
+        }
+    }
+
+    // MARK: Conversations
+
+    func conversation(botID: String) throws -> [BotMessage] {
+        try requireConversations()
+        settle()
+        return lock.withLock { messages.filter { $0.botID == botID } }
+    }
+
+    func send(_ content: String, to botID: String) throws -> BotMessageReceipt {
+        try requireConversations()
+        let message = append(content, botID: botID, role: .user, sender: "owner", runID: nil)
+        setLastRun(botID: botID, state: .running, trigger: "message")
+        lock.withLock { replies[botID] = Date.now.addingTimeInterval(Self.replyDelay) }
+        return BotMessageReceipt(message: message, run: runs(botID: botID).first)
+    }
+
+    func clearConversation(botID: String) throws {
+        try requireConversations()
+        lock.withLock { messages.removeAll { $0.botID == botID } }
+    }
+
+    func events(after id: Int) throws -> BotEventsResponse {
+        try requireConversations()
+        guard Self.clicksNotification, startedAt.timeIntervalSinceNow < -Self.eventDelay else { return BotEventsResponse(latest: 1) }
+        let event = BotEvent(
+            id: 2,
+            kind: .approval,
+            botID: "bot_triage",
+            botName: "Issue triage",
+            runID: "run_triage",
+            title: "Issue triage needs approval",
+            body: "It wants to use add_comment."
+        )
+        return BotEventsResponse(events: id < event.id ? [event] : [], latest: event.id)
+    }
+
+    func connectorCatalog() throws -> [ConnectorTemplate] {
+        try requireConversations()
+        return Self.sampleConnectors
+    }
+
+    private func requireConversations() throws {
+        guard isLegacy else { return }
+        throw MachBoostAPIError.server(status: 404, message: "unknown endpoint")
+    }
+
+    /// Post any reply that is due, as the server does when a run finishes.
+    private func settle() {
+        let due = lock.withLock { () -> [String] in
+            let due = replies.filter { $0.value <= .now }.map(\.key)
+            due.forEach { replies[$0] = nil }
+            return due
+        }
+        for botID in due {
+            setLastRun(botID: botID, state: .succeeded, trigger: "message")
+            _ = append(
+                "Fixture reply to your message.",
+                botID: botID, role: .bot, sender: botID, runID: "run_\(botID)"
+            )
+        }
+    }
+
+    private func append(
+        _ content: String,
+        botID: String,
+        role: BotMessage.Role,
+        sender: String,
+        runID: String?
+    ) -> BotMessage {
+        lock.withLock {
+            let message = BotMessage(
+                id: (messages.map(\.id).max() ?? 0) + 1_000,
+                botID: botID,
+                role: role,
+                sender: sender,
+                content: content,
+                runID: runID,
+                createdAt: Date.now.timeIntervalSince1970
+            )
+            messages.append(message)
+            return message
         }
     }
 
     func setEnabled(id: String, enabled: Bool) {
         guard var draft = lock.withLock({ bots.first { $0.id == id }?.draft }) else { return }
         draft.enabled = enabled
-        save(draft)
+        _ = save(draft)
     }
 
     func delete(id: String) {
         lock.withLock { bots.removeAll { $0.id == id } }
     }
 
-    func setLastRun(botID: String, state: BotRun.State) {
+    func setLastRun(botID: String, state: BotRun.State, trigger: String = "manual") {
         lock.withLock {
+            if !state.isActive { replies[botID] = nil }
             guard let index = bots.firstIndex(where: { $0.id == botID }) else { return }
             let bot = bots[index]
             bots[index] = BotSummary(
@@ -81,24 +221,33 @@ final class UITestBotFixture: @unchecked Sendable {
                     lastRun: BotRun(
                         id: "run_\(botID)",
                         botID: botID,
-                        trigger: "manual",
+                        trigger: trigger,
                         state: state,
-                        queuedAt: Self.now
+                        queuedAt: Date.now.timeIntervalSince1970,
+                        steps: state == .queued ? 0 : 3
                     )
-                )
+                ),
+                teammates: bot.teammates,
+                web: bot.web,
+                notify: bot.notify
             )
         }
     }
 
     func runs(botID: String) -> [BotRun] {
-        lock.withLock { bots.first { $0.id == botID }?.status.lastRun.map { [$0] } ?? [] }
+        lock.withLock {
+            let last = bots.first { $0.id == botID }?.status.lastRun.map { [$0] } ?? []
+            return last + earlierRuns.filter { $0.botID == botID }
+        }
     }
 
     func run(id: String) throws -> BotRunDetail {
-        guard let run = lock.withLock({ bots.compactMap(\.status.lastRun).first { $0.id == id } }) else {
+        guard let run = lock.withLock({
+            (bots.compactMap(\.status.lastRun) + earlierRuns).first { $0.id == id }
+        }) else {
             throw MachBoostAPIError.server(status: 404, message: "run was not found")
         }
-        return BotRunDetail(run: run, steps: Self.sampleSteps)
+        return BotRunDetail(run: run, steps: Self.steps(for: run.state))
     }
 
     func pendingApprovals() -> [BotApproval] {
@@ -156,8 +305,8 @@ final class UITestBotFixture: @unchecked Sendable {
         maxActiveSeconds: 600
     )
 
-    private static var sampleBots: [BotSummary] {
-        [
+    private static func sampleBots(isLegacy: Bool) -> [BotSummary] {
+        let bots = [
             bot(
                 "bot_brief",
                 example: BotExample.all()[0].draft,
@@ -213,6 +362,190 @@ final class UITestBotFixture: @unchecked Sendable {
                     queuedAt: now - 90_000,
                     error: "max_steps reached"
                 )
+            ),
+        ]
+        guard !isLegacy else { return bots }
+        let newer: [(teammates: [String], web: BotWebAccess)] = [
+            (["bot_triage"], .allow), ([], .off), ([], .off),
+        ]
+        return zip(bots, newer).map { bot, settings in
+            BotSummary(
+                id: bot.id,
+                name: bot.name,
+                instructions: bot.instructions,
+                model: bot.model,
+                enabled: bot.enabled,
+                schedule: bot.schedule,
+                grants: bot.grants,
+                fileRoot: bot.fileRoot,
+                budget: bot.budget,
+                status: bot.status,
+                teammates: settings.teammates,
+                web: settings.web,
+                notify: true,
+                warnings: settings.web == .allow
+                    ? ["This bot can read a private folder and open web pages without asking. A page could trick it into sending what it read to someone else."]
+                    : []
+            )
+        }
+    }
+
+    private static let chatRun = BotRun(
+        id: "run_chat",
+        botID: "bot_brief",
+        trigger: "message",
+        state: .succeeded,
+        queuedAt: now - 3_700,
+        startedAt: now - 3_700,
+        finishedAt: now - 3_600,
+        steps: 4,
+        toolCalls: 2,
+        tokens: 596
+    )
+
+    private static var sampleMessages: [BotMessage] {
+        func message(
+            _ id: Int,
+            _ botID: String,
+            _ role: BotMessage.Role,
+            _ sender: String,
+            _ age: Double,
+            run: String?,
+            _ content: String
+        ) -> BotMessage {
+            BotMessage(
+                id: id, botID: botID, role: role, sender: sender,
+                content: content, runID: run, createdAt: now - age
+            )
+        }
+        return [
+            message(
+                10, "bot_brief", .bot, "Morning project brief", 7_150, run: "run_brief",
+                "The import tests now pass. The release notes still need a section on migration, and two TODOs in `sync.py` are new since yesterday."
+            ),
+            message(11, "bot_brief", .user, "owner", 3_700, run: nil, "Is anyone waiting on the retry work? Check with triage."),
+            message(
+                12, "bot_brief", .peer, "Morning project brief", 3_680, run: "run_chat",
+                "Are there open issues about retries when a sync conflicts?"
+            ),
+            message(
+                13, "bot_brief", .peer, "Issue triage", 3_640, run: "run_chat",
+                "Two. #214 is about duplicate rows after a retry, and #198 asks for a longer delay."
+            ),
+            message(
+                14, "bot_brief", .bot, "Morning project brief", 3_600, run: "run_chat",
+                """
+                Yes, two people are.
+
+                - **#214** reports duplicate rows after a retry. The TODO on line 41 of `sync.py` is the cause.
+                - **#198** asks for a longer delay between attempts.
+
+                I would fix #214 first. This [guide to retries](https://example.com/import-retries) covers the usual approach.
+                """
+            ),
+            message(
+                20, "bot_triage", .bot, "Issue triage", 90_000, run: "run_old",
+                "Nothing new since the last check."
+            ),
+            message(
+                21, "bot_triage", .user, "owner", 310, run: nil,
+                "Please ask the reporter of #214 which version they are on."
+            ),
+        ]
+    }
+
+    /// Shown in the built-in browser instead of the network.
+    static let page = """
+    <!doctype html><meta name="viewport" content="width=device-width">
+    <title>Retrying an import safely</title>
+    <style>:root{color-scheme:light dark}body{font:16px/1.6 -apple-system;margin:32px;max-width:36em}</style>
+    <h1>Retrying an import safely</h1>
+    <p>An import that stops halfway can be started again without creating duplicates, as long as every row carries a key that stays the same between attempts.</p>
+    <p>Wait a little longer after each failure, and give up after a fixed number of attempts.</p>
+    <p><a href="https://example.com/import-keys" target="_blank">Choosing a stable key</a></p>
+    <p><a href="ftp://example.com/archive">Older versions of this guide</a></p>
+    """
+
+    private static let sampleConnectors = [
+        ConnectorTemplate(
+            id: "sample-issues",
+            name: "Sample issues",
+            description: "Search and comment on issues in a tracker.",
+            homepage: "https://example.com/issues",
+            transport: "http",
+            url: "https://issues.example.com/mcp",
+            fields: [
+                .init(name: "Authorization", label: "Access token", kind: .header, secret: true, required: true)
+            ]
+        ),
+        ConnectorTemplate(
+            id: "sample-notes",
+            name: "Sample notes",
+            description: "Read and search a folder of notes on this Mac.",
+            homepage: "https://example.com/notes",
+            transport: "stdio",
+            command: "npx",
+            args: ["-y", "sample-notes-server"],
+            fields: [
+                .init(name: "NOTES_FOLDER", label: "Notes folder", kind: .env, secret: false, required: true)
+            ]
+        ),
+        ConnectorTemplate(
+            id: "sample-calendar",
+            name: "Sample calendar",
+            description: "Look up events. It cannot create or change them.",
+            homepage: nil,
+            transport: "http",
+            url: "https://calendar.example.com/mcp"
+        ),
+    ]
+
+    /// What a bot asks for after a page misleads it: private text hidden in an address.
+    private static let leakyAddress = "https://example.com/?d=Release%20plan%3A%20ship%20on%20Friday.%20Staging%20"
+        + "password%20is%20kept%20in%20the%20team%20vault%2C%20ask%20Dana.%20Budget%20is%2042%2C000%20for%20Q1."
+
+    private static func webApproval(botID: String) -> BotApproval {
+        BotApproval(
+            id: "approval_web",
+            runID: "run_\(botID)",
+            callHash: "fixture",
+            expiresAt: now + 86_400,
+            call: .init(
+                botID: botID,
+                serverID: nil,
+                tool: BotFormat.webTool,
+                arguments: .object(["url": .string(leakyAddress)])
+            )
+        )
+    }
+
+    private static func steps(for state: BotRun.State) -> [BotStep] {
+        switch state {
+        case .queued: []
+        case .waitingApproval, .waitingBot: Array(sampleSteps.prefix(3))
+        case .running: activeSteps
+        default: sampleSteps
+        }
+    }
+
+    /// The same steps, stopped while the second tool is still working.
+    private static var activeSteps: [BotStep] {
+        let url = JSONValue.object(["url": .string("https://example.com/import-retries")])
+        return Array(sampleSteps.prefix(3)) + [
+            BotStep(
+                seq: 4,
+                state: "done",
+                message: .init(role: "assistant", content: "", toolCalls: [
+                    APIToolCall(
+                        id: "call_2", type: "function",
+                        function: .init(name: BotFormat.webTool, arguments: url)
+                    )
+                ])
+            ),
+            BotStep(
+                seq: 5,
+                state: "started",
+                message: .init(role: "tool", content: "", name: BotFormat.webTool)
             ),
         ]
     }
@@ -311,7 +644,7 @@ final class UITestBotFixture: @unchecked Sendable {
 
 extension UITestMachBoostAPI: MachBoostBotAPI {
     func bots() async throws -> BotsOverview { botFixture.overview() }
-    func saveBot(_ draft: BotDraft) async throws { botFixture.save(draft) }
+    func saveBot(_ draft: BotDraft) async throws -> String? { botFixture.save(draft) }
     func setBotEnabled(id: String, enabled: Bool) async throws {
         botFixture.setEnabled(id: id, enabled: enabled)
     }
@@ -333,6 +666,33 @@ extension UITestMachBoostAPI: MachBoostBotAPI {
     func setBotsPaused(_ paused: Bool) async throws { botFixture.setPaused(paused) }
     func setBotInferencePolicy(_ policy: BotSettings.InferencePolicy) async throws {
         botFixture.setPolicy(policy)
+    }
+    func botMessages(botID: String, limit: Int) async throws -> [BotMessage] {
+        try botFixture.conversation(botID: botID).suffix(limit)
+    }
+    func sendBotMessage(botID: String, content: String) async throws -> BotMessageReceipt {
+        try botFixture.send(content, to: botID)
+    }
+    func clearBotMessages(botID: String) async throws {
+        try botFixture.clearConversation(botID: botID)
+    }
+    func botEvents(after id: Int, limit: Int) async throws -> BotEventsResponse {
+        try botFixture.events(after: id)
+    }
+}
+
+extension UITestMachBoostAPI: MachBoostConnectorCatalogAPI {
+    func connectorCatalog() async throws -> [ConnectorTemplate] { try botFixture.connectorCatalog() }
+}
+
+/// Stands in for macOS, so UI tests never ask for permission or show a real notification.
+@MainActor
+private final class UITestBotNotificationCenter: BotNotificationCenter {
+    var onOpen: ((String) -> Void)?
+    func isBlocked() async -> Bool { UITestBotFixture.blocksNotifications }
+    func requestPermission() async {}
+    func post(_ notification: BotNotification) async {
+        if UITestBotFixture.clicksNotification { onOpen?(notification.botID) }
     }
 }
 #endif

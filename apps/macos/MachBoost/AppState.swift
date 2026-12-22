@@ -40,7 +40,7 @@ final class AppState {
 
     let daemon = DaemonManager()
     let hostDiscovery = MachBoostHostDiscovery()
-    let bots = BotsModel()
+    let bots: BotsModel
     private let usesUITestAPI: Bool
     private(set) var configuration: ServerConfiguration
     private(set) var api: any MachBoostAPIProtocol
@@ -82,6 +82,7 @@ final class AppState {
     private(set) var indexingWorkspaces: Set<String> = []
     private(set) var isRefreshing = false
     private var heartbeatTask: Task<Void, Never>?
+    private var botPollingTask: Task<Void, Never>?
     private var teamAPIs: [UUID: any MachBoostAPIProtocol] = [:]
     private var requestAPIs: [String: any MachBoostAPIProtocol] = [:]
     private var requestHostIDs: [String: UUID] = [:]
@@ -95,6 +96,9 @@ final class AppState {
     let deviceID: String
     var showOnboarding = false
     var presentedError: String?
+    /// A bot to show as soon as a window is ready, for example after a notification click.
+    var requestedBotID: String?
+    private(set) var connectorCatalog: [ConnectorTemplate] = []
 
     init() {
         let environment = ProcessInfo.processInfo.environment
@@ -124,6 +128,7 @@ final class AppState {
         ) ?? .local
         let deviceID = Self.loadDeviceID()
         self.usesUITestAPI = usesUITestAPI
+        self.bots = Self.makeBotsModel(isTesting: isTesting, usesUITestAPI: usesUITestAPI)
         self.configuration = configuration
         self.apiToken = nil
         self.deviceID = deviceID
@@ -149,6 +154,45 @@ final class AppState {
 #endif
         if !isTesting {
             Self.syncCLIConnections(storedProfiles, mode: initialInferenceMode)
+        }
+        bots.notifier.onOpen = { [weak self] in self?.requestedBotID = $0 }
+    }
+
+    private static func makeBotsModel(isTesting: Bool, usesUITestAPI: Bool) -> BotsModel {
+#if DEBUG
+        if usesUITestAPI { return UITestBotFixture.makeModel() }
+#endif
+        guard !isTesting else { return BotsModel() }
+        return BotsModel(
+            notificationCenter: SystemBotNotificationCenter.isSupported
+                ? SystemBotNotificationCenter() : SilentBotNotificationCenter(),
+            store: UserDefaultsBotStateStore()
+        )
+    }
+
+    /// Runs for the life of the app, because bots keep working after the window closes.
+    private func startBotPolling() {
+        guard botPollingTask == nil else { return }
+        let interval: Duration = usesUITestAPI ? .seconds(2) : .seconds(15)
+        botPollingTask = Task { [weak self, bots] in
+            await bots.pollInBackground(every: interval) {
+                guard let self, self.serverIsRunning else { return nil }
+                return self.api
+            }
+        }
+    }
+
+    /// Run a bot action and show any failure. Returns whether it worked.
+    @discardableResult
+    func performBotAction(
+        _ action: @MainActor (any MachBoostBotAPI) async throws -> Void
+    ) async -> Bool {
+        do {
+            try await bots.perform(using: api, action)
+            return true
+        } catch {
+            presentedError = error.localizedDescription
+            return false
         }
     }
 
@@ -368,6 +412,7 @@ final class AppState {
     }
 
     func start() async {
+        startBotPolling()
         do {
             if configuration.lanEnabled {
                 apiToken = try await KeychainStore.tokenOrCreateAsync()
@@ -391,6 +436,7 @@ final class AppState {
 
     func startUITestMode() async {
         guard usesUITestAPI else { return }
+        startBotPolling()
         await refreshAll()
     }
 
@@ -515,6 +561,20 @@ final class AppState {
             cacheMetrics = nil
             mcpServers = []
             skills = []
+        } catch {
+            presentedError = error.localizedDescription
+        }
+    }
+
+    /// Stays empty on servers without a catalog, which hides it.
+    func refreshConnectorCatalog() async {
+        guard serverIsRunning, let api = api as? any MachBoostConnectorCatalogAPI else { return }
+        do {
+            connectorCatalog = try await api.connectorCatalog()
+        } catch let error as MachBoostAPIError where error.isMissingEndpoint {
+            connectorCatalog = []
+        } catch is CancellationError {
+        } catch let error as URLError where error.code == .cancelled {
         } catch {
             presentedError = error.localizedDescription
         }
@@ -938,6 +998,7 @@ final class AppState {
 
     func shutdown() async {
         heartbeatTask?.cancel()
+        botPollingTask?.cancel()
         await daemon.shutdown(endpoint: configuration.endpoint, apiToken: apiToken)
     }
 

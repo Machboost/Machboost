@@ -3,76 +3,36 @@ import SwiftUI
 
 struct BotsView: View {
     @Environment(AppState.self) private var appState
-    @State private var selectedBotID: String?
-    @State private var editing: BotEditing?
-    @State private var deleting: BotSummary?
+    let open: (String) -> Void
+    let edit: (BotEditing) -> Void
+    let delete: (BotSummary) -> Void
 
     private var bots: BotsModel { appState.bots }
 
     var body: some View {
         VStack(spacing: 0) {
-            if let bot = selectedBot {
-                BotDetailView(
-                    bot: bot,
-                    back: { selectedBotID = nil },
-                    edit: { editing = BotEditing(draft: bot.draft) },
-                    delete: { deleting = bot },
-                    perform: perform
-                )
-                .id(bot.id)
-            } else {
-                header
-                Divider()
-                ScrollView {
-                    list
-                        .padding(24)
-                        .frame(maxWidth: 1_000, alignment: .leading)
-                        .frame(maxWidth: .infinity)
-                }
+            header
+            Divider()
+            ScrollView {
+                list
+                    .padding(24)
+                    .frame(maxWidth: 1_000, alignment: .leading)
+                    .frame(maxWidth: .infinity)
             }
         }
         .background(AppStyle.canvas)
         .task {
             await bots.poll(every: .seconds(2)) { appState.serverIsRunning ? appState.api : nil }
         }
-        .sheet(item: $editing) { editing in
-            BotEditor(editing: editing) { draft in
-                let saved = await perform { try await $0.saveBot(draft) }
-                if saved { self.editing = nil }
-                return saved
-            }
-            .appControlStyles()
-        }
-        .confirmationDialog(
-            "Delete \(deleting?.name ?? "this bot")?",
-            isPresented: Binding(
-                get: { deleting != nil },
-                set: { if !$0 { deleting = nil } }
-            ),
-            presenting: deleting
-        ) { bot in
-            Button("Delete bot", role: .destructive) {
-                Task { await perform { try await $0.deleteBot(id: bot.id) } }
-            }
-        } message: { _ in
-            Text("Its run history and notes are deleted too. This cannot be undone.")
-        }
-#if DEBUG
-        .onChange(of: bots.overview?.bots.first?.id, initial: true) { openUITestScreen() }
-#endif
-    }
-
-    private var selectedBot: BotSummary? {
-        bots.overview?.bots.first { $0.id == selectedBotID }
     }
 
     private var header: some View {
         HStack(alignment: .top, spacing: 12) {
-            AppPageHeading("Bots", subtitle: "Local helpers that work on a schedule")
+            AppPageHeading("Bots", subtitle: "Local helpers you can talk to or put on a schedule")
             Spacer()
             if let overview = bots.overview, !overview.bots.isEmpty {
                 Button {
-                    Task { await perform { try await $0.setBotsPaused(!overview.paused) } }
+                    Task { await appState.performBotAction { try await $0.setBotsPaused(!overview.paused) } }
                 } label: {
                     Label(
                         overview.paused ? "Resume bots" : "Pause all",
@@ -84,7 +44,7 @@ struct BotsView: View {
                 .accessibilityIdentifier("bots-pause")
             }
             Button {
-                editing = BotEditing(draft: BotDraft())
+                edit(BotEditing(draft: BotDraft()))
             } label: {
                 Label("New bot", systemImage: "plus")
             }
@@ -102,7 +62,10 @@ struct BotsView: View {
             VStack(alignment: .leading, spacing: 24) {
                 BotAvailabilityNotice(overview: overview)
                 if !bots.approvals.isEmpty {
-                    BotApprovalList(approvals: bots.approvals, perform: perform)
+                    VStack(alignment: .leading, spacing: 10) {
+                        AppSectionLabel("Waiting for you")
+                        ForEach(bots.approvals) { BotApprovalCard(approval: $0) }
+                    }
                 }
                 if overview.bots.isEmpty {
                     examples
@@ -113,10 +76,9 @@ struct BotsView: View {
                             BotRow(
                                 bot: bot,
                                 paused: overview.paused,
-                                open: { selectedBotID = bot.id },
-                                edit: { editing = BotEditing(draft: bot.draft) },
-                                delete: { deleting = bot },
-                                perform: perform
+                                open: { open(bot.id) },
+                                edit: { edit(BotEditing(draft: bot.draft)) },
+                                delete: { delete(bot) }
                             )
                         }
                     }
@@ -175,9 +137,9 @@ struct BotsView: View {
                 .font(.system(size: 11))
                 .foregroundStyle(AppStyle.inkMuted)
             Button("Use this") {
-                editing = BotEditing(draft: example.draft, needsFolder: example.needsFolder)
+                edit(BotEditing(draft: example.draft, needsFolder: example.needsFolder))
             }
-                .accessibilityLabel("Use \(example.title)")
+            .accessibilityLabel("Use \(example.title)")
         }
         .frame(maxWidth: .infinity, minHeight: 190, alignment: .leading)
         .appCard()
@@ -200,7 +162,7 @@ struct BotsView: View {
                     selection: Binding(
                         get: { policy },
                         set: { value in
-                            Task { await perform { try await $0.setBotInferencePolicy(value) } }
+                            Task { await appState.performBotAction { try await $0.setBotInferencePolicy(value) } }
                         }
                     ),
                     options: [
@@ -213,30 +175,6 @@ struct BotsView: View {
             .appCard()
         }
     }
-
-    @discardableResult
-    private func perform(
-        _ action: @MainActor (any MachBoostBotAPI) async throws -> Void
-    ) async -> Bool {
-        do {
-            try await bots.perform(using: appState.api, action)
-            return true
-        } catch {
-            appState.presentedError = error.localizedDescription
-            return false
-        }
-    }
-
-#if DEBUG
-    private func openUITestScreen() {
-        switch ProcessInfo.processInfo.environment["MACHBOOST_UI_TEST_BOTS_SCREEN"] {
-        case "detail": selectedBotID = bots.overview?.bots.first?.id
-        case "editor": editing = bots.overview?.bots.dropFirst().first.map { BotEditing(draft: $0.draft) }
-        case "example": editing = BotEditing(draft: BotExample.all()[0].draft, needsFolder: true)
-        default: break
-        }
-    }
-#endif
 }
 
 /// A draft to open in the editor. Examples that read files need a folder first.
@@ -246,9 +184,54 @@ struct BotEditing: Identifiable {
     var needsFolder = false
 }
 
-typealias BotAction = @MainActor (
-    @MainActor (any MachBoostBotAPI) async throws -> Void
-) async -> Bool
+/// The editor and delete confirmation, shared by every screen that offers them.
+struct BotSheets: ViewModifier {
+    @Environment(AppState.self) private var appState
+    @Binding var editing: BotEditing?
+    @Binding var deleting: BotSummary?
+    let created: (String) -> Void
+    let deleted: (String) -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .sheet(item: $editing) { editing in
+                BotEditor(editing: editing, save: save)
+                    .appControlStyles()
+            }
+            .confirmationDialog(
+                "Delete \(deleting?.name ?? "this bot")?",
+                isPresented: Binding(
+                    get: { deleting != nil },
+                    set: { if !$0 { deleting = nil } }
+                ),
+                presenting: deleting
+            ) { bot in
+                Button("Delete bot", role: .destructive) {
+                    Task {
+                        if await appState.performBotAction({ try await $0.deleteBot(id: bot.id) }) {
+                            deleted(bot.id)
+                        }
+                    }
+                }
+            } message: { _ in
+                Text("Its conversation, run history, and notes are deleted too. This cannot be undone.")
+            }
+    }
+
+    private func save(_ draft: BotDraft) async -> Bool {
+        let alreadyNotified = draft.id.flatMap(appState.bots.bot)?.notify == true
+        var savedID: String?
+        let saved = await appState.performBotAction { savedID = try await $0.saveBot(draft) }
+        guard saved else { return false }
+        editing = nil
+        if draft.id == nil, let savedID { created(savedID) }
+        if draft.notify == true, !alreadyNotified {
+            // Waits for the person to answer macOS, so it must not hold up the editor.
+            Task { await appState.bots.notifier.turnOnIfUndecided() }
+        }
+        return true
+    }
+}
 
 private struct BotAvailabilityNotice: View {
     let overview: BotsOverview
@@ -299,21 +282,18 @@ private struct BotAvailabilityNotice: View {
 }
 
 private struct BotRow: View {
+    @Environment(AppState.self) private var appState
     let bot: BotSummary
     let paused: Bool
     let open: () -> Void
     let edit: () -> Void
     let delete: () -> Void
-    let perform: BotAction
 
     var body: some View {
         HStack(alignment: .top, spacing: 14) {
             Button(action: open) {
                 HStack(alignment: .top, spacing: 14) {
-                    AppIconTile(
-                        symbol: bot.schedule.kind == .manual ? "hand.tap" : "clock",
-                        color: bot.enabled ? AppStyle.accent : .secondary
-                    )
+                    BotAvatar(bot: bot, size: 36)
                     VStack(alignment: .leading, spacing: 5) {
                         HStack(spacing: 8) {
                             Text(bot.name)
@@ -342,13 +322,13 @@ private struct BotRow: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("bot-\(bot.name)")
 
-            BotRunButton(bot: bot, perform: perform)
+            BotRunButton(bot: bot)
                 .controlSize(.small)
             // The app's switch style always draws its label, so it is set for VoiceOver only.
             Toggle("", isOn: Binding(
                 get: { bot.enabled },
                 set: { enabled in
-                    Task { _ = await perform { try await $0.setBotEnabled(id: bot.id, enabled: enabled) } }
+                    Task { await appState.performBotAction { try await $0.setBotEnabled(id: bot.id, enabled: enabled) } }
                 }
             ))
             .accessibilityLabel("Schedule for \(bot.name)")
@@ -390,21 +370,21 @@ private struct BotRow: View {
     }
 }
 
-private struct BotRunButton: View {
+struct BotRunButton: View {
+    @Environment(AppState.self) private var appState
     let bot: BotSummary
-    let perform: BotAction
 
     var body: some View {
         if let run = bot.status.lastRun, run.state.isActive {
             Button {
-                Task { _ = await perform { try await $0.cancelBotRun(id: run.id) } }
+                Task { await appState.performBotAction { try await $0.cancelBotRun(id: run.id) } }
             } label: {
                 Label("Stop", systemImage: "stop.fill")
             }
             .accessibilityLabel("Stop \(bot.name)")
         } else {
             Button {
-                Task { _ = await perform { try await $0.runBot(id: bot.id) } }
+                Task { await appState.performBotAction { try await $0.runBot(id: bot.id) } }
             } label: {
                 Label("Run now", systemImage: "play.fill")
             }
@@ -413,7 +393,7 @@ private struct BotRunButton: View {
     }
 }
 
-private struct BotStateChip: View {
+struct BotStateChip: View {
     let state: BotRun.State
     var paused = false
 
@@ -426,6 +406,7 @@ private struct BotStateChip: View {
         case .queued: paused ? "Paused" : "Queued"
         case .running: "Working"
         case .waitingApproval: "Needs you"
+        case .waitingBot: "Asking a teammate"
         case .succeeded: "Done"
         case .failed: "Failed"
         case .cancelled: "Stopped"
@@ -437,7 +418,7 @@ private struct BotStateChip: View {
     private var color: Color {
         switch state {
         case .succeeded: AppStyle.green
-        case .running: AppStyle.accent
+        case .running, .waitingBot: AppStyle.accent
         case .failed: AppStyle.red
         case .waitingApproval, .budgetExceeded, .interrupted: AppStyle.amber
         case .queued, .cancelled: AppStyle.inkFaint
@@ -445,42 +426,36 @@ private struct BotStateChip: View {
     }
 }
 
-private struct BotApprovalList: View {
+/// One call waiting for an answer, with exactly what it would send.
+struct BotApprovalCard: View {
     @Environment(AppState.self) private var appState
-    let approvals: [BotApproval]
-    let perform: BotAction
+    @State private var isAnswering = false
+    let approval: BotApproval
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            AppSectionLabel("Waiting for you")
-            ForEach(approvals) { approval in
-                card(approval)
-            }
-        }
-    }
-
-    private func card(_ approval: BotApproval) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top, spacing: 12) {
-                AppIconTile(symbol: "hand.raised", color: AppStyle.amber)
+                AppIconTile(symbol: isWeb ? "globe" : "hand.raised", color: AppStyle.amber)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("\(botName(approval)) wants to use \(approval.call.tool)")
+                    Text(isWeb ? "\(botName) wants to read a web page" : "\(botName) wants to use \(approval.call.tool)")
                         .font(.system(size: 14, weight: .medium))
                         .foregroundStyle(AppStyle.ink)
-                    Text("\(connectorName(approval)) · expires \(BotFormat.date(approval.expiresAt))")
+                    Text("\(source) · expires \(BotFormat.date(approval.expiresAt))")
                         .font(.system(size: 12))
                         .foregroundStyle(AppStyle.inkMuted)
                 }
                 Spacer(minLength: 0)
             }
             VStack(alignment: .leading, spacing: 6) {
-                Text("It will send exactly this:")
+                Text(isWeb ? "It will open exactly this address:" : "It will send exactly this:")
                     .font(.system(size: 12))
                     .foregroundStyle(AppStyle.inkMuted)
-                Text(BotFormat.arguments(approval.call.arguments))
+                Text(verbatim: address.map(BotFormat.visible) ?? BotFormat.arguments(approval.call.arguments))
                     .font(.system(size: 12, design: .monospaced))
                     .foregroundStyle(AppStyle.ink)
                     .textSelection(.enabled)
+                    // Never shortened: what is cut off could be what matters.
+                    .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(12)
                     .background(
@@ -488,347 +463,48 @@ private struct BotApprovalList: View {
                         in: RoundedRectangle(cornerRadius: AppStyle.controlRadius, style: .continuous)
                     )
             }
+            if let warning {
+                Label(warning, systemImage: "exclamationmark.triangle.fill")
+                    .font(.system(size: 12))
+                    .foregroundStyle(AppStyle.amber)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("address-warning")
+            }
             HStack(spacing: 8) {
                 Spacer()
-                Button("Deny") { resolve(approval, approve: false) }
-                Button("Allow once") { resolve(approval, approve: true) }
-                    .buttonStyle(.appPrimary)
+                Button("Deny") { resolve(approve: false) }
+                    .accessibilityHint("The bot continues without this call")
+                Button("Approve") { resolve(approve: true) }
+                    .buttonStyle(AppButtonStyle(kind: warning == nil ? .primary : .secondary))
+                    .accessibilityHint("Allows this one call")
             }
+            .disabled(isAnswering)
         }
         .appCard()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("bot-approval")
     }
 
-    private func resolve(_ approval: BotApproval, approve: Bool) {
+    private var isWeb: Bool { BotFormat.isWebPage(approval.call) }
+    private var address: String? { BotFormat.webAddress(approval.call) }
+    private var warning: String? { address.flatMap(BotRisk.address) }
+
+    private var botName: String {
+        appState.bots.bot(id: approval.call.botID)?.name ?? "A bot"
+    }
+
+    private var source: String {
+        if isWeb { return "Public web" }
+        return appState.mcpServers.first { $0.id == approval.call.serverID }?.name ?? "Connector"
+    }
+
+    private func resolve(approve: Bool) {
+        isAnswering = true
         Task {
-            _ = await perform { try await $0.resolveBotApproval(approval, approve: approve) }
-        }
-    }
-
-    private func botName(_ approval: BotApproval) -> String {
-        appState.bots.overview?.bots.first { $0.id == approval.call.botID }?.name ?? "A bot"
-    }
-
-    private func connectorName(_ approval: BotApproval) -> String {
-        appState.mcpServers.first { $0.id == approval.call.serverID }?.name ?? "Connector"
-    }
-}
-
-private struct BotDetailView: View {
-    private enum Section: String, CaseIterable {
-        case runs = "Runs"
-        case notes = "Notes"
-    }
-
-    @Environment(AppState.self) private var appState
-    @State private var section = Section.runs
-    @State private var expandedRunID: String?
-    let bot: BotSummary
-    let back: () -> Void
-    let edit: () -> Void
-    let delete: () -> Void
-    let perform: BotAction
-
-    private var approvals: [BotApproval] {
-        appState.bots.approvals.filter { $0.call.botID == bot.id }
-    }
-
-    var body: some View {
-        VStack(spacing: 0) {
-            header
-            Divider()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 24) {
-                    if !approvals.isEmpty {
-                        BotApprovalList(approvals: approvals, perform: perform)
-                    }
-                    task
-                    VStack(alignment: .leading, spacing: 12) {
-                        AppSegmentedPicker(
-                            "Bot history",
-                            selection: $section,
-                            options: Section.allCases.map { .init(value: $0, title: $0.rawValue) }
-                        )
-                        .frame(maxWidth: 240)
-                        if section == .runs { runs } else { notes }
-                    }
-                }
-                .padding(24)
-                .frame(maxWidth: 1_000, alignment: .leading)
-                .frame(maxWidth: .infinity)
+            await appState.performBotAction {
+                try await $0.resolveBotApproval(approval, approve: approve)
             }
+            isAnswering = false
         }
-        .task(id: bot.status.lastRun) {
-            // The latest run changes whenever a step finishes, so this follows it live.
-            try? await appState.bots.refresh(botID: bot.id, using: appState.api)
-            if let expandedRunID { await loadDetail(expandedRunID) }
-#if DEBUG
-            if ProcessInfo.processInfo.environment["MACHBOOST_UI_TEST_BOTS_SCREEN"] == "detail",
-               expandedRunID == nil, let run = appState.bots.runs[bot.id]?.first {
-                toggle(run)
-            }
-#endif
-        }
-    }
-
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Button(action: back) {
-                Label("All bots", systemImage: "chevron.left")
-            }
-            .buttonStyle(.appGhost)
-            .controlSize(.small)
-            .padding(.leading, -11)
-            HStack(alignment: .top, spacing: 12) {
-                AppPageHeading(bot.name, subtitle: BotFormat.schedule(bot.schedule))
-                Spacer()
-                BotRunButton(bot: bot, perform: perform)
-                    .controlSize(.large)
-                Button("Edit", action: edit)
-                    .controlSize(.large)
-                Button(action: delete) {
-                    Image(systemName: "trash")
-                }
-                .buttonStyle(AppIconButtonStyle())
-                .padding(.top, 4)
-                .help("Delete bot")
-                .accessibilityLabel("Delete \(bot.name)")
-            }
-        }
-        .padding(24)
-    }
-
-    private var task: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            if let reason = bot.status.disabledReason {
-                Label(BotFormat.problem(reason), systemImage: "exclamationmark.triangle.fill")
-                    .font(.system(size: 12))
-                    .foregroundStyle(AppStyle.amber)
-            }
-            Text(bot.instructions)
-                .font(.system(size: 13))
-                .foregroundStyle(AppStyle.ink)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-            Divider()
-            fact("Model", bot.model)
-            fact("Folder", bot.fileRoot.map { "\($0) (read only)" } ?? "No file access")
-            fact("Tools", tools)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .appCard()
-    }
-
-    private var tools: String {
-        guard !bot.grants.isEmpty else { return "None" }
-        return bot.grants.map {
-            BotToolAccess(grant: $0) == .read ? "\($0.tool) (reads)" : "\($0.tool) (asks first)"
-        }
-        .joined(separator: ", ")
-    }
-
-    private func fact(_ title: String, _ value: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Text(title)
-                .foregroundStyle(AppStyle.inkMuted)
-                .frame(width: 56, alignment: .leading)
-            Text(value)
-                .foregroundStyle(AppStyle.ink)
-                .textSelection(.enabled)
-        }
-        .font(.system(size: 12))
-    }
-
-    @ViewBuilder
-    private var runs: some View {
-        let runs = appState.bots.runs[bot.id] ?? []
-        if runs.isEmpty {
-            placeholder("No runs yet. Use Run now to try it.")
-        } else {
-            VStack(spacing: 0) {
-                ForEach(runs) { run in
-                    runRow(run)
-                    if run.id != runs.last?.id { Divider() }
-                }
-            }
-            .appCard(padding: nil)
-        }
-    }
-
-    private func runRow(_ run: BotRun) -> some View {
-        let expanded = expandedRunID == run.id
-        return VStack(alignment: .leading, spacing: 12) {
-            Button { toggle(run) } label: {
-                HStack(spacing: 10) {
-                    BotStateChip(state: run.state, paused: appState.bots.overview?.paused == true)
-                    Text(BotFormat.date(run.startedAt ?? run.queuedAt))
-                        .foregroundStyle(AppStyle.ink)
-                    Text(run.trigger == "schedule" ? "Scheduled" : "Started by you")
-                        .foregroundStyle(AppStyle.inkMuted)
-                    Spacer()
-                    Text("\(run.tokens) tokens")
-                        .foregroundStyle(AppStyle.inkMuted)
-                        .monospacedDigit()
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(AppStyle.inkFaint)
-                        .rotationEffect(.degrees(expanded ? 90 : 0))
-                }
-                .font(.system(size: 12))
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityValue(expanded ? "Expanded" : "Collapsed")
-            .accessibilityIdentifier("bot-\(run.id)")
-            if expanded {
-                timeline(run)
-            }
-        }
-        .padding(16)
-    }
-
-    @ViewBuilder
-    private func timeline(_ run: BotRun) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            if let error = run.error {
-                Label(BotFormat.problem(error), systemImage: "exclamationmark.triangle.fill")
-                    .font(.system(size: 12))
-                    .foregroundStyle(AppStyle.amber)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            ForEach(appState.bots.details[run.id]?.steps ?? []) { step in
-                BotStepView(step: step)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var notes: some View {
-        let notes = appState.bots.notes[bot.id] ?? []
-        if notes.isEmpty {
-            placeholder("No notes yet. Bots save these to remember things between runs.")
-        } else {
-            VStack(spacing: 0) {
-                ForEach(notes) { note in
-                    HStack(alignment: .top, spacing: 12) {
-                        Text(note.content)
-                            .font(.system(size: 13))
-                            .foregroundStyle(AppStyle.ink)
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        Button { deleteNote(note) } label: {
-                            Image(systemName: "xmark")
-                        }
-                        .buttonStyle(AppIconButtonStyle())
-                        .help("Delete note")
-                        .accessibilityLabel("Delete note")
-                    }
-                    .padding(14)
-                    if note.id != notes.last?.id { Divider() }
-                }
-            }
-            .appCard(padding: nil)
-        }
-    }
-
-    private func placeholder(_ text: String) -> some View {
-        Text(text)
-            .font(.system(size: 13))
-            .foregroundStyle(AppStyle.inkMuted)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .appCard()
-    }
-
-    private func toggle(_ run: BotRun) {
-        guard expandedRunID != run.id else {
-            expandedRunID = nil
-            return
-        }
-        expandedRunID = run.id
-        Task { await loadDetail(run.id) }
-    }
-
-    private func loadDetail(_ runID: String) async {
-        do {
-            try await appState.bots.loadDetail(runID: runID, using: appState.api)
-        } catch is CancellationError {
-        } catch let error as URLError where error.code == .cancelled {
-        } catch {
-            appState.presentedError = error.localizedDescription
-        }
-    }
-
-    private func deleteNote(_ note: BotNote) {
-        Task {
-            if await perform({ try await $0.deleteBotNote(id: note.id) }) {
-                try? await appState.bots.refresh(botID: bot.id, using: appState.api)
-            }
-        }
-    }
-}
-
-private struct BotStepView: View {
-    let step: BotStep
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: symbol)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(color)
-                .frame(width: 16, height: 16)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 5) {
-                Text(title)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(AppStyle.ink)
-                if !step.message.content.isEmpty {
-                    // Plain text: links or images in bot output must not be live.
-                    Text(verbatim: step.message.content)
-                        .font(.system(size: 12, design: isTool ? .monospaced : .default))
-                        .foregroundStyle(isTool ? AppStyle.inkMuted : AppStyle.ink)
-                        .lineLimit(isTool ? 12 : nil)
-                        .textSelection(.enabled)
-                }
-                ForEach(step.message.toolCalls ?? [], id: \.self) { call in
-                    Text(verbatim: "\(call.function.name) \(BotFormat.arguments(call.function.arguments ?? .null))")
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(AppStyle.inkMuted)
-                        .lineLimit(8)
-                        .textSelection(.enabled)
-                }
-            }
-        }
-    }
-
-    private var isTool: Bool { step.message.role == "tool" }
-
-    private var title: String {
-        switch step.message.role {
-        case "user": return "Started"
-        case "assistant": return step.message.toolCalls?.isEmpty == false ? "Asked for a tool" : "Replied"
-        default:
-            let name = step.message.name ?? "Tool"
-            switch step.state {
-            case "done": return name
-            case "started": return "\(name) is running"
-            case "denied": return "\(name) was not allowed"
-            case "unknown": return "\(name) may not have finished"
-            default: return "\(name) failed"
-            }
-        }
-    }
-
-    private var symbol: String {
-        switch step.message.role {
-        case "user": "play.circle"
-        case "assistant": "text.bubble"
-        default: step.state == "denied" ? "hand.raised" : "wrench.and.screwdriver"
-        }
-    }
-
-    private var color: Color {
-        guard isTool, step.state != "done", step.state != "started" else { return AppStyle.inkMuted }
-        return AppStyle.amber
     }
 }

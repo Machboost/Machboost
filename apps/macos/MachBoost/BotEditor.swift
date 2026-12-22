@@ -36,15 +36,21 @@ struct BotEditor: View {
                     basics
                     schedule
                     access
+                    if draft.teammates != nil { teammates }
+                    if draft.notify != nil { notifications }
                     if draft.budget != nil { limits }
                 }
                 .padding(20)
             }
+#if DEBUG
+            .defaultScrollAnchor(UITestBotFixture.editorAnchor)
+#endif
         }
         .frame(width: 620, height: 640)
         .background(AppStyle.canvas)
         .task {
             if draft.model.isEmpty { draft.model = defaultModel ?? "" }
+            offerNewerSettings()
             await loadTools()
         }
     }
@@ -212,6 +218,10 @@ struct BotEditor: View {
                         .accessibilityIdentifier("bot-folder")
                 }
                 .padding(14)
+                if draft.web != nil {
+                    Divider()
+                    webRow
+                }
                 ForEach(rows) { row in
                     Divider()
                     toolRow(row)
@@ -229,12 +239,116 @@ struct BotEditor: View {
                 note("Add connectors in Extensions to offer more tools.")
             }
             ForEach(tools?.errors.values.sorted() ?? [], id: \.self) { note($0, warning: true) }
+            if let risk = BotRisk.web(draft, teammates: chosenTeammates) {
+                note(risk, warning: true)
+                    .accessibilityIdentifier("web-risk")
+            }
             if draft.fileRoot != nil, draft.grants.contains(where: { $0.mode == "allow" }) {
                 note(
                     "Text in this folder could trick the bot into sending file contents to a tool "
                         + "that runs without asking. Use “Ask me every time” if the files are private.",
                     warning: true
                 )
+            }
+        }
+    }
+
+    private var webRow: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Web pages")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(AppStyle.ink)
+                Text("Reads the text of public pages. It cannot sign in, fill in forms, or use the browser.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(AppStyle.inkMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer()
+            Picker("Web access", selection: Binding(
+                get: { draft.web ?? .off },
+                set: { draft.web = $0 }
+            )) {
+                Text("Off").tag(BotWebAccess.off)
+                Text("Ask each time").tag(BotWebAccess.ask)
+                Text("Allow").tag(BotWebAccess.allow)
+            }
+            .labelsHidden()
+            .frame(width: 180)
+            .accessibilityIdentifier("bot-web")
+        }
+        .padding(14)
+    }
+
+    private var teammates: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            AppSectionLabel("Teammates")
+            if otherBots.isEmpty {
+                note("Make another bot, and this one can ask it for help.")
+            } else {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(otherBots) { bot in
+                        teammateRow(bot)
+                        if bot.id != otherBots.last?.id { Divider() }
+                    }
+                }
+                .appCard(padding: nil)
+                note("It can send these bots a message and wait for the answer. Each one works with its own access and limits.")
+            }
+        }
+    }
+
+    private func teammateRow(_ bot: BotSummary) -> some View {
+        Toggle(isOn: Binding(
+            get: { draft.teammates?.contains(bot.id) == true },
+            set: { isOn in
+                draft.teammates?.removeAll { $0 == bot.id }
+                if isOn { draft.teammates?.append(bot.id) }
+            }
+        )) {
+            HStack(spacing: 10) {
+                BotAvatar(bot: bot, size: 26)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(bot.name)
+                        .font(.system(size: 13, weight: .medium))
+                    Text(BotFormat.access(bot))
+                        .font(.system(size: 12))
+                        .foregroundStyle(AppStyle.inkMuted)
+                }
+                .lineLimit(1)
+            }
+        }
+        .toggleStyle(AppCheckboxToggleStyle())
+        .accessibilityLabel("Teammate \(bot.name)")
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var notifications: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            AppSectionLabel("Notifications")
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Tell me when a run finishes or fails")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(AppStyle.ink)
+                    Text("You are always told when it needs approval, unless notifications are off in Settings.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(AppStyle.inkMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer()
+                // The app's switch style always draws its label, so it is set for VoiceOver only.
+                Toggle("", isOn: Binding(
+                    get: { draft.notify == true },
+                    set: { draft.notify = $0 }
+                ))
+                .accessibilityLabel("Tell me when a run finishes or fails")
+                .accessibilityIdentifier("bot-notify")
+            }
+            .appCard(padding: 14)
+            if draft.notify == true, appState.bots.notifier.isOn == false {
+                note("Bot notifications are off for the whole app. Turn them on in Settings.", warning: true)
             }
         }
     }
@@ -373,7 +487,16 @@ struct BotEditor: View {
             ?? localModels.first)?.name
     }
 
-    private var needsTools: Bool { draft.fileRoot != nil || !draft.grants.isEmpty }
+    private var needsTools: Bool {
+        draft.fileRoot != nil || !draft.grants.isEmpty || (draft.web ?? .off) != .off
+            || draft.teammates?.isEmpty == false
+    }
+    private var otherBots: [BotSummary] {
+        (appState.bots.overview?.bots ?? []).filter { $0.id != draft.id }
+    }
+    private var chosenTeammates: [BotSummary] {
+        otherBots.filter { draft.teammates?.contains($0.id) == true }
+    }
     private var hasConnectors: Bool { appState.mcpServers.contains(where: \.enabled) }
     private var timezone: String { draft.schedule.timezone ?? TimeZone.current.identifier }
 
@@ -384,6 +507,15 @@ struct BotEditor: View {
             && (!needsFolder || draft.fileRoot != nil)
             && (draft.schedule.kind != .interval || interval.count > 0)
             && (draft.schedule.kind != .daily || !draft.schedule.weekdays.isEmpty)
+    }
+
+    /// Settings an older server would reject stay nil, which hides them and leaves
+    /// them out when saving.
+    private func offerNewerSettings() {
+        guard draft.id == nil, appState.bots.notifier.isSupported == true else { return }
+        draft.teammates = draft.teammates ?? []
+        draft.web = draft.web ?? .off
+        draft.notify = draft.notify ?? true
     }
 
     private func setGrant(_ grant: BotToolGrant?, for row: ToolRow) {
@@ -417,6 +549,8 @@ struct BotEditor: View {
 
     private func submit() {
         var result = draft
+        // A teammate that has since been deleted would make the server refuse the bot.
+        if draft.teammates != nil { result.teammates = chosenTeammates.map(\.id) }
         switch draft.schedule.kind {
         case .manual:
             result.schedule = BotSchedule()
@@ -435,6 +569,46 @@ struct BotEditor: View {
             _ = await save(result)
             isSaving = false
         }
+    }
+}
+
+/// Plain warnings about access that is riskier than it looks.
+enum BotRisk {
+    private static let longPath = 60
+    private static let longHost = 40
+
+    /// Opening an address tells its site everything in it, so a misled bot can leak
+    /// text through one that looks harmless.
+    static func address(_ address: String) -> String? {
+        let parts = URLComponents(string: address)
+        let isPlain = parts.map {
+            ($0.percentEncodedQuery ?? "").isEmpty
+                && $0.percentEncodedPath.count <= longPath
+                && ($0.percentEncodedHost ?? "").count <= longHost
+        }
+        guard isPlain != true else { return nil }
+        return "This address carries extra text, and the site receives all of it. "
+            + "Read it to the end, and deny it if any part could come from your files, notes, or messages."
+    }
+
+    static func web(_ draft: BotDraft, teammates: [BotSummary] = []) -> String? {
+        guard let web = draft.web, web != .off else { return nil }
+        let asks = web == .ask
+        if draft.fileRoot != nil {
+            return asks
+                ? "A page can contain hidden instructions, and a web address can carry text from your files. "
+                    + "Before you approve a page, check that its address contains nothing private."
+                : "A page can contain hidden instructions that get this bot to put text from your files "
+                    + "in a web address, which sends it to a stranger. Choose “Ask each time” if the files are private."
+        }
+        if !draft.grants.isEmpty {
+            return "A page can contain hidden instructions that get this bot to misuse the tools you allow. "
+                + "Keep tools that touch anything private on “Ask me every time”."
+        }
+        let exposed = teammates.filter { $0.fileRoot != nil || !$0.grants.isEmpty }.map(\.name)
+        guard !exposed.isEmpty else { return nil }
+        return "A page can contain hidden instructions that this bot passes on. "
+            + "\(exposed.formatted(.list(type: .and))) can use files or tools."
     }
 }
 

@@ -1,0 +1,130 @@
+import Foundation
+import MachBoostDaemonClient
+
+/// One entry in a bot conversation, in the order it is shown.
+enum BotTimelineItem: Identifiable, Equatable {
+    case message(BotMessage)
+    /// The tools a finished run used, shown above its reply.
+    case activity(BotRun)
+    /// A run that ended without a reply.
+    case problem(BotRun)
+
+    var id: String {
+        switch self {
+        case let .message(message): "message-\(message.id)"
+        case let .activity(run): "activity-\(run.id)"
+        case let .problem(run): "problem-\(run.id)"
+        }
+    }
+
+    /// Combine messages with what is known about the runs behind them. Both lists
+    /// may cover different periods, so runs older than the first message are left out.
+    static func items(messages: [BotMessage], runs: [BotRun]) -> [BotTimelineItem] {
+        let runsByID = Dictionary(runs.map { ($0.id, $0) }) { first, _ in first }
+        let answered = Set(messages.filter { $0.role == .bot }.compactMap(\.runID))
+        let start = messages.first?.createdAt ?? .infinity
+        // A teammate's run answers the bot that asked, which shows up as a message.
+        var problems = runs
+            .filter { !$0.state.isActive && !answered.contains($0.id) && $0.trigger != "teammate" }
+            .filter { endedAt($0) >= start }
+            .sorted { endedAt($0) < endedAt($1) }[...]
+        var items: [BotTimelineItem] = []
+        for message in messages {
+            while let problem = problems.first, endedAt(problem) < message.createdAt {
+                items.append(.problem(problem))
+                problems.removeFirst()
+            }
+            if message.role == .bot, let run = message.runID.flatMap({ runsByID[$0] }), run.toolCalls > 0 {
+                items.append(.activity(run))
+            }
+            items.append(.message(message))
+        }
+        return items + problems.map(BotTimelineItem.problem)
+    }
+
+    /// Who a teammate message was addressed to: whoever else spoke in the same run.
+    static func recipient(of message: BotMessage, in messages: [BotMessage]) -> String? {
+        guard message.role == .peer, message.runID != nil else { return nil }
+        return messages.first {
+            $0.role == .peer && $0.runID == message.runID && $0.sender != message.sender
+        }?.sender
+    }
+
+    private static func endedAt(_ run: BotRun) -> Double {
+        run.finishedAt ?? run.startedAt ?? run.queuedAt
+    }
+}
+
+/// One tool call in words, with its exact arguments and result kept for inspection.
+struct BotActivity: Identifiable, Equatable {
+    enum State {
+        case running, done, denied, failed, unknown
+    }
+
+    let id: Int
+    let title: String
+    let symbol: String
+    let state: State
+    let arguments: String
+    let output: String
+
+    static func activities(in steps: [BotStep]) -> [BotActivity] {
+        // Each tool result follows its request, so the two lists line up.
+        let calls = steps.flatMap { $0.message.toolCalls ?? [] }
+        let results = steps.filter { $0.message.role == "tool" }
+        return results.enumerated().map { index, step in
+            let call = calls.indices.contains(index) ? calls[index].function : nil
+            let name = step.message.name ?? call?.name ?? "tool"
+            let description = describe(name, call?.arguments)
+            return BotActivity(
+                id: step.seq,
+                title: description.title,
+                symbol: description.symbol,
+                state: state(step.state),
+                arguments: call?.arguments.map(BotFormat.arguments) ?? "",
+                output: step.message.content
+            )
+        }
+    }
+
+    var status: String {
+        switch state {
+        case .running: "Working"
+        case .done: "Done"
+        case .denied: "Not allowed"
+        case .failed: "Failed"
+        case .unknown: "May not have finished"
+        }
+    }
+
+    private static func state(_ value: String) -> State {
+        switch value {
+        case "done": .done
+        case "started": .running
+        case "denied": .denied
+        case "unknown": .unknown
+        default: .failed
+        }
+    }
+
+    private static func describe(
+        _ name: String,
+        _ arguments: JSONValue?
+    ) -> (title: String, symbol: String) {
+        func text(_ key: String) -> String? {
+            guard case let .object(values) = arguments, case let .string(value) = values[key],
+                  !value.isEmpty
+            else { return nil }
+            return value
+        }
+        switch name {
+        case "search_files": return (text("query").map { "Search files for “\($0)”" } ?? "Search files", "magnifyingglass")
+        case "read_file": return ("Read \(text("path") ?? "a file")", "doc.text")
+        case "list_files": return ("List files", "folder")
+        case "save_note": return ("Save a note", "note.text")
+        case BotFormat.webTool: return ("Read \(text("url") ?? "a web page")", "globe")
+        case "ask_teammate": return ("Ask \(text("name") ?? "a teammate")", "person.2")
+        default: return ("Use \(name)", "wrench.and.screwdriver")
+        }
+    }
+}

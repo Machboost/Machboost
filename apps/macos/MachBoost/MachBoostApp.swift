@@ -75,6 +75,7 @@ struct MachBoostApp: App {
                 .frame(width: 18, height: 18)
                 .accessibilityLabel("MachBoost")
                 .help(appState.serverIsRunning ? "MachBoost: server running" : "MachBoost: server stopped")
+                .modifier(BotRequestPresenter(appState: appState))
         }
         .menuBarExtraStyle(.menu)
 
@@ -83,6 +84,26 @@ struct MachBoostApp: App {
                 .environment(appState)
                 .appControlStyles()
                 .frame(width: 680, height: 540)
+        }
+    }
+}
+
+/// Brings a window forward when a notification asks for a bot. It lives in the menu
+/// bar item because that outlasts the window.
+private struct BotRequestPresenter: ViewModifier {
+    @Environment(\.openWindow) private var openWindow
+    let appState: AppState
+
+    func body(content: Content) -> some View {
+        content.onChange(of: appState.requestedBotID) { _, requested in
+            guard requested != nil else { return }
+            let app = NSApplication.shared
+            app.activate(ignoringOtherApps: true)
+            if let window = app.windows.first(where: { $0.canBecomeMain && ($0.isVisible || $0.isMiniaturized) }) {
+                window.makeKeyAndOrderFront(nil)
+            } else {
+                openWindow(id: "main")
+            }
         }
     }
 }
@@ -153,6 +174,12 @@ enum DebugSnapshot {
             NSApplication.shared.appearance = NSAppearance(named: .darkAqua)
         } else if environment["MACHBOOST_UI_APPEARANCE"] == "light" {
             NSApplication.shared.appearance = NSAppearance(named: .aqua)
+        }
+        // A size such as "760x560" checks the layout of a small window.
+        let size = environment["MACHBOOST_UI_WINDOW_SIZE", default: ""].split(separator: "x").compactMap { Double($0) }
+        if size.count == 2, let window = NSApplication.shared.windows.first(where: \.canBecomeMain) {
+            window.setFrameAutosaveName("")
+            window.setContentSize(NSSize(width: size[0], height: size[1]))
         }
         guard let path = environment["MACHBOOST_UI_SNAPSHOT"] else { return }
         let delay = Double(environment["MACHBOOST_UI_SNAPSHOT_DELAY"] ?? "") ?? 4
