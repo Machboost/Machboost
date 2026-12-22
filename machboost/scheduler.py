@@ -10,6 +10,10 @@ import time
 from typing import Any, Callable, Iterator, Optional, Sequence
 
 
+# The pool closed because its idle model was unloaded, so a request may load it again.
+EVICTED_REASON = "model_evicted"
+
+
 class RequestAdmissionError(RuntimeError):
     def __init__(self, message: str, *, reason: str) -> None:
         super().__init__(message)
@@ -58,6 +62,7 @@ class ReplicaPool:
         self._next_ticket = 0
         self._last_tenant: Optional[str] = None
         self._closed = False
+        self._closed_reason = "scheduler_closed"
         self._accepted = 0
         self._completed = 0
         self._rejected = 0
@@ -110,7 +115,7 @@ class ReplicaPool:
             if self._closed:
                 raise RequestAdmissionError(
                     "model scheduler is shutting down",
-                    reason="scheduler_closed",
+                    reason=self._closed_reason,
                 )
             if self._waiters or not self._has_capacity():
                 if len(self._waiters) >= self.max_queue:
@@ -179,13 +184,14 @@ class ReplicaPool:
             self._completed += 1
             self._condition.notify_all()
 
-    def close(self, *, wait: bool = True) -> None:
+    def close(self, *, wait: bool = True, timeout: Optional[float] = None) -> bool:
+        """Refuse new requests and return whether the active ones have finished."""
         with self._condition:
             self._closed = True
             self._condition.notify_all()
             if wait:
-                while any(self._active):
-                    self._condition.wait()
+                return self._condition.wait_for(lambda: not any(self._active), timeout)
+            return not any(self._active)
 
     def try_close_idle(self) -> bool:
         """Close the pool only when no admitted or queued request can use it."""
@@ -193,6 +199,7 @@ class ReplicaPool:
             if any(self._active) or self._waiters:
                 return False
             self._closed = True
+            self._closed_reason = EVICTED_REASON
             self._condition.notify_all()
             return True
 
