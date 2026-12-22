@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from machboost.models import (
+    select_backend_for_repo,
     DFLASH_ALIASES,
     MODEL_ALIASES,
     OLLAMA_MLX_ALIASES,
@@ -148,7 +149,7 @@ class ModelCatalogTests(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            with patch("machboost.models.cached_repo_path", return_value=snapshot):
+            with patch("machboost.models._cached_snapshot_path", return_value=snapshot):
                 resolution = resolve_model(
                     "lmstudio-community/gemma-4-26B-A4B-it-QAT-MLX-4bit"
                 )
@@ -506,6 +507,20 @@ class ModelCatalogTests(unittest.TestCase):
                 result = cached_repo_path("organization/model")
 
         self.assertEqual(result, snapshot.resolve())
+
+    def test_vision_backend_survives_config_only_revision(self):
+        with tempfile.TemporaryDirectory() as directory:
+            snapshot = Path(directory)
+            Path(snapshot, "config.json").write_text(
+                json.dumps({"model_type": "gemma4"}), encoding="utf-8"
+            )
+            hub = types.ModuleType("huggingface_hub")
+            hub.snapshot_download = lambda **_: str(snapshot)
+            with patch.dict(sys.modules, {"huggingface_hub": hub}):
+                self.assertIsNone(cached_repo_path("mlx-community/gemma-4"))
+                self.assertEqual(
+                    select_backend_for_repo("mlx-community/gemma-4"), "mlx-vlm"
+                )
 
     def test_cached_repo_path_rejects_partial_index_without_weight_shards(self):
         with tempfile.TemporaryDirectory() as directory:
