@@ -1,12 +1,25 @@
-import unittest
+import json
+import socket
 import threading
+import time
+import unittest
+from unittest.mock import patch
 
-from machboost.client import MachBoostAPIError
+from machboost.client import MachBoostAPIError, MachBoostClient
+from machboost.pool_settings import PoolSettings
 from machboost.routing import (
     HostTarget,
+    HostSnapshot,
     MachBoostHostPool,
+    Outcome,
+    RouteRequest,
+    ScoredHostRouter,
+    classify_response,
+    conversation_affinity,
     expected_delay_score,
+    probe_host,
 )
+from machboost.server import LoadedModel, ModelConfig, OperationRegistry
 
 
 class FakeHostClient:
@@ -33,9 +46,10 @@ class FakeHostClient:
             },
             "models": [
                 {
-                    "model": "coder",
-                    "replicas": self.fixture.get("replicas", 1),
+                    "name": "org/coder",
+                    "model": "org/coder",
                     "scheduler": {
+                        "replicas": self.fixture.get("replicas", 1),
                         "active_requests": self.fixture.get("active", 0),
                         "queued_requests": self.fixture.get("queued", 0),
                     },
@@ -180,6 +194,8 @@ class HostPoolTests(unittest.TestCase):
                 },
             }
         )
+        # Equal hosts are chosen at random, so pick the gated one first.
+        pool.router._choose = lambda probes: probes[0]
         first_rows = []
 
         def consume_first():
@@ -268,6 +284,295 @@ class HostPoolTests(unittest.TestCase):
         by_id = {row["id"]: row for row in status["hosts"]}
         self.assertFalse(by_id["studio"]["online"])
         self.assertFalse(by_id["laptop"]["supports_model"])
+
+    def test_one_bad_request_leaves_the_host_available(self):
+        pool, clients = self.pool(
+            {
+                "http://studio:11435": {"chat_error": MachBoostAPIError("bad", status=400)},
+                "http://laptop:11435": {"cached": False, "loaded": False},
+            }
+        )
+        with self.assertRaises(MachBoostAPIError):
+            list(pool.chat("coder", []))
+        del clients["http://studio:11435"].fixture["chat_error"]
+
+        self.assertTrue(list(pool.chat("coder", []))[-1]["done"])
+
+    def test_health_checks_do_not_end_a_cooldown(self):
+        pool, clients = self.pool(
+            {
+                "http://studio:11435": {
+                    "latency": 0.1,
+                    "chat_error": MachBoostAPIError("broken", status=500),
+                },
+                "http://laptop:11435": {"latency": 5.0},
+            }
+        )
+        for _ in range(4):
+            self.assertTrue(list(pool.chat("coder", []))[-1]["done"])
+
+        self.assertEqual(len(clients["http://studio:11435"].calls), 1)
+
+    def test_a_host_without_a_saved_key_never_receives_this_macs_token(self):
+        with patch.dict("os.environ", {"MACHBOOST_API_TOKEN": "admin-secret"}):
+            pool = MachBoostHostPool([HostTarget("a", "a", "http://a:1")])
+
+        for client in (*pool._clients.values(), *pool._probe_clients.values()):
+            self.assertNotIn("Authorization", client._headers())
+
+    def test_a_hung_host_costs_one_short_check(self):
+        listener = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(listener.close)
+
+        def factory(endpoint, **kwargs):
+            if endpoint.startswith("http://127"):
+                return MachBoostClient(endpoint, **kwargs)
+            return FakeHostClient(endpoint, fixtures={endpoint: {}}, **kwargs)
+
+        pool = MachBoostHostPool(
+            [
+                HostTarget("hung", "hung", f"http://127.0.0.1:{listener.getsockname()[1]}"),
+                HostTarget("ok", "ok", "http://ok:1"),
+            ],
+            client_factory=factory,
+            settings=PoolSettings(probe_timeout=0.2),
+        )
+        started = time.monotonic()
+        rows = list(pool.chat("coder", []))
+
+        self.assertEqual(rows[-1]["machboost"]["fabric"]["host_id"], "ok")
+        self.assertLess(time.monotonic() - started, 1.5)
+
+
+class StreamCompletionTests(unittest.TestCase):
+    def read(self, body):
+        listener = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(listener.close)
+
+        def serve():
+            connection, _ = listener.accept()
+            with connection:
+                request = b""
+                while not request.endswith(b"}"):
+                    request += connection.recv(65536)
+                connection.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n" + body)
+
+        threading.Thread(target=serve, daemon=True).start()
+        client = MachBoostClient(f"http://127.0.0.1:{listener.getsockname()[1]}", timeout=3)
+        return client.chat("coder", [{"role": "user", "content": "x"}])
+
+    def test_a_clean_close_without_a_final_row_is_an_error(self):
+        for body in (b"", b'{"message":{"content":"a"},"done":false}\n'):
+            with self.subTest(body=body), self.assertRaises(MachBoostAPIError) as error:
+                list(self.read(body))
+            self.assertEqual(error.exception.code, "stream_truncated")
+
+    def test_a_finished_stream_is_returned(self):
+        self.assertEqual(list(self.read(b'{"done":true}\n')), [{"done": True}])
+
+
+class RouterTests(unittest.TestCase):
+    def setUp(self):
+        self.now = 100.0
+        self.targets = [HostTarget(name, name, f"http://{name}:1") for name in ("a", "b")]
+        self.router = ScoredHostRouter(
+            self.targets, clock=lambda: self.now, choose=lambda probes: probes[0]
+        )
+
+    def host(self, name, *, active=0, queued=0, capacity=1, rate=50.0, loaded=True, **row):
+        scheduler = {"active_requests": active, "queued_requests": queued, "replicas": 1}
+        if capacity is not None:
+            scheduler["capacity"] = capacity
+        by_model = {"coder": {"requests": 5, "tokens_per_second": rate}} if rate else {}
+        self.router.observe(
+            name,
+            HostSnapshot(
+                online=True,
+                started_at=self.now,
+                metrics={
+                    "operations": {"by_model": by_model},
+                    "models": [{"model": "org/coder", "scheduler": scheduler}] if loaded else [],
+                    "scheduler": scheduler,
+                },
+                catalog=(
+                    {"name": "coder", "repository": "org/coder", "cached": True, "support": "ready"},
+                ),
+            ),
+        )
+
+    def choose(self, **request):
+        lease = self.router.select(RouteRequest(model="coder", **request))
+        self.router.release(lease)
+        return lease.target.id
+
+    def test_the_real_server_payload_shows_an_alias_as_resident(self):
+        entry = LoadedModel(
+            config=ModelConfig(model="org/coder", backend="mlx", replicas=3),
+            accelerator=object(),
+            replica_accelerators=(object(), object(), object()),
+            loaded_at=0, last_used_at=0, keep_alive=-1, load_duration_s=0,
+        )
+        operations = OperationRegistry()
+        operation = operations.begin("one", "chat", "coder")
+        operations.finish(operation, status="completed", generated_tokens=10)
+        payload = {"models": [entry.to_dict(0)], "operations": operations.snapshot()}
+        self.host("a")
+        self.router.observe(
+            "a",
+            HostSnapshot(
+                online=True,
+                started_at=self.now,
+                metrics=json.loads(json.dumps(payload)),
+                catalog=({"name": "coder", "repository": "org/coder", "cached": True},),
+            ),
+        )
+        probe = next(
+            item
+            for item in self.router.ranked(RouteRequest(model="coder"))
+            if item.target.id == "a"
+        )
+
+        self.assertTrue(probe.model_loaded)
+        self.assertEqual((probe.replicas, probe.capacity), (3, 3))
+        self.assertGreater(probe.generation_tokens_per_second, 0)
+
+    def test_a_partly_used_batch_beats_a_full_single_slot(self):
+        self.host("a", active=3, capacity=16)
+        self.host("b", active=1, capacity=1)
+        self.assertEqual(self.choose(), "a")
+
+    def test_a_growing_batch_eventually_loses_to_an_idle_host(self):
+        self.host("a", active=12, capacity=16)
+        self.host("b", active=0, capacity=16, rate=30)
+        self.assertEqual(self.choose(), "b")
+
+    def test_hosts_without_capacity_fall_back_to_replicas(self):
+        self.host("a", active=1, capacity=None)
+        self.host("b", active=1, capacity=16)
+        self.assertEqual(self.choose(), "b")
+
+    def test_an_unknown_cold_host_is_not_assumed_fast(self):
+        self.host("a", rate=20)
+        self.host("b", rate=None, loaded=False)
+        self.assertEqual(self.choose(), "a")
+
+    def test_own_requests_are_counted_once(self):
+        self.host("a", rate=100)
+        self.host("b", rate=30)
+        lease = self.router.select(RouteRequest(model="coder"))
+        before = self.router.ranked(RouteRequest(model="coder"))
+        self.now += 1
+        self.host("a", rate=100, active=1)
+        after = self.router.ranked(RouteRequest(model="coder"))
+        self.assertEqual([item.score for item in before], [item.score for item in after])
+        self.router.release(lease)
+        idle = self.router.ranked(RouteRequest(model="coder"))[0]
+        self.assertLess(idle.score, before[0].score)
+
+    def test_a_conversation_moves_only_when_waiting_costs_more_than_prefill(self):
+        messages = [{"role": "user", "content": "one"}]
+        _, remember = conversation_affinity("coder", None, messages)
+        self.host("a")
+        self.host("b")
+        self.assertEqual(self.choose(remember_keys=remember), "a")
+        messages += [{"role": "assistant", "content": "1"}, {"role": "user", "content": "two"}]
+        lookup, _ = conversation_affinity("coder", None, messages)
+        self.host("a", active=1, rate=100)
+        self.host("b", rate=100)
+        self.assertEqual(
+            self.choose(affinity_keys=lookup, prompt_characters=40_000), "a"
+        )
+        self.assertEqual(self.choose(affinity_keys=lookup, prompt_characters=100), "b")
+
+    def test_moved_cache_markers_do_not_change_a_conversation(self):
+        first = [{"role": "user", "content": [{"type": "text", "text": "a", "cache_control": {}}]}]
+        later = [
+            {"role": "user", "content": [{"type": "text", "text": "a"}]},
+            {"role": "assistant", "content": "b"},
+            {"role": "user", "content": "c"},
+        ]
+        _, remember = conversation_affinity("m", "s", first)
+        lookup, _ = conversation_affinity("m", "s", later)
+        self.assertIn(remember[0], lookup)
+        self.assertEqual(conversation_affinity("m", "s", first)[0], ())
+        self.assertFalse(set(remember) & set(conversation_affinity("m", "other", later)[0]))
+
+    def test_repeated_failures_lengthen_the_cooldown_and_success_ends_it(self):
+        self.host("a")
+        delays = []
+        for _ in range(4):
+            lease = self.router.select(RouteRequest(model="coder"), exclude=("b",))
+            self.router.report(lease, Outcome.HOST_FAILED)
+            self.router.release(lease)
+            delay = self.router.host_status(RouteRequest(model="coder"))[0]["cooldown_seconds"]
+            delays.append(delay)
+            self.now += delay
+            self.host("a")
+        self.assertEqual(delays, [10, 20, 40, 60])
+        lease = self.router.select(RouteRequest(model="coder"), exclude=("b",))
+        self.router.report(lease, Outcome.SUCCESS)
+        self.assertEqual(self.router.host_status(RouteRequest(model="coder"))[0]["failures"], 0)
+
+    def test_a_denied_model_is_skipped_only_for_that_model(self):
+        self.host("a")
+        self.host("b", active=1)
+        lease = self.router.select(RouteRequest(model="coder"))
+        self.assertEqual(lease.target.id, "a")
+        self.router.report(lease, classify_response(403, "model_denied"))
+        self.router.release(lease)
+        self.assertEqual(self.choose(), "b")
+        other = self.router.select(RouteRequest(model="other", require_support=False))
+        self.assertEqual(other.target.id, "a")
+
+    def test_one_missed_check_keeps_a_host_but_a_refused_connection_does_not(self):
+        for refused, online in ((False, True), (True, False)):
+            with self.subTest(refused=refused):
+                self.host("a")
+                self.router.observe(
+                    "a", HostSnapshot(online=False, started_at=self.now, refused=refused)
+                )
+                status = self.router.host_status(RouteRequest(model="coder"))
+                self.assertEqual(next(h for h in status if h["id"] == "a")["online"], online)
+
+    def test_a_host_that_blocks_metrics_while_loading_stays_online(self):
+        class LoadingClient:
+            def metrics(self):
+                raise MachBoostAPIError("timed out", code="timeout")
+
+            def health(self):
+                return {"status": "ok"}
+
+        self.host("a")
+        for _ in range(5):
+            self.router.observe("a", probe_host(LoadingClient()))
+        self.assertEqual(self.choose(), "a")
+
+    def test_failures_are_attributed_to_the_right_side(self):
+        cases = {
+            (None, None): Outcome.HOST_FAILED,
+            (400, None): Outcome.REQUEST_FAILED,
+            (404, None): Outcome.REQUEST_FAILED,
+            (409, "request_cancelled"): Outcome.REQUEST_FAILED,
+            (401, "unauthorized"): Outcome.HOST_FAILED,
+            (403, "model_denied"): Outcome.DENIED,
+            (429, "rate_limited"): Outcome.BUSY,
+            (503, "queue_full"): Outcome.BUSY,
+            (503, "host_failure"): Outcome.HOST_FAILED,
+        }
+        for (status, code), outcome in cases.items():
+            with self.subTest(status=status, code=code):
+                self.assertIs(classify_response(status, code), outcome)
+
+
+class PoolSettingsTests(unittest.TestCase):
+    def test_environment_overrides_are_typed_and_validated(self):
+        settings = PoolSettings.from_env(
+            {"MACHBOOST_POOL_PROBE_TIMEOUT": "0.5", "MACHBOOST_POOL_OFFLINE_AFTER": "3"}
+        )
+        self.assertEqual((settings.probe_timeout, settings.offline_after), (0.5, 3))
+        for value in ("0", "-1", "nan", "soon"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                PoolSettings.from_env({"MACHBOOST_POOL_PROBE_TIMEOUT": value})
 
 
 if __name__ == "__main__":
