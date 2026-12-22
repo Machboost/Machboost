@@ -14,6 +14,13 @@ struct RootView: View {
     @State private var search = ""
     @State private var renaming: Conversation?
     @State private var renameValue = ""
+    @State private var showsAllChats = false
+    @State private var editingBot: BotEditing?
+    @State private var deletingBot: BotSummary?
+
+    /// How many chats to list before the Bots section, so that it stays in reach.
+    private static let recentChatLimit = 5
+    private static let shortSidebarHeight: CGFloat = 620
 
     var body: some View {
         NavigationSplitView {
@@ -47,9 +54,16 @@ struct RootView: View {
             }
 #endif
         }
-        .task(id: appState.serverIsRunning) {
-            await appState.bots.poll(every: .seconds(15)) { appState.serverIsRunning ? appState.api : nil }
-        }
+        .onChange(of: appState.requestedBotID, initial: true) { openRequestedBot() }
+        .modifier(BotSheets(
+            editing: $editingBot,
+            deleting: $deletingBot,
+            created: { selection = .bot($0) },
+            deleted: { if selection == .bot($0) { selection = .bots } }
+        ))
+#if DEBUG
+        .onChange(of: appState.bots.overview?.bots.first?.id, initial: true) { openUITestSheet() }
+#endif
         .sheet(isPresented: onboardingBinding) {
             ModelOnboardingView()
         }
@@ -85,6 +99,13 @@ struct RootView: View {
     }
 
     private var sidebar: some View {
+        GeometryReader { geometry in
+            sidebarContent(isShort: geometry.size.height < Self.shortSidebarHeight)
+        }
+        .background(AppStyle.canvas)
+    }
+
+    private func sidebarContent(isShort: Bool) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 10) {
                 Image(nsImage: NSImage(named: NSImage.applicationIconName) ?? NSImage())
@@ -106,14 +127,23 @@ struct RootView: View {
             .padding(.top, 4)
             .padding(.bottom, 14)
 
-            Button(action: newConversation) {
-                Label("New chat", systemImage: "plus")
-                    .frame(maxWidth: .infinity)
+            HStack(spacing: 8) {
+                Button(action: newConversation) {
+                    Label("New chat", systemImage: "plus")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.appPrimary)
+                .keyboardShortcut("n", modifiers: .command)
+                .help("New chat")
+                if showsBotConversations {
+                    BotChooser(
+                        bots: appState.bots.overview?.bots ?? [],
+                        open: { selection = .bot($0) },
+                        create: { editingBot = BotEditing(draft: BotDraft()) }
+                    )
+                }
             }
-            .buttonStyle(.appPrimary)
             .controlSize(.large)
-            .keyboardShortcut("n", modifiers: .command)
-            .help("New chat")
 
             HStack(spacing: 7) {
                 Image(systemName: "magnifyingglass")
@@ -149,11 +179,11 @@ struct RootView: View {
                             .padding(.horizontal, 8)
                             .padding(.vertical, 6)
                     }
-                    ForEach(filteredConversations) { conversation in
+                    ForEach(listedConversations) { conversation in
                         SidebarRow(
                             title: conversation.title,
                             symbol: "bubble.left",
-                            trailing: Self.relativeAge(conversation.updatedAt),
+                            trailing: RelativeAge.text(conversation.updatedAt),
                             selected: selection == .conversation(conversation.id),
                             showsTile: false
                         ) {
@@ -168,26 +198,22 @@ struct RootView: View {
                             }
                         }
                     }
+                    if listedConversations.count < filteredConversations.count {
+                        Button("Show all \(filteredConversations.count) chats") { showsAllChats = true }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 12))
+                            .foregroundStyle(AppStyle.inkMuted)
+                            .padding(.leading, 36)
+                            .padding(.vertical, 6)
+                    }
+                    if showsBotConversations { botConversations }
                 }
                 .padding(.bottom, 8)
             }
             .scrollIndicators(.never)
 
-            VStack(alignment: .leading, spacing: 2) {
-                sidebarSectionTitle("Workspace")
-                navigationRow("Apps", symbol: "square.grid.2x2", destination: .apps)
-                navigationRow(
-                    "Bots",
-                    symbol: "sparkles",
-                    trailing: appState.bots.approvals.isEmpty
-                        ? nil : "\(appState.bots.approvals.count) waiting",
-                    destination: .bots
-                )
-                navigationRow("Connections", symbol: "point.3.connected.trianglepath.dotted", destination: .connections)
-                navigationRow("Extensions", symbol: "puzzlepiece.extension", destination: .extensions)
-                navigationRow("Models", symbol: "shippingbox", destination: .models)
-                navigationRow("Server", symbol: "server.rack", destination: .server)
-                navigationRow("Settings", symbol: "gearshape", destination: .settings)
+            Group {
+                if isShort { compactWorkspace } else { workspace }
             }
             .padding(.top, 4)
             .padding(.bottom, 10)
@@ -233,7 +259,82 @@ struct RootView: View {
         }
         .padding(.horizontal, 8)
         .padding(.bottom, 8)
-        .background(AppStyle.canvas)
+    }
+
+    private static let workspacePages: [(title: String, symbol: String, destination: SidebarDestination)] = [
+        ("Apps", "square.grid.2x2", .apps),
+        ("Bots", "sparkles", .bots),
+        ("Connections", "point.3.connected.trianglepath.dotted", .connections),
+        ("Extensions", "puzzlepiece.extension", .extensions),
+        ("Models", "shippingbox", .models),
+        ("Server", "server.rack", .server),
+        ("Settings", "gearshape", .settings),
+    ]
+
+    private var workspace: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            sidebarSectionTitle("Workspace")
+            ForEach(Self.workspacePages, id: \.title) { page in
+                navigationRow(
+                    page.title,
+                    symbol: page.symbol,
+                    trailing: page.destination == .bots && !appState.bots.approvals.isEmpty
+                        ? "\(appState.bots.approvals.count) waiting" : nil,
+                    destination: page.destination
+                )
+            }
+        }
+    }
+
+    /// One row of icons, which leaves a short window room for chats and bots.
+    private var compactWorkspace: some View {
+        HStack(spacing: 0) {
+            ForEach(Self.workspacePages, id: \.title) { page in
+                Button { selection = page.destination } label: {
+                    Image(systemName: page.symbol)
+                }
+                .buttonStyle(AppIconButtonStyle(selected: selection == page.destination))
+                .accessibilityLabel(page.title)
+                .help(page.title)
+                .frame(maxWidth: .infinity)
+            }
+        }
+        .padding(.top, 6)
+    }
+
+    private var showsBotConversations: Bool {
+        appState.bots.overview != nil && appState.bots.hasConversations && !appState.bots.isUnavailable
+    }
+
+    @ViewBuilder
+    private var botConversations: some View {
+        let bots = appState.bots
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let listed = (bots.overview?.bots ?? []).filter {
+            query.isEmpty || $0.name.localizedCaseInsensitiveContains(query)
+        }
+        if query.isEmpty || !listed.isEmpty {
+            sidebarSectionTitle("Bots")
+        }
+        ForEach(listed) { bot in
+            BotSidebarRow(
+                bot: bot,
+                latestReply: bots.latestReply(botID: bot.id),
+                isUnread: bots.isUnread(botID: bot.id),
+                isPaused: bots.overview?.paused == true,
+                isSelected: selection == .bot(bot.id)
+            ) {
+                selection = .bot(bot.id)
+            }
+        }
+        if listed.isEmpty, query.isEmpty {
+            Button("Make your first bot") { selection = .bots }
+                .buttonStyle(.plain)
+                .font(.system(size: 12))
+                .foregroundStyle(AppStyle.inkMuted)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+        }
     }
 
     private var loadedModelsSummary: String {
@@ -266,17 +367,6 @@ struct RootView: View {
         }
     }
 
-    private static func relativeAge(_ date: Date) -> String {
-        let seconds = max(0, Date.now.timeIntervalSince(date))
-        switch seconds {
-        case ..<60: return "now"
-        case ..<3_600: return "\(Int(seconds / 60))m"
-        case ..<86_400: return "\(Int(seconds / 3_600))h"
-        case ..<604_800: return "\(Int(seconds / 86_400))d"
-        default: return date.formatted(.dateTime.month(.abbreviated).day())
-        }
-    }
-
     @ViewBuilder
     private var detail: some View {
         switch selection {
@@ -289,7 +379,23 @@ struct RootView: View {
         case .apps:
             AppsView()
         case .bots:
-            BotsView()
+            BotsView(
+                open: { selection = .bot($0) },
+                edit: { editingBot = $0 },
+                delete: { deletingBot = $0 }
+            )
+        case let .bot(id):
+            if let bot = appState.bots.bot(id: id) {
+                BotConversationView(
+                    bot: bot,
+                    showAll: { selection = .bots },
+                    edit: { editingBot = BotEditing(draft: bot.draft) },
+                    delete: { deletingBot = bot }
+                )
+                .id(id)
+            } else {
+                missingBot
+            }
         case .connections:
             ConnectionsView()
         case .extensions:
@@ -305,11 +411,38 @@ struct RootView: View {
         }
     }
 
+    private func openRequestedBot() {
+        guard let id = appState.requestedBotID else { return }
+        appState.requestedBotID = nil
+        selection = .bot(id)
+    }
+
     private var emptyDetail: some View {
         ContentUnavailableView(
             "Select a chat",
             systemImage: "bubble.left.and.bubble.right"
         )
+    }
+
+    @ViewBuilder
+    private var missingBot: some View {
+        if appState.bots.overview == nil, appState.serverIsRunning {
+            ProgressView().controlSize(.small)
+        } else {
+            ContentUnavailableView {
+                Label(
+                    appState.serverIsRunning ? "This bot was deleted" : "The local server is not running",
+                    systemImage: "sparkles"
+                )
+            } actions: {
+                Button("See all bots") { selection = .bots }
+            }
+        }
+    }
+
+    private var listedConversations: [Conversation] {
+        guard showsBotConversations, !showsAllChats, search.isEmpty else { return filteredConversations }
+        return Array(filteredConversations.prefix(Self.recentChatLimit))
     }
 
     private var filteredConversations: [Conversation] {
@@ -377,12 +510,22 @@ struct RootView: View {
         switch ProcessInfo.processInfo.environment["MACHBOOST_UI_TEST_DESTINATION"] {
         case "apps": return .apps
         case "bots": return .bots
+        case "bot": return .bot(UITestBotFixture.botID)
         case "connections": return .connections
         case "extensions": return .extensions
         case "models": return .models
         case "server": return .server
         case "settings": return .settings
         default: return nil
+        }
+    }
+
+    private func openUITestSheet() {
+        switch UITestBotFixture.screen {
+        case "editor", "editor-middle", "editor-end":
+            editingBot = appState.bots.bot(id: UITestBotFixture.botID).map { BotEditing(draft: $0.draft) }
+        case "example": editingBot = BotEditing(draft: BotExample.all()[0].draft, needsFolder: true)
+        default: break
         }
     }
 
