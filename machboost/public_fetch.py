@@ -107,7 +107,7 @@ class PublicFetcher:
             # HTTPConnection uses an existing socket instead of resolving again.
             stream = socket.create_connection((address, port), timeout=remaining)
             if parsed.scheme == "https":
-                stream = ssl.create_default_context().wrap_socket(
+                stream = _tls_context().wrap_socket(
                     stream, server_hostname=parsed.hostname
                 )
         except OSError as exc:
@@ -151,6 +151,17 @@ def _hang_up(stream: socket.socket) -> None:
         stream.shutdown(socket.SHUT_RDWR)
     except OSError:
         pass
+
+
+def _tls_context() -> ssl.SSLContext:
+    """Trust the system's certificates plus certifi's, which are kept more current."""
+    context = ssl.create_default_context()
+    try:
+        import certifi
+    except ImportError:
+        return context
+    context.load_verify_locations(certifi.where())
+    return context
 
 
 def is_public(address: str) -> bool:
