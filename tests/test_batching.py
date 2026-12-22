@@ -24,6 +24,7 @@ class CountingBackend:
         self.widths = []
         self.removed = []
         self.resets = 0
+        self.idles = 0
         self.room = room
         self.fail_next = False
         self.gate = threading.Event()
@@ -63,6 +64,9 @@ class CountingBackend:
     def reset(self):
         self.resets += 1
         self.active.clear()
+
+    def idle(self):
+        self.idles += 1
 
     def close(self):
         self.active.clear()
