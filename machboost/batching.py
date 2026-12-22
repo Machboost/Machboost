@@ -16,7 +16,7 @@ import threading
 import time
 from typing import Any, Callable, Iterable, Optional, Protocol, Sequence
 
-from machboost.accelerator import Accelerator
+from machboost.accelerator import Accelerator, DraftSettings
 
 
 DEFAULT_MAX_BATCH = 16
@@ -568,6 +568,13 @@ class BatchedAccelerator:
 
     def generate_chat(self, messages: Sequence[dict[str, Any]], **options: Any) -> Any:
         return self._run("generate_chat", messages, **options)
+
+    def with_settings(self, settings: DraftSettings) -> "BatchedAccelerator":
+        """Share the engine while drafting with one request's settings."""
+        view = object.__new__(type(self))
+        view.__dict__.update(self.__dict__)
+        view._accelerator = self._accelerator.with_settings(settings)
+        return view
 
     def batch_info(self) -> dict[str, int]:
         return self.engine.snapshot()
