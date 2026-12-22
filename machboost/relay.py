@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import argparse
-import http.client
 import json
 import os
 import secrets
@@ -17,6 +16,9 @@ from urllib.error import URLError
 from urllib.parse import urlparse
 from urllib.request import urlopen
 from .http_body import MAX_BODY_BYTES, decode_body
+from .pool_settings import PoolSettings
+from .streams import StreamGuard, stream_protocol
+from .upstream import UpstreamAborted, UpstreamError, UpstreamExchange
 
 
 RELAY_SCHEMA = "machboost.claude-loopback-relay.v1"
@@ -189,9 +191,11 @@ class LoopbackRelayServer(ThreadingHTTPServer):
         upstream_token: str,
         local_token: str,
         accept_any_local_auth: bool = False,
+        settings: Optional[PoolSettings] = None,
     ) -> None:
         super().__init__(address, LoopbackRelayHandler)
-        self.upstream = urlparse(upstream)
+        self.upstream = upstream
+        self.settings = settings or PoolSettings.from_env()
         self.upstream_token = upstream_token
         self.local_token = local_token
         self.accept_any_local_auth = bool(accept_any_local_auth)
@@ -233,14 +237,6 @@ class LoopbackRelayHandler(BaseHTTPRequestHandler):
         except ValueError as exc:
             self._send_json(400, {"error": str(exc)})
             return
-        upstream = self.server.upstream
-        connection_class = (
-            http.client.HTTPSConnection
-            if upstream.scheme == "https"
-            else http.client.HTTPConnection
-        )
-        port = upstream.port or (443 if upstream.scheme == "https" else 80)
-        connection = connection_class(upstream.hostname, port, timeout=600)
         headers = {
             name: value
             for name, value in self.headers.items()
@@ -250,33 +246,53 @@ class LoopbackRelayHandler(BaseHTTPRequestHandler):
         headers["Authorization"] = f"Bearer {self.server.upstream_token}"
         if body is not None:
             headers["Content-Length"] = str(len(body))
-        base_path = upstream.path.rstrip("/")
+        settings = self.server.settings
         response_started = False
+        guard: Optional[StreamGuard] = None
+        self.close_connection = True
         try:
-            connection.request(self.command, base_path + self.path, body=body, headers=headers)
-            response = connection.getresponse()
-            self.send_response(response.status, response.reason)
-            for name, value in response.getheaders():
-                if name.lower() not in HOP_BY_HOP_HEADERS:
-                    self.send_header(name, value)
-            self.send_header("Connection", "close")
-            self.end_headers()
-            response_started = True
-            while True:
-                # read(n) waits to fill n bytes, delaying small SSE/NDJSON events.
-                # read1 forwards available bytes without decoding split UTF-8.
-                chunk = response.read1(64 * 1024)
-                if not chunk:
-                    break
-                self.wfile.write(chunk)
-                self.wfile.flush()
-        except (BrokenPipeError, ConnectionResetError):
+            with UpstreamExchange(
+                self.server.upstream,
+                client=self.connection,
+                connect_timeout=settings.connect_timeout,
+                read_timeout=settings.read_timeout,
+                watch_interval=settings.watch_interval,
+            ) as exchange:
+                response = exchange.open(self.command, self.path, body=body, headers=headers)
+                self.send_response(response.status, response.reason)
+                for name, value in response.getheaders():
+                    if name.lower() not in HOP_BY_HOP_HEADERS:
+                        self.send_header(name, value)
+                self.send_header("Connection", "close")
+                self.end_headers()
+                response_started = True
+                # A response with a length already shows the client a short read.
+                if response.status == 200 and response.getheader("Content-Length") is None:
+                    protocol = stream_protocol(
+                        urlparse(self.path).path, response.getheader("Content-Type")
+                    )
+                    guard = StreamGuard(protocol) if protocol is not None else None
+                while chunk := exchange.read():
+                    if guard is not None:
+                        chunk = guard.feed(chunk)
+                    if chunk:
+                        self.wfile.write(chunk)
+                        self.wfile.flush()
+                if guard is not None and not guard.finished:
+                    raise UpstreamError("connection closed")
+        except (UpstreamAborted, BrokenPipeError, ConnectionResetError):
             return
-        except (OSError, http.client.HTTPException) as exc:
-            if not response_started and not self.wfile.closed:
+        except UpstreamError as exc:
+            if not response_started:
                 self._send_json(502, {"error": f"shared host unavailable: {exc}"})
-        finally:
-            connection.close()
+            elif guard is not None and not guard.finished:
+                try:
+                    self.wfile.write(
+                        guard.interrupted(f"the shared host stopped responding: {exc}")
+                    )
+                    self.wfile.flush()
+                except OSError:
+                    return
 
     def _authorized(self) -> bool:
         if self.server.accept_any_local_auth:
