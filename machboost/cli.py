@@ -47,6 +47,7 @@ from .codex_integration import (
 from .connections import ConnectionStore, normalize_endpoint
 from .context_bench import benchmark_context_acceleration, context_fingerprint
 from .latency import benchmark_chat_latency
+from .model_trust import trust_repositories
 from .models import alias_rows, backend_available, catalog_rows, preflight_model, resolve_model
 from .routing import HostTarget, MachBoostHostPool
 from .relay import start_claude_gateway_relay, stop_claude_gateway_relay
@@ -2609,6 +2610,7 @@ def run_serve(args: argparse.Namespace, *, output_stream=None, error_stream=None
             f"Team gateway enabled; policy and traces: {team_path}",
             file=output_stream,
         )
+    trust_repositories(args.trust_repo)
     try:
         serve_runtime(
             args.host,
@@ -2617,6 +2619,8 @@ def run_serve(args: argparse.Namespace, *, output_stream=None, error_stream=None
             max_queue=args.max_queue,
             queue_timeout=args.queue_timeout,
             max_batch=args.max_batch,
+            max_models=args.max_models,
+            allowed_origins=args.allow_origin,
             api_token=api_token,
             require_auth=require_auth,
             team_store=team_store,
@@ -3477,6 +3481,31 @@ def build_parser() -> argparse.ArgumentParser:
         "--max-batch",
         type=int,
         help="Requests one text model decodes together. Defaults to MACHBOOST_MAX_BATCH or 16.",
+    )
+    serve.add_argument(
+        "--max-models",
+        type=int,
+        help="Models kept in memory; idle ones are unloaded first. Defaults to MACHBOOST_MAX_MODELS or 4.",
+    )
+    serve.add_argument(
+        "--allow-origin",
+        action="append",
+        default=[],
+        metavar="HOST|ORIGIN",
+        help=(
+            "Also accept token-free requests from this hostname, https:// origin, or app scheme. "
+            "Repeatable; adds to MACHBOOST_ALLOWED_ORIGINS."
+        ),
+    )
+    serve.add_argument(
+        "--trust-repo",
+        action="append",
+        default=[],
+        metavar="OWNER/NAME",
+        help=(
+            "Let this model repository run its own Python code while loading. "
+            "Repeatable; adds to MACHBOOST_TRUSTED_REPOS."
+        ),
     )
     serve.add_argument(
         "--max-queue",

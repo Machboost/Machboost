@@ -1268,15 +1268,14 @@ class RuntimeManagerTests(unittest.TestCase):
         self.assertEqual(metadata["generation_duration_seconds"], 0.5)
         self.assertEqual(metadata["total_duration_seconds"], 7.25)
 
-    def test_model_configuration_separates_context_indexes(self):
+    def test_context_paths_do_not_load_another_copy(self):
         loaded = []
         manager = RuntimeManager(loader=lambda config: loaded.append(config) or FakeAccelerator())
 
         manager.get_or_load("mlx-community/example", options={"context_paths": ["docs"]})
         manager.get_or_load("mlx-community/example", options={"context_paths": ["src"]})
 
-        self.assertEqual(len(loaded), 2)
-        self.assertEqual({config.context_paths for config in loaded}, {("docs",), ("src",)})
+        self.assertEqual([config.context_paths for config in loaded], [()])
 
     def test_stopping_alias_unloads_mlx_and_hf_variants(self):
         manager = RuntimeManager(loader=lambda config: FakeAccelerator())

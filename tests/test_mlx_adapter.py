@@ -129,6 +129,25 @@ def cloneable_cache_service(target, prompt_len):
     )
 
 
+class RepositoryCodeTests(unittest.TestCase):
+    def load(self, repository, **environment):
+        calls = []
+        utils = ModuleType("mlx_lm.utils")
+        utils.load = lambda name, **options: calls.append(options) or (SimpleNamespace(), None)
+        modules = {"mlx_lm": ModuleType("mlx_lm"), "mlx_lm.utils": utils}
+        with (
+            patch.dict("sys.modules", modules),
+            patch.dict("os.environ", {"MACHBOOST_TRUSTED_REPOS": "", **environment}),
+            patch("machboost.adapters.mlx._patch_gemma4_sanitize"),
+        ):
+            MLXCausalLMService.from_pretrained(repository)
+        return calls[0]["model_config"]
+
+    def test_repository_python_is_disabled_unless_trusted(self):
+        self.assertEqual(self.load("owner/repo"), {"model_file": None})
+        self.assertIsNone(self.load("owner/repo", MACHBOOST_TRUSTED_REPOS="owner/repo"))
+
+
 class MLXAdapterTest(unittest.TestCase):
     def test_next_token_uses_last_logits(self):
         service = MLXCausalLMService(TinyMLXModel((1, 2, 3), prompt_len=3), mx_module=FakeMX)

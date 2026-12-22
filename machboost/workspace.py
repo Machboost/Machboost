@@ -15,6 +15,8 @@ import subprocess
 import threading
 from typing import Any, Iterable, Optional, Sequence
 
+from .storage import private_directory, private_file
+
 
 DEFAULT_MAX_FILE_BYTES = 1_000_000
 DEFAULT_CHUNK_CHARS = 6_000
@@ -264,7 +266,7 @@ class WorkspaceQuery:
 class WorkspaceStore:
     def __init__(self, home: Optional[os.PathLike[str] | str] = None) -> None:
         self.home = Path(home).expanduser() if home else default_workspace_home()
-        self.home.mkdir(parents=True, exist_ok=True)
+        private_directory(self.home)
         self._lock = threading.RLock()
         self._capsule_cache: dict[tuple[str, str, int], str] = {}
 
@@ -289,7 +291,6 @@ class WorkspaceStore:
                 total_bytes=previous.total_bytes if previous else 0,
                 languages=previous.languages if previous else (),
             )
-            self._workspace_dir(workspace_id).mkdir(parents=True, exist_ok=True)
             self._write_metadata(workspace)
             self._initialize_database(workspace_id)
             self._invalidate_capsules(workspace_id)
@@ -639,7 +640,7 @@ class WorkspaceStore:
                 self._capsule_cache.pop(key, None)
 
     def _initialize_database(self, workspace_id: str) -> None:
-        self._workspace_dir(workspace_id).mkdir(parents=True, exist_ok=True)
+        private_file(self._database_path(workspace_id))
         try:
             with closing(
                 sqlite3.connect(self._database_path(workspace_id))
@@ -726,8 +727,7 @@ class WorkspaceStore:
 
     def _write_metadata(self, workspace: Workspace) -> None:
         path = self._metadata_path(workspace.id)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_suffix(".tmp")
+        temporary = private_file(path.with_suffix(".tmp"))
         temporary.write_text(
             json.dumps(workspace.to_dict(), indent=2, sort_keys=True) + "\n",
             encoding="utf-8",

@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import json
+import tempfile
 import unittest
 from dataclasses import dataclass
-from types import SimpleNamespace
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
+from unittest.mock import Mock, patch
 
 from machboost.adapters.dflash import (
     DFlashAccelerator,
@@ -67,6 +71,45 @@ class SummaryEvent:
     def __post_init__(self):
         if self.phase_timings_us is None:
             self.phase_timings_us = {"prefill": 100_000}
+
+
+class RepositoryCodeTests(unittest.TestCase):
+    def test_target_and_draft_repositories_cannot_run_code(self):
+        names = {
+            "mlx": (),
+            "mlx.core": (),
+            "dflash_mlx": (),
+            "dflash_mlx.engine": (),
+            "dflash_mlx.engine.events": ("SummaryEvent", "TokenEvent"),
+            "dflash_mlx.metal_limits": ("apply_metal_limits",),
+            "dflash_mlx.model": ("DFlashDraftModelArgs",),
+            "dflash_mlx.runtime": ("get_stop_token_ids", "stream_dflash_generate"),
+            "dflash_mlx.runtime.bundle": ("load_runtime_bundle",),
+            "dflash_mlx.runtime.context": (
+                "build_offline_runtime_context",
+                "with_metal_limits",
+            ),
+        }
+        modules = {}
+        for name, attributes in names.items():
+            modules[name] = ModuleType(name)
+            for attribute in attributes:
+                setattr(modules[name], attribute, Mock())
+        modules["mlx"].core = modules["mlx.core"]
+        load = modules["dflash_mlx.runtime.bundle"].load_runtime_bundle
+
+        with tempfile.TemporaryDirectory() as custom, tempfile.TemporaryDirectory() as plain:
+            for path, config in ((custom, {"model_file": "arch.py"}), (plain, {})):
+                (Path(path) / "config.json").write_text(json.dumps(config), encoding="utf-8")
+            for target, draft in ((custom, plain), (plain, custom)):
+                with (
+                    self.subTest(target=target),
+                    patch.dict("sys.modules", modules),
+                    patch.dict("os.environ", {"MACHBOOST_TRUSTED_REPOS": ""}),
+                    self.assertRaisesRegex(ValueError, "--trust-repo"),
+                ):
+                    DFlashAccelerator.from_pretrained(target, draft_model=draft)
+        load.assert_not_called()
 
 
 class DFlashAdapterTests(unittest.TestCase):

@@ -230,5 +230,36 @@ class ClaudeLoopbackRelayTests(unittest.TestCase):
                             thread.join(3)
 
 
+    def test_shared_relay_refuses_websites_and_admin_routes(self):
+        relay = LoopbackRelayServer(
+            ("127.0.0.1", 0),
+            upstream=f"http://127.0.0.1:{self.upstream.server_port}",
+            upstream_token="studio-secret",
+            local_token="unused-local-secret",
+            accept_any_local_auth=True,
+        )
+        thread = threading.Thread(target=relay.serve_forever, daemon=True)
+        thread.start()
+        endpoint = f"http://127.0.0.1:{relay.server_port}"
+        try:
+            for path, headers, expected in (
+                ("/v1/models", {"Origin": "https://evil.example"}, 401),
+                ("/v1/models", {"Host": "evil.example"}, 401),
+                ("/api/team/keys", {}, 404),
+                ("/v1/../api/team/keys", {}, 404),
+                ("/v1/%2e%2e/api/team/keys", {}, 404),
+            ):
+                self.upstream.authorization = None
+                with self.subTest(path=path, headers=headers):
+                    with self.assertRaises(HTTPError) as error:
+                        urlopen(Request(endpoint + path, headers=headers))
+                    self.assertEqual(error.exception.code, expected)
+                    self.assertIsNone(self.upstream.authorization)
+        finally:
+            relay.shutdown()
+            relay.server_close()
+            thread.join(3)
+
+
 if __name__ == "__main__":
     unittest.main()

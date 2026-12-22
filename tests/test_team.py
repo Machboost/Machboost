@@ -42,6 +42,20 @@ class TeamStoreTests(unittest.TestCase):
         self.assertFalse(principal.permits_model("qwen3:8b"))
         self.assertNotIn(created.token, repr(self.store.list_keys()))
 
+    def test_keys_from_before_workspace_limits_still_work(self) -> None:
+        created = self.store.create_key("Older")
+        with self.store._connection as connection:
+            connection.execute("ALTER TABLE api_keys DROP COLUMN allowed_workspaces")
+        self.store.close()
+        self.store = TeamStore(self.store.path)
+
+        principal = self.store.authenticate(created.token)
+        self.assertTrue(principal.permits_workspace("any"))
+        limited = self.store.create_key("New", allowed_workspaces=("one",))
+        principal = self.store.authenticate(limited.token)
+        self.assertTrue(principal.permits_workspace("one"))
+        self.assertFalse(principal.permits_workspace("two"))
+
     def test_revoked_key_cannot_authenticate(self) -> None:
         created = self.store.create_key("Temporary")
 

@@ -71,15 +71,25 @@ Available scopes are:
 
 | Scope | Access |
 |---|---|
-| `inference` | Chat and generation on allowed models |
+| `inference` | Chat, generation, and embeddings on allowed models that are already downloaded |
 | `models:read` | Catalog, resident models, and integration settings |
-| `models:write` | Pull, preload, and unload models |
+| `models:write` | Pull and unload models, and load ones that are not downloaded |
+| `mcp:call` | Search and call the host's MCP connectors |
 | `workspaces:read` | Query registered repository workspaces |
 | `workspaces:write` | Register, index, and remove workspaces |
 | `traces:read` | Read traces owned by the employee key |
 | `evaluations:read` | Read evaluation summaries |
 | `evaluations:write` | Evaluate selected traces |
 | `team:admin` or `*` | Manage keys and team policy |
+
+New keys do not include `mcp:call`, because connectors may reach files, shells, or
+other services on the host. Grant it to people who should use them.
+
+`allowed_workspaces` limits a key to specific workspace IDs. Like
+`allowed_models`, leaving it empty allows all of them.
+
+Employee keys cannot name files on the host. They send images as base64, data
+URLs, or public `http(s)` URLs, and `context` is always treated as text.
 
 ## Connect Coding Agents
 

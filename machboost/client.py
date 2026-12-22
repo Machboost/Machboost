@@ -342,6 +342,7 @@ class MachBoostClient:
             "workspaces:read",
         ),
         allowed_models: tuple[str, ...] = (),
+        allowed_workspaces: tuple[str, ...] = (),
         max_concurrent: int = 2,
         requests_per_minute: int = 60,
     ) -> dict[str, Any]:
@@ -351,6 +352,7 @@ class MachBoostClient:
                 "name": name,
                 "scopes": list(scopes),
                 "allowed_models": list(allowed_models),
+                "allowed_workspaces": list(allowed_workspaces),
                 "max_concurrent": int(max_concurrent),
                 "requests_per_minute": int(requests_per_minute),
             },

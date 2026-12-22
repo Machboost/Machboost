@@ -682,6 +682,45 @@ curl -H "Authorization: Bearer $MACHBOOST_API_TOKEN" \
   http://127.0.0.1:11435/api/metrics
 ```
 
+#### Access without a token
+
+A server bound to loopback accepts token-free requests from this Mac, from
+Docker containers through `host.docker.internal`, and from browser extensions
+and desktop apps. Websites are refused, including those that use DNS rebinding.
+To use a local reverse proxy or a web UI on another hostname, allow it by name:
+
+```sh
+machboost serve --allow-origin studio.local --allow-origin https://chat.example.com
+```
+
+A hostname is accepted as both Host and Origin; an `https://` origin only as an
+Origin; `myapp://` allows an app scheme. `MACHBOOST_ALLOWED_ORIGINS` takes the
+same values, separated by commas. Requests with a valid token skip this check.
+
+#### Models that ship code
+
+Some MLX repositories contain Python that runs while the model loads. MachBoost
+uses its built-in architectures instead and refuses a model that has none. If you
+trust the repository, start with `--trust-repo owner/name` or list it in
+`MACHBOOST_TRUSTED_REPOS`.
+
+#### Memory and connection limits
+
+Requests that differ only in options such as `ngram` or `context_paths` share one
+copy of a model. When another model needs room, the least recently used idle one
+is unloaded; a busy model never is, so the new request waits up to its queue
+timeout.
+
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `--max-models`, `MACHBOOST_MAX_MODELS` | `4` | Models kept in memory |
+| `MACHBOOST_MODEL_MEMORY_FRACTION` | `0.75` | Share of RAM that model weights may use |
+| `MACHBOOST_SHUTDOWN_TIMEOUT` | `10` | Seconds to wait for cancelled requests at shutdown |
+| `MACHBOOST_HTTP_MAX_CONNECTIONS` | `1024` | Open connections before new ones get HTTP `503` |
+| `MACHBOOST_HTTP_READ_IDLE_SECONDS` | `30` | Longest pause while sending a request |
+| `MACHBOOST_HTTP_READ_TOTAL_SECONDS` | `120` | Longest time to send a whole request |
+| `MACHBOOST_HTTP_WRITE_STALL_SECONDS` | `60` | Longest a client may stop reading a response |
+
 Each text-model replica owns an independent accelerator and mutable generation cache. Requests are admitted through a bounded queue that rotates between authenticated tenant keys, then routed to an available replica. This prevents one employee's queued burst from blocking every other employee while preserving FIFO behavior for ordinary local clients. When every replica is busy and the queue is full, MachBoost returns HTTP `503` with `{"code":"queue_full"}` before starting a streaming response. Per-request queue wait and replica selection are returned under `machboost.scheduler`; aggregate active, queued, rejected, timed-out, per-tenant, and per-worker counts are available from `/api/ps` and `machboost ps --json`.
 
 Use `affinity_key` for best-effort routing of a user, document, or session to the same available replica:

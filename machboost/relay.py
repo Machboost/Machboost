@@ -14,9 +14,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Optional
 from urllib.error import URLError
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 from urllib.request import urlopen
 from .http_body import MAX_BODY_BYTES, decode_body
+from .http_security import AllowlistRequestGuard, RequestGuard
 
 
 RELAY_SCHEMA = "machboost.claude-loopback-relay.v1"
@@ -189,12 +190,16 @@ class LoopbackRelayServer(ThreadingHTTPServer):
         upstream_token: str,
         local_token: str,
         accept_any_local_auth: bool = False,
+        request_guard: Optional[RequestGuard] = None,
     ) -> None:
         super().__init__(address, LoopbackRelayHandler)
         self.upstream = urlparse(upstream)
         self.upstream_token = upstream_token
         self.local_token = local_token
         self.accept_any_local_auth = bool(accept_any_local_auth)
+        self.request_guard = request_guard or AllowlistRequestGuard.from_environment()
+        # Without its own token, the relay lends only the API that clients need.
+        self.prefixes = ("/v1/",) if self.accept_any_local_auth else ("/v1/", "/api/")
 
 
 class LoopbackRelayHandler(BaseHTTPRequestHandler):
@@ -220,7 +225,8 @@ class LoopbackRelayHandler(BaseHTTPRequestHandler):
         if self.headers.get("Upgrade", "").lower() == "websocket":
             self._send_json(426, {"error": "Use HTTP POST with SSE streaming"})
             return
-        if not (self.path.startswith("/v1/") or self.path.startswith("/api/")):
+        segments = unquote(urlparse(self.path).path).split("/")
+        if not self.path.startswith(self.server.prefixes) or ".." in segments:
             self._send_json(404, {"error": "unsupported relay endpoint"})
             return
         try:
@@ -280,9 +286,10 @@ class LoopbackRelayHandler(BaseHTTPRequestHandler):
 
     def _authorized(self) -> bool:
         if self.server.accept_any_local_auth:
-            return True
+            return self.server.request_guard.denial(self.headers) is None
         value = self.headers.get("Authorization", "")
-        return secrets.compare_digest(value, f"Bearer {self.server.local_token}")
+        expected = f"Bearer {self.server.local_token}"
+        return secrets.compare_digest(value.encode(), expected.encode())
 
     def _send_json(self, status: int, payload: dict[str, Any]) -> None:
         body = json.dumps(payload, separators=(",", ":")).encode("utf-8")

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 import sqlite3
 import socket
 import threading
@@ -16,8 +17,13 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Optional, Sequence
 from urllib.parse import urlparse
 
+from .storage import private_file
+
 
 ROUTE_MODES = {"local_only", "local_first", "external_first", "external_only"}
+PROVIDER_KEY_VARIABLES_ENV = "MACHBOOST_PROVIDER_KEY_VARIABLES"
+# Keeps a provider entry from sending an unrelated secret to its base URL.
+PROVIDER_KEY_VARIABLE = re.compile(r"[A-Z0-9_]+_(API|PROVIDER)_KEY")
 TRANSIENT_STATUS_CODES = {408, 409, 425, 429, 500, 502, 503, 504}
 
 
@@ -109,8 +115,7 @@ class ProviderStore:
         stream_transport: Optional[Callable[..., Iterable[dict[str, Any]]]] = None,
         clock: Callable[[], float] = time.time,
     ) -> None:
-        self.path = Path(path).expanduser()
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path = private_file(Path(path).expanduser())
         self.clock = clock
         self.transport = transport or _default_transport
         self.stream_transport = stream_transport or (
@@ -165,13 +170,19 @@ class ProviderStore:
         input_cost = float(input_cost_per_million)
         output_cost = float(output_cost_per_million)
         timeout = float(timeout_seconds)
+        api_key_env = str(api_key_env or "").strip() or None
+        if api_key_env and not _is_provider_key_variable(api_key_env):
+            raise ValueError(
+                f"{api_key_env} is not a provider key variable; use a name ending in _API_KEY "
+                f"or list it in {PROVIDER_KEY_VARIABLES_ENV}"
+            )
         if input_cost < 0 or output_cost < 0 or timeout <= 0:
             raise ValueError("provider costs cannot be negative and timeout must be positive")
         provider_id = str(provider_id or "provider_" + uuid.uuid4().hex).strip()
         now = self.clock()
         with self._lock, self._connection:
             existing = self._connection.execute(
-                "SELECT created_at FROM provider_configs WHERE id = ?", (provider_id,)
+                "SELECT created_at, base_url FROM provider_configs WHERE id = ?", (provider_id,)
             ).fetchone()
             created_at = float(existing["created_at"]) if existing else now
             self._connection.execute(
@@ -197,7 +208,7 @@ class ProviderStore:
                     base_url,
                     json.dumps(normalized_models),
                     1 if enabled else 0,
-                    str(api_key_env).strip() if api_key_env else None,
+                    api_key_env,
                     budget,
                     input_cost,
                     output_cost,
@@ -206,6 +217,9 @@ class ProviderStore:
                     now,
                 ),
             )
+            if existing and _url_origin(existing["base_url"]) != _url_origin(base_url):
+                # A key belongs to the service it was entered for.
+                self._secrets.pop(provider_id, None)
             if api_key is not None:
                 secret = str(api_key).strip()
                 if secret:
@@ -555,7 +569,7 @@ class ProviderStore:
             direct = self._secrets.get(config.id)
         if direct:
             return direct
-        if config.api_key_env:
+        if config.api_key_env and _is_provider_key_variable(config.api_key_env):
             return os.environ.get(config.api_key_env) or None
         return None
 
@@ -694,6 +708,16 @@ def _can_fallback(exc: Exception) -> bool:
     }:
         return True
     return bool(getattr(exc, "transient", False))
+
+
+def _is_provider_key_variable(name: str) -> bool:
+    listed = os.environ.get(PROVIDER_KEY_VARIABLES_ENV, "").split(",")
+    return bool(PROVIDER_KEY_VARIABLE.fullmatch(name)) or name in {item.strip() for item in listed}
+
+
+def _url_origin(url: str) -> tuple[str, Optional[str], Optional[int]]:
+    parsed = urlparse(url)
+    return parsed.scheme, parsed.hostname, parsed.port or (443 if parsed.scheme == "https" else 80)
 
 
 def _provider_endpoint(config: ProviderConfig, path: str) -> str:

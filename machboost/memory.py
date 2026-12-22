@@ -12,6 +12,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence
 
+from .storage import private_file
+
 
 MEMORY_KINDS = {
     "decision",
@@ -117,8 +119,7 @@ class TeamMemoryStore:
         clock: Callable[[], float] = time.time,
         max_storage_bytes: int = 256 * 1024 * 1024,
     ) -> None:
-        self.path = Path(path).expanduser()
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path = private_file(Path(path).expanduser())
         self.clock = clock
         self.max_storage_bytes = max(1, int(max_storage_bytes))
         self._lock = threading.RLock()

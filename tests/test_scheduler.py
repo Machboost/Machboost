@@ -96,7 +96,18 @@ class ReplicaPoolTests(unittest.TestCase):
         self.assertTrue(pool.try_close_idle())
         with self.assertRaises(RequestAdmissionError) as raised:
             pool.acquire()
+        self.assertEqual(raised.exception.reason, "model_evicted")
+
+    def test_close_reports_whether_active_requests_finished(self) -> None:
+        pool = ReplicaPool(["worker"])
+        lease = pool.acquire()
+
+        self.assertFalse(pool.close(timeout=0.01))
+        with self.assertRaises(RequestAdmissionError) as raised:
+            pool.acquire()
         self.assertEqual(raised.exception.reason, "scheduler_closed")
+        pool.release(lease.index)
+        self.assertTrue(pool.close(timeout=0.01))
 
     def test_tenant_round_robin_prevents_one_key_from_blocking_another(self) -> None:
         pool = ReplicaPool(["worker"], max_queue=3, queue_timeout=1.0)

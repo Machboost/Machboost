@@ -96,6 +96,23 @@ class ProviderStoreTests(unittest.TestCase):
             self.store.chat({"model": "qwen-coder", "messages": []})
         self.assertEqual(self.calls[0][3]["Authorization"], "Bearer from-env")
 
+    def test_changing_service_forgets_the_stored_key(self):
+        self.configure()
+        self.configure(base_url="https://inference.example.com/v2", api_key=None)
+        self.assertTrue(self.store.list()[0]["has_secret"])
+        self.configure(base_url="https://elsewhere.example.com", api_key=None)
+        self.assertFalse(self.store.list()[0]["has_secret"])
+        self.configure(base_url="https://third.example.com", api_key="new-key")
+        self.assertTrue(self.store.list()[0]["has_secret"])
+
+    def test_unrelated_environment_secrets_cannot_be_provider_keys(self):
+        for name in ("MACHBOOST_API_TOKEN", "HF_TOKEN", "AWS_SECRET_ACCESS_KEY", "path"):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                self.configure(api_key=None, api_key_env=name)
+        self.configure(api_key=None, api_key_env="OPENAI_API_KEY")
+        with patch.dict(os.environ, {"MACHBOOST_PROVIDER_KEY_VARIABLES": "GROQ, LAB_SECRET"}):
+            self.configure(api_key=None, api_key_env="LAB_SECRET")
+
     def test_unknown_model_and_missing_secret_fail_closed(self):
         self.configure(api_key=None)
         with self.assertRaises(ProviderError) as unknown:

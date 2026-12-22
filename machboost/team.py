@@ -14,6 +14,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterator, Optional, Sequence
 
+from .storage import private_file
+
 
 DEFAULT_SCOPES = ("inference", "models:read", "workspaces:read")
 TRACE_MODES = {"off", "metadata", "redacted", "full"}
@@ -39,6 +41,7 @@ class TeamPrincipal:
     max_concurrent: int
     requests_per_minute: int
     kind: str = "key"
+    allowed_workspaces: tuple[str, ...] = ()
 
     def permits(self, scope: str) -> bool:
         return "*" in self.scopes or scope in self.scopes
@@ -46,11 +49,15 @@ class TeamPrincipal:
     def permits_model(self, model: str) -> bool:
         return not self.allowed_models or model in self.allowed_models
 
+    def permits_workspace(self, workspace_id: str) -> bool:
+        return not self.allowed_workspaces or workspace_id in self.allowed_workspaces
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "id": self.id,
             "name": self.name,
             "kind": self.kind,
+            "allowed_workspaces": list(self.allowed_workspaces),
             "scopes": list(self.scopes),
             "allowed_models": list(self.allowed_models),
             "max_concurrent": self.max_concurrent,
@@ -96,8 +103,7 @@ class TeamStore:
         *,
         clock: Callable[[], float] = time.time,
     ) -> None:
-        self.path = Path(path).expanduser()
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path = private_file(Path(path).expanduser())
         self.clock = clock
         self._lock = threading.RLock()
         self._connection = sqlite3.connect(
@@ -119,6 +125,7 @@ class TeamStore:
         *,
         scopes: Sequence[str] = DEFAULT_SCOPES,
         allowed_models: Sequence[str] = (),
+        allowed_workspaces: Sequence[str] = (),
         max_concurrent: int = 2,
         requests_per_minute: int = 60,
     ) -> CreatedTeamKey:
@@ -139,9 +146,9 @@ class TeamStore:
             self._connection.execute(
                 """
                 INSERT INTO api_keys (
-                    id, name, token_hash, scopes, allowed_models,
+                    id, name, token_hash, scopes, allowed_models, allowed_workspaces,
                     max_concurrent, requests_per_minute, enabled, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
                 """,
                 (
                     key_id,
@@ -149,6 +156,7 @@ class TeamStore:
                     _token_hash(token),
                     json.dumps(normalized_scopes),
                     json.dumps(_normalized_values(allowed_models)),
+                    json.dumps(_normalized_values(allowed_workspaces)),
                     int(max_concurrent),
                     int(requests_per_minute),
                     created_at,
@@ -161,6 +169,7 @@ class TeamStore:
                 name=name,
                 scopes=normalized_scopes,
                 allowed_models=_normalized_values(allowed_models),
+                allowed_workspaces=_normalized_values(allowed_workspaces),
                 max_concurrent=int(max_concurrent),
                 requests_per_minute=int(requests_per_minute),
             ),
@@ -752,6 +761,11 @@ class TeamStore:
                     ON model_requests(status, requested_epoch);
                 """
             )
+            columns = {row[1] for row in self._connection.execute("PRAGMA table_info(api_keys)")}
+            if "allowed_workspaces" not in columns:
+                self._connection.execute(
+                    "ALTER TABLE api_keys ADD COLUMN allowed_workspaces TEXT NOT NULL DEFAULT '[]'"
+                )
 
 
 class TeamAdmissionController:
@@ -840,6 +854,7 @@ def _principal_from_row(row: sqlite3.Row) -> TeamPrincipal:
         name=str(row["name"]),
         scopes=tuple(json.loads(row["scopes"])),
         allowed_models=tuple(json.loads(row["allowed_models"])),
+        allowed_workspaces=tuple(json.loads(row["allowed_workspaces"])),
         max_concurrent=int(row["max_concurrent"]),
         requests_per_minute=int(row["requests_per_minute"]),
     )
