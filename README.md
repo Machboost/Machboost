@@ -271,12 +271,17 @@ replacements, create or delete files, run shell commands, and show the Git diff.
 `manual` asks before edits and commands, `accept-edits` approves file edits but
 asks before commands, `plan` blocks mutations, and `bypass` allows workspace
 actions without prompts. Built-in file tools cannot escape the selected workspace
-or edit `.git` metadata. Shell commands run with your user permissions, not in an
+or access `.git` metadata. Shell commands run with your user permissions, not in an
 OS sandbox; review commands before approving them. Tool results include failure
 status and output, and file edits show a diff preview. Use `/changes` for changes
 made by this session's file tools, or `/diff` for the whole Git working tree,
 including pre-existing and shell-command edits. `/mode`, `/workspace`, and `/tools`
-are also available. This is an early local coding harness, not a claim of feature parity
+are also available. The agent follows `AGENTS.md` and `CLAUDE.md` in the workspace
+root. When a session nears the context window it shortens old tool output, then
+summarizes earlier turns; `/compact` does this on request. It uses up to 65,536
+tokens of the model's context unless `--ctx` sets another limit. After 100 tool
+rounds (`--max-tool-rounds`) it stops and summarizes what remains. This is an early
+local coding harness, not a claim of feature parity
 with mature hosted coding agents.
 
 Connect a local MCP server or save reusable instructions from the CLI:
@@ -503,10 +508,13 @@ is restored. Restore the profile at any time with:
 machboost launch claude-desktop --restore
 ```
 
-The Claude gateway keeps title-generation helpers off the model queue, trims
-repeated client harness text, compacts tool contracts, and preserves the reusable
-prompt prefix across tool rounds. On the development Apple Silicon machine, one
-captured Claude Code request with resident Muse Glimmer 30B measured `9.42s` to
+The Claude gateway keeps title-generation helpers off the model queue and
+preserves the reusable prompt prefix across tool rounds. Every tool and the full
+system prompt reach the model by default. Set `MACHBOOST_COMPACT_AGENT_PROMPTS=1`
+to trim repeated client harness text and tool prose for a faster first response;
+this also removes custom system instructions. On the development Apple Silicon
+machine, with that trimming and a 12-tool limit, one captured Claude Code request
+with resident Muse Glimmer 30B measured `9.42s` to
 the first model token for a fresh session and `1.35s` after its coding prefix was
 warm, down from `235.6s` before these gateway fixes. Because the model reasoned
 before answering, visible text arrived at `12.01s` and `3.95s` respectively.
@@ -525,9 +533,9 @@ actually served the request. In Developer mode, MachBoost primes the stable
 system/tool prefix before the first message and reports load, queue, prefill,
 and cached-prefix time separately. This can substantially reduce TTFT for a
 reused coding prefix, but it does not make a novel prompt or output decoding
-free. The Anthropic gateway keeps core coding tools and query-relevant MCP tools
-within a bounded schema budget instead of prefilling every connected tool. Set
-`MACHBOOST_ANTHROPIC_TOOL_LIMIT` only when a deployment needs a different cap.
+free. The Anthropic gateway forwards every connected tool. To shorten a cold
+prefill, set `MACHBOOST_ANTHROPIC_TOOL_LIMIT` to keep only core coding tools and
+those relevant to the first message, up to that number.
 
 Coding agents can use their native tool protocol. MachBoost returns function
 calls while the client keeps responsibility for file access, shell commands,
@@ -1291,12 +1299,13 @@ embeddings, images, tools, streaming, cancellation, and keep-alive behavior.
 | `/api/chat`, `/api/generate` | streaming/non-streaming, system/templates, thinking toggle, tools, images on compatible VLMs |
 | `/api/tags`, `/api/ps`, `/api/show` | catalog, aliases, loaded instances, preflight |
 | `/api/pull`, `/api/create`, `/api/copy`, `/api/delete` | HF/MLX downloads with aggregate shard progress, persistent local aliases, and opt-in managed weight deletion with `purge: true` |
-| `/api/embed`, `/api/embeddings` | mean-pooled normalized embeddings from the resident model input layer |
+| `/api/embed`, `/api/embeddings` | mean-pooled, normalized final hidden states of the resident text model; models that do not expose them return an error |
 | Ollama options | `num_ctx`, `num_predict`, `num_keep`, truncation policy, seed, temperature, top-k/top-p/min-p, repetition/presence/frequency penalties, stop strings, format/schema |
 | Not equivalent | GGUF Modelfile builds, Ollama registry push, Ollama's internal model format, and every undocumented client assumption |
 
 `/api/push` returns `501` rather than pretending to publish weights. Structured
-output is validated after generation. Context limits are enforced with the
+output is validated after generation. Without `num_predict` or `max_tokens`,
+output continues until the model stops or its context window is full. Context limits are enforced with the
 loaded tokenizer, preserving system content and the latest user turn while
 dropping older turns when truncation is enabled.
 

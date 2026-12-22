@@ -2,9 +2,14 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from typing import Any, Callable, Optional, Sequence
 
+from .generation import ContextWindowError
 
+
+# With no output cap, keep a quarter of num_ctx free for the answer.
+OPEN_ENDED_RESERVE = 4
 OLLAMA_OPTION_KEYS = {
     "num_ctx",
     "num_predict",
@@ -70,8 +75,9 @@ def truncate_prompt(
     if len(tokens) <= budget:
         return prompt, 0
     if not truncate:
-        raise ValueError(
-            f"input requires {len(tokens)} tokens but num_ctx leaves {budget} for the prompt"
+        raise ContextWindowError(
+            f"prompt is too long: {len(tokens)} tokens > {budget} maximum. "
+            f"num_ctx is {num_ctx}; raise it or shorten the prompt."
         )
     keep = min(max(0, int(num_keep)), budget, len(tokens))
     tail_count = budget - keep
@@ -102,8 +108,9 @@ def truncate_messages(
     if initial <= budget:
         return result, 0
     if not truncate:
-        raise ValueError(
-            f"chat requires {initial} tokens but num_ctx leaves {budget} for the prompt"
+        raise ContextWindowError(
+            f"prompt is too long: {initial} tokens > {budget} maximum. "
+            f"num_ctx is {num_ctx}; raise it or shorten the chat."
         )
     while token_count() > budget:
         removable = next(
@@ -117,6 +124,9 @@ def truncate_messages(
         if removable is None:
             break
         result.pop(removable)
+        # A tool result is meaningless without the call it answers.
+        while removable < len(result) - 1 and result[removable].get("role") == "tool":
+            result.pop(removable)
     current = token_count()
     if current > budget and result:
         target = next(
@@ -148,6 +158,61 @@ def truncate_messages(
     return result, max(0, initial - final)
 
 
+def _output_reserve(num_ctx: int, max_tokens: int) -> tuple[int, bool]:
+    """Return the space to keep for the answer and whether the cap is open-ended."""
+    if 0 <= max_tokens < num_ctx:
+        return max_tokens, False
+    return max(1, num_ctx // OPEN_ENDED_RESERVE), True
+
+
+def fit_prompt(
+    service: Any,
+    prompt: str,
+    *,
+    num_ctx: int,
+    max_tokens: int,
+    truncate: bool = True,
+    num_keep: int = 0,
+) -> tuple[str, int, int]:
+    """Fit a prompt into num_ctx. Return the prompt, output limit, and dropped tokens."""
+    reserve, open_ended = _output_reserve(num_ctx, max_tokens)
+    prompt, dropped = truncate_prompt(
+        service,
+        prompt,
+        num_ctx=num_ctx,
+        max_tokens=reserve,
+        truncate=truncate,
+        num_keep=num_keep,
+    )
+    if open_ended:
+        max_tokens = num_ctx - len(service.encode(prompt))
+    return prompt, max_tokens, dropped
+
+
+def fit_messages(
+    service: Any,
+    messages: Sequence[dict[str, Any]],
+    *,
+    render: Callable[[Sequence[dict[str, Any]]], str],
+    num_ctx: int,
+    max_tokens: int,
+    truncate: bool = True,
+) -> tuple[list[dict[str, Any]], int, int]:
+    """Fit a chat into num_ctx. Return messages, output limit, and dropped tokens."""
+    reserve, open_ended = _output_reserve(num_ctx, max_tokens)
+    messages, dropped = truncate_messages(
+        service,
+        messages,
+        render=render,
+        num_ctx=num_ctx,
+        max_tokens=reserve,
+        truncate=truncate,
+    )
+    if open_ended:
+        max_tokens = num_ctx - len(service.encode(render(messages)))
+    return messages, max_tokens, dropped
+
+
 def apply_generate_template(prompt: str, options: dict[str, Any]) -> str:
     system = str(options.get("_system") or "")
     template = str(options.get("_template") or "")
@@ -175,6 +240,44 @@ def structured_output_instruction(format_value: Any) -> str:
         "Return only JSON matching this JSON Schema. Do not wrap it in Markdown fences.\n"
         + json.dumps(normalized, sort_keys=True, separators=(",", ":"))
     )
+
+
+class JSONFenceFilter:
+    """Remove a Markdown fence around streamed JSON, whatever the chunk size."""
+
+    _OPENING = re.compile(r"\s*```[A-Za-z]*[ \t]*\n")
+    _POSSIBLE_OPENING = re.compile(r"\s*(?:`{0,2}|```[A-Za-z]*[ \t]*)")
+    _CLOSING = re.compile(r"\s*`{0,3}\s*$")
+
+    def __init__(self) -> None:
+        self._buffer = ""
+        self._started = False
+        self._fenced = False
+
+    def feed(self, text: str, *, final: bool = False) -> str:
+        self._buffer += text
+        if not self._started:
+            opening = self._OPENING.match(self._buffer)
+            if opening is not None:
+                self._fenced = True
+                self._buffer = self._buffer[opening.end() :]
+            elif not final and self._POSSIBLE_OPENING.fullmatch(self._buffer):
+                return ""
+            self._started = True
+        if not self._fenced:
+            ready, self._buffer = self._buffer, ""
+            return ready
+        end = self._CLOSING.search(self._buffer).start()
+        ready, self._buffer = self._buffer[:end], self._buffer[end:]
+        if final:
+            tail = self._buffer.strip()
+            self._buffer = ""
+            return ready if tail in {"", "```"} else ready + tail
+        return ready
+
+
+def strip_json_fence(text: str) -> str:
+    return JSONFenceFilter().feed(text, final=True)
 
 
 def validate_structured_output(text: str, format_value: Any) -> Any:
@@ -276,28 +379,80 @@ def _validate_options(options: dict[str, Any]) -> None:
         options["stop"] = list(dict.fromkeys(stop))
 
 
-def _validate_schema_value(value: Any, schema: dict[str, Any], *, path: str) -> None:
+_TYPE_CHECKS: dict[str, Callable[[Any], bool]] = {
+    "object": lambda item: isinstance(item, dict),
+    "array": lambda item: isinstance(item, list),
+    "string": lambda item: isinstance(item, str),
+    "number": lambda item: isinstance(item, (int, float)) and not isinstance(item, bool),
+    "integer": lambda item: isinstance(item, int) and not isinstance(item, bool),
+    "boolean": lambda item: isinstance(item, bool),
+    "null": lambda item: item is None,
+}
+
+
+def _validate_schema_value(
+    value: Any, schema: Any, *, path: str, root: Optional[dict[str, Any]] = None
+) -> None:
+    if not isinstance(schema, dict):
+        return
+    root = schema if root is None else root
+
+    def fail(reason: str) -> None:
+        raise ValueError(f"model JSON does not match schema at {path}: {reason}")
+
+    def check(item: Any, child: Any, child_path: str) -> None:
+        _validate_schema_value(item, child, path=child_path, root=root)
+
+    def matches(option: Any) -> bool:
+        try:
+            check(value, option, path)
+        except ValueError:
+            return False
+        return True
+
+    if "$ref" in schema:
+        check(value, _resolve_reference(root, str(schema["$ref"])), path)
     expected = schema.get("type")
-    checks = {
-        "object": lambda item: isinstance(item, dict),
-        "array": lambda item: isinstance(item, list),
-        "string": lambda item: isinstance(item, str),
-        "number": lambda item: isinstance(item, (int, float)) and not isinstance(item, bool),
-        "integer": lambda item: isinstance(item, int) and not isinstance(item, bool),
-        "boolean": lambda item: isinstance(item, bool),
-        "null": lambda item: item is None,
-    }
-    if expected in checks and not checks[expected](value):
-        raise ValueError(f"model JSON does not match schema at {path}: expected {expected}")
+    kinds = [kind for kind in _as_list(expected) if kind in _TYPE_CHECKS]
+    if kinds and not any(_TYPE_CHECKS[kind](value) for kind in kinds):
+        fail(f"expected {' or '.join(kinds)}")
+    if "enum" in schema and value not in schema["enum"]:
+        fail(f"expected one of {json.dumps(schema['enum'])}")
+    if "const" in schema and value != schema["const"]:
+        fail(f"expected {json.dumps(schema['const'])}")
+    for option in schema.get("allOf") or ():
+        check(value, option, path)
+    for key in ("anyOf", "oneOf"):
+        options = schema.get(key)
+        if options and not any(matches(option) for option in options):
+            fail(f"no {key} option matches")
     if isinstance(value, dict):
-        required = schema.get("required") or ()
-        for key in required:
+        for key in schema.get("required") or ():
             if key not in value:
-                raise ValueError(f"model JSON does not match schema at {path}: missing {key}")
+                fail(f"missing {key}")
         properties = schema.get("properties") or {}
-        for key, child in properties.items():
-            if key in value and isinstance(child, dict):
-                _validate_schema_value(value[key], child, path=f"{path}.{key}")
-    if isinstance(value, list) and isinstance(schema.get("items"), dict):
+        for key, item in value.items():
+            if key in properties:
+                check(item, properties[key], f"{path}.{key}")
+            elif schema.get("additionalProperties") is False:
+                fail(f"unexpected {key}")
+    if isinstance(value, list):
         for index, item in enumerate(value):
-            _validate_schema_value(item, schema["items"], path=f"{path}[{index}]")
+            check(item, schema.get("items"), f"{path}[{index}]")
+
+
+def _as_list(value: Any) -> list[Any]:
+    return value if isinstance(value, list) else [value]
+
+
+def _resolve_reference(root: dict[str, Any], reference: str) -> Any:
+    if not reference.startswith("#"):
+        raise ValueError(f"unsupported schema reference: {reference}")
+    target: Any = root
+    for part in reference.lstrip("#").strip("/").split("/"):
+        key = part.replace("~1", "/").replace("~0", "~")
+        if key:
+            target = target.get(key) if isinstance(target, dict) else None
+    if target is None:
+        raise ValueError(f"unresolved schema reference: {reference}")
+    return target

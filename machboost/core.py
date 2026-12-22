@@ -39,6 +39,7 @@ class RunStats:
     generation_seconds: float = 0.0
     time_to_first_token_seconds: Optional[float] = None
     thinking: str = ""
+    done_reason: str = ""
 
     @property
     def estimated_speedup(self) -> float:

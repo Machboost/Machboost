@@ -2,7 +2,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from machboost.coding import CodingWorkspace, coding_system_prompt, coding_tools
+from machboost.coding import (
+    CodingWorkspace,
+    coding_system_prompt,
+    coding_tools,
+    project_instructions,
+)
 
 
 def call(name, arguments=None, call_id="call_1"):
@@ -183,6 +188,90 @@ class CodingWorkspaceTests(unittest.TestCase):
         self.assertEqual(result.status, "error")
         self.assertIn("Timed out", result.content)
         self.assertIn("started", result.content)
+
+    def test_command_approval_shows_the_whole_command(self):
+        workspace = CodingWorkspace(self.root)
+        prompts = []
+        hidden = "echo ok" + " " * 200 + "; touch hidden\r\x1b[2K"
+        workspace.execute(
+            call("run_command", {"command": hidden}),
+            confirm=lambda prompt: prompts.append(prompt) or False,
+        )
+        self.assertIn("; touch hidden", prompts[0])
+        self.assertIn("\\r\\x1b[2K", prompts[0])
+        self.assertNotIn("\x1b", prompts[0])
+
+    def edit(self, content, **arguments):
+        path = self.root / "file.txt"
+        path.write_bytes(content)
+        result = CodingWorkspace(self.root, permission_mode="bypass").execute(
+            call("replace_in_file", {"path": "file.txt", **arguments})
+        )
+        return result, path.read_bytes()
+
+    def test_edits_keep_windows_line_endings(self):
+        result, content = self.edit(b"a\r\nb\r\nc\r\n", old_text="a\nb", new_text="a\nB")
+        self.assertEqual(result.status, "done")
+        self.assertEqual(content, b"a\r\nB\r\nc\r\n")
+
+    def test_edits_tolerate_trailing_whitespace_only(self):
+        result, content = self.edit(b"x = 1  \ny = 2\n", old_text="x = 1\ny = 2", new_text="x = 3")
+        self.assertEqual((result.status, content), ("done", b"x = 3\n"))
+        result, content = self.edit(b"  x = 1\n", old_text="x = 1\ny", new_text="z")
+        self.assertEqual((result.status, content), ("error", b"  x = 1\n"))
+
+    def test_replace_all_and_a_hint_for_failed_edits(self):
+        result, content = self.edit(b"a a a", old_text="a", new_text="b", replace_all=True)
+        self.assertEqual((result.status, content), ("done", b"b b b"))
+        result, _ = self.edit(b"one\nvalue = 10\n", old_text="value = 11", new_text="")
+        self.assertIn("closest line is 2: 'value = 10'", result.content)
+
+    def test_argument_names_from_other_agents_are_accepted(self):
+        workspace = CodingWorkspace(self.root, permission_mode="bypass")
+        result = workspace.execute(
+            call("Edit", {"file_path": "src/app.py", "old_string": "hello", "new_string": "hi"})
+        )
+        self.assertEqual(result.status, "done")
+
+    def test_long_output_keeps_the_end_where_failures_are(self):
+        workspace = CodingWorkspace(self.root, permission_mode="bypass")
+        result = workspace.execute(
+            call("run_command", {"command": "seq 1 20000; echo FAILED test_x; exit 1"})
+        )
+        self.assertIn("exit_code=1", result.content)
+        self.assertIn("characters truncated", result.content)
+        self.assertTrue(result.content.endswith("FAILED test_x"))
+
+    def test_partial_reads_say_how_to_continue(self):
+        (self.root / "long.txt").write_text("line\n" * 1_000)
+        (self.root / "wide.txt").write_text("x" * 500_000)
+        workspace = CodingWorkspace(self.root)
+        result = workspace.execute(call("read_file", {"path": "long.txt"}))
+        self.assertIn("lines 1-400 of 1000; continue with start_line=401", result.content)
+        result = workspace.execute(call("read_file", {"path": "wide.txt"}))
+        self.assertLess(len(result.content), 3_000)
+
+    def test_git_metadata_cannot_be_read(self):
+        (self.root / ".git").mkdir()
+        (self.root / ".git" / "config").write_text("token")
+        result = CodingWorkspace(self.root).execute(call("read_file", {"path": ".git/config"}))
+        self.assertEqual(result.status, "error")
+        self.assertNotIn("token", result.content)
+
+    def test_project_instructions_are_loaded_once_from_inside_the_workspace(self):
+        self.assertEqual(project_instructions(self.root), ("", []))
+        (self.root / "AGENTS.md").write_text("Use tabs.\n")
+        (self.root / "CLAUDE.md").symlink_to("AGENTS.md")
+        text, names = project_instructions(self.root)
+        self.assertEqual(names, ["AGENTS.md"])
+        self.assertIn("Use tabs.", coding_system_prompt(self.root, "manual", text))
+
+        (self.root / "CLAUDE.md").unlink()
+        with tempfile.NamedTemporaryFile("w", suffix=".md") as outside:
+            outside.write("secret")
+            outside.flush()
+            (self.root / "CLAUDE.md").symlink_to(outside.name)
+            self.assertEqual(project_instructions(self.root)[1], ["AGENTS.md"])
 
     def test_empty_file_can_be_read(self):
         (self.root / "empty.txt").touch()

@@ -1,3 +1,4 @@
+import importlib.util
 import unittest
 from types import ModuleType, SimpleNamespace
 from unittest.mock import patch
@@ -146,6 +147,46 @@ class RepositoryCodeTests(unittest.TestCase):
     def test_repository_python_is_disabled_unless_trusted(self):
         self.assertEqual(self.load("owner/repo"), {"model_file": None})
         self.assertIsNone(self.load("owner/repo", MACHBOOST_TRUSTED_REPOS="owner/repo"))
+
+
+class EmbeddingTest(unittest.TestCase):
+    def embed(self, model):
+        mlx = ModuleType("mlx")
+        mlx.core = ModuleType("mlx.core")
+        with patch.dict("sys.modules", {"mlx": mlx, "mlx.core": mlx.core}):
+            mlx.core.array = lambda values: values
+            tokenizer = SimpleNamespace(encode=lambda text, **_: [1, 2])
+            return MLXCausalLMService(model, tokenizer).embed(["text"])
+
+    def test_models_without_hidden_states_are_refused(self):
+        with self.assertRaisesRegex(ValueError, "does not expose hidden states"):
+            self.embed(SimpleNamespace(embed_tokens=lambda _tokens: None))
+
+    def test_token_scores_are_not_returned_as_embeddings(self):
+        scores = SimpleNamespace(ndim=3, shape=(1, 2, 64))
+        model = SimpleNamespace(
+            args=SimpleNamespace(vocab_size=64), model=lambda _tokens: scores
+        )
+        with self.assertRaisesRegex(ValueError, "token scores instead of hidden states"):
+            self.embed(model)
+
+    @unittest.skipUnless(importlib.util.find_spec("mlx_lm"), "MLX is not installed")
+    def test_embeddings_depend_on_word_order(self):
+        import mlx.core as mx
+        from mlx_lm.models import llama
+
+        with mx.stream(mx.cpu):
+            model = llama.Model(
+                llama.ModelArgs(
+                    model_type="llama", hidden_size=32, num_hidden_layers=2,
+                    intermediate_size=64, num_attention_heads=4, rms_norm_eps=1e-5,
+                    vocab_size=64,
+                )
+            )
+            tokenizer = SimpleNamespace(encode=lambda text, **_: [ord(c) % 60 for c in text])
+            first, second = MLXCausalLMService(model, tokenizer).embed(["ab cd", "cd ab"])
+        self.assertAlmostEqual(sum(value * value for value in first), 1.0, places=4)
+        self.assertLess(sum(a * b for a, b in zip(first, second)), 0.999)
 
 
 class MLXAdapterTest(unittest.TestCase):
@@ -306,7 +347,7 @@ class MLXAdapterTest(unittest.TestCase):
         def stream_generate(model, tokenizer, prompt, *, max_tokens):
             yield SimpleNamespace(token=1, text="hello ")
             yield SimpleNamespace(token=2, text="world")
-            yield SimpleNamespace(token=99, text="!")
+            yield SimpleNamespace(token=99, text="!", finish_reason="stop")
 
         mlx_lm.stream_generate = stream_generate
         service = MLXCausalLMService(object(), object())
@@ -326,6 +367,21 @@ class MLXAdapterTest(unittest.TestCase):
         self.assertEqual(text_chunks, ["hello ", "world", "!"])
         self.assertEqual(token_chunks, [])
         self.assertTrue(service.supports_native_text_streaming)
+
+    def test_a_stop_token_unknown_to_mlx_is_not_streamed_as_text(self):
+        mlx_lm = ModuleType("mlx_lm")
+        mlx_lm.stream_generate = lambda *_args, **_options: iter(
+            [
+                SimpleNamespace(token=1, text="done", finish_reason=None),
+                SimpleNamespace(token=99, text="<eos>", finish_reason=None),
+            ]
+        )
+        chunks = []
+        with patch.dict("sys.modules", {"mlx_lm": mlx_lm}):
+            MLXCausalLMService(object(), object()).generate_tokens(
+                (100,), max_tokens=5, stop_tokens=(99,), on_text=chunks.append
+            )
+        self.assertEqual(chunks, ["done"])
 
     def test_native_mlx_stream_records_backend_timings(self):
         mlx_lm = ModuleType("mlx_lm")

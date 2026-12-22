@@ -9,12 +9,15 @@ import time
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional, Sequence
 
+from ..accelerator import StopStringFilter, truncate_at_stop_strings
 from ..batched_vision import stream_text_rows, vision_batch_backend
 from ..batching import BatchEngine, PromptCacheSettings
+from ..generation import output_token_limit
+from ..ollama_compat import fit_messages
 from ..reasoning import (
     ThinkingDelta,
     ThinkingProtocol,
@@ -58,6 +61,8 @@ class VisionRunStats:
     target_calls: int = 0
     baseline_target_calls: int = 0
     thinking: str = ""
+    done_reason: str = ""
+    context_truncated_tokens: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -311,7 +316,33 @@ class MLXVLMAccelerator:
         cache_key: Optional[str] = None,
         prompt_cache: PromptCacheSettings = PromptCacheSettings(),
         cancel_event: Optional[threading.Event] = None,
+        stop_strings: Optional[Sequence[str]] = None,
+        generation_options: Optional[dict[str, Any]] = None,
+        num_ctx: Optional[int] = None,
+        truncate: bool = True,
     ) -> tuple[str, VisionRunStats]:
+        truncated_tokens = 0
+        if num_ctx is not None:
+
+            def render(rows: Sequence[dict[str, Any]]) -> str:
+                normalized, sources = normalize_multimodal_messages(rows)
+                return self._format_chat_prompt(
+                    normalized,
+                    image_count=len(sources),
+                    enable_thinking=enable_thinking,
+                    tools=tools,
+                    tool_choice=tool_choice,
+                    reasoning_strength=reasoning_strength,
+                )
+
+            messages, max_tokens, truncated_tokens = fit_messages(
+                self._tokenizer,
+                messages,
+                render=render,
+                num_ctx=num_ctx,
+                max_tokens=max_tokens,
+                truncate=truncate,
+            )
         normalized, image_sources = normalize_multimodal_messages(messages)
         images = self.assets.materialize_all(image_sources)
         enable_thinking, reasoning_strength = _effective_reasoning(
@@ -327,7 +358,7 @@ class MLXVLMAccelerator:
             tool_choice=tool_choice,
             reasoning_strength=reasoning_strength,
         )
-        return self._generate(
+        text, stats = self._generate(
             prompt,
             images=images,
             max_tokens=max_tokens,
@@ -351,7 +382,10 @@ class MLXVLMAccelerator:
             ),
             prompt_cache=prompt_cache,
             cancel_event=cancel_event,
+            stop_strings=stop_strings,
+            generation_options=generation_options,
         )
+        return text, replace(stats, context_truncated_tokens=truncated_tokens)
 
     def _format_chat_prompt(
         self,
@@ -443,6 +477,8 @@ class MLXVLMAccelerator:
         cache_key: Optional[str] = None,
         prompt_cache: PromptCacheSettings = PromptCacheSettings(),
         cancel_event: Optional[threading.Event] = None,
+        stop_strings: Optional[Sequence[str]] = None,
+        generation_options: Optional[dict[str, Any]] = None,
     ) -> tuple[str, VisionRunStats]:
         materialized = self.assets.materialize_all(images or ())
         enable_thinking, reasoning_strength = _effective_reasoning(
@@ -482,6 +518,8 @@ class MLXVLMAccelerator:
             ),
             prompt_cache=prompt_cache,
             cancel_event=cancel_event,
+            stop_strings=stop_strings,
+            generation_options=generation_options,
         )
 
     def _generate(
@@ -508,11 +546,19 @@ class MLXVLMAccelerator:
         thinking_budget: Optional[int],
         prompt_cache: PromptCacheSettings,
         cancel_event: Optional[threading.Event],
+        stop_strings: Optional[Sequence[str]],
+        generation_options: Optional[dict[str, Any]],
     ) -> tuple[str, VisionRunStats]:
         if self._closed:
             raise RuntimeError("MLX vision accelerator is closed")
         # Text turns share the decode batch; image turns own the model thread.
-        shared = not images and getattr(self._executor, "backend", None) is not None
+        # The random state is global, so seeded sampling also runs alone.
+        seeded = bool(temperature) and (generation_options or {}).get("seed") is not None
+        shared = (
+            not images
+            and not seeded
+            and getattr(self._executor, "backend", None) is not None
+        )
         run = _call_now if shared else self._executor.submit
         result = run(
             self._generate_on_worker,
@@ -538,6 +584,8 @@ class MLXVLMAccelerator:
             reasoning_echoes=reasoning_echoes,
             cache_key=cache_key,
             thinking_budget=thinking_budget,
+            stop_strings=stop_strings,
+            generation_options=generation_options,
         )
         return result if shared else result.result()
 
@@ -563,6 +611,8 @@ class MLXVLMAccelerator:
         reasoning_echoes: Sequence[str],
         cache_key: Optional[str],
         thinking_budget: Optional[int],
+        stop_strings: Optional[Sequence[str]],
+        generation_options: Optional[dict[str, Any]],
         shared: bool = False,
         prompt_cache: PromptCacheSettings = PromptCacheSettings(),
         cancel_event: Optional[threading.Event] = None,
@@ -611,18 +661,12 @@ class MLXVLMAccelerator:
             observed_generation_steps: set[int] = set()
             last: Any = None
             stream_image: Optional[list[str]] = list(images) or None
-            if max_tokens < 0:
-                from ..generation import output_token_limit
-
-                tokenizer = getattr(self.processor, "tokenizer", self.processor)
-                max_tokens = output_token_limit(
-                    max_tokens, model=self.model, tokenizer=tokenizer,
-                    prompt_tokens=len(tokenizer.encode(prompt)),
-                )
+            max_tokens = self._output_limit(prompt, max_tokens)
             stream_options: dict[str, Any] = {
                 "max_tokens": max_tokens,
                 "temperature": temperature,
                 "enable_thinking": enable_thinking,
+                **_sampling_options(generation_options),
             }
             # Preserve the backend's default. Changing prefill shapes can alter
             # greedy output and is not reliably faster on uncached prompts.
@@ -696,7 +740,10 @@ class MLXVLMAccelerator:
                     self.processor,
                     prompt,
                     max_tokens=max_tokens,
-                    generation_options={"temperature": temperature},
+                    generation_options={
+                        **(generation_options or {}),
+                        "temperature": temperature,
+                    },
                     prompt_cache=prompt_cache,
                     cancel_event=cancel_event,
                     **{
@@ -728,6 +775,7 @@ class MLXVLMAccelerator:
                 end_marker=thinking_end,
             )
             echo_filter = InitialReasoningEchoFilter(reasoning_echoes)
+            stops = StopStringFilter(stop_strings)
             has_visible_content = False
 
             def emit_split(delta: ThinkingDelta, *, final: bool = False) -> None:
@@ -737,7 +785,7 @@ class MLXVLMAccelerator:
                     thinking_parts.append(reasoning)
                     if on_thinking is not None:
                         on_thinking(reasoning)
-                content = delta.content
+                content = stops.feed(delta.content, final=final)
                 if content and not has_visible_content:
                     content = content.lstrip()
                     has_visible_content = bool(content)
@@ -758,7 +806,11 @@ class MLXVLMAccelerator:
                 ):
                     observed_generation_steps.add(generation_step)
                     token_id = _token_int(token)
-                    if token_id is not None:
+                    # The closing row carries the end token, which is not part
+                    # of the answer. Dropping it by position keeps a marker the
+                    # model writes out as ordinary text.
+                    ended = getattr(row, "finish_reason", None) == "stop"
+                    if token_id is not None and not ended:
                         generated_token_ids.append(token_id)
                         if logprobs is not None:
                             try:
@@ -773,6 +825,11 @@ class MLXVLMAccelerator:
                 if first_text_at is None:
                     first_text_at = time.perf_counter()
                 emit_split(splitter.feed(text))
+                if stops.stopped:
+                    close_rows = getattr(rows, "close", None)
+                    if callable(close_rows):
+                        close_rows()
+                    break
             emit_split(splitter.feed("", final=True), final=True)
             rebuilt = self._decode_complete_generation(
                 generated_token_ids,
@@ -783,6 +840,7 @@ class MLXVLMAccelerator:
             )
             if rebuilt is not None:
                 rebuilt_content, rebuilt_thinking = rebuilt
+                rebuilt_content = truncate_at_stop_strings(rebuilt_content, stop_strings)
                 streamed_content = "".join(parts)
                 streamed_thinking = "".join(thinking_parts)
                 if rebuilt_content != streamed_content:
@@ -853,8 +911,32 @@ class MLXVLMAccelerator:
             ),
             minimum_token_logprob=(None if not token_logprobs else min(token_logprobs)),
             thinking="".join(thinking_parts).strip(),
+            done_reason=(
+                "length"
+                if not stops.stopped
+                and getattr(last, "finish_reason", None) != "stop"
+                and int(getattr(last, "generation_tokens", 0) or 0) >= max_tokens
+                else "stop"
+            ),
         )
         return "".join(parts), stats
+
+    @property
+    def _tokenizer(self) -> Any:
+        return getattr(self.processor, "tokenizer", self.processor)
+
+    def _output_limit(self, prompt: str, max_tokens: int) -> int:
+        encode = getattr(self._tokenizer, "encode", None)
+        if not callable(encode):
+            return output_token_limit(
+                max_tokens, model=None, tokenizer=None, prompt_tokens=0
+            )
+        return output_token_limit(
+            max_tokens,
+            model=self.model,
+            tokenizer=self._tokenizer,
+            prompt_tokens=len(encode(prompt)),
+        )
 
     def _decode_complete_generation(
         self,
@@ -1129,6 +1211,25 @@ def config_value(config: Any, name: str, default: Any = None) -> Any:
     if isinstance(config, dict):
         return config.get(name, default)
     return getattr(config, name, default)
+
+
+def _sampling_options(options: Optional[dict[str, Any]]) -> dict[str, Any]:
+    """Translate Ollama sampling names to the ones mlx-vlm uses."""
+    options = {key: value for key, value in (options or {}).items() if value is not None}
+    names = {
+        "top_p": "top_p",
+        "top_k": "top_k",
+        "min_p": "min_p",
+        "seed": "seed",
+        "repeat_penalty": "repetition_penalty",
+        "presence_penalty": "presence_penalty",
+        "frequency_penalty": "frequency_penalty",
+    }
+    result = {names[key]: options[key] for key in names if key in options}
+    if "repeat_last_n" in options:
+        for name in ("repetition", "presence", "frequency"):
+            result[f"{name}_context_size"] = options["repeat_last_n"]
+    return result
 
 
 def _token_int(token: Any) -> Optional[int]:

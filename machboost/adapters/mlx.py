@@ -8,6 +8,7 @@ import time
 from typing import Any, Callable, Iterable, Optional, Sequence, Tuple
 
 from machboost.core import Token, TokenSeq
+from machboost.generation import output_token_limit
 from machboost.model_trust import (
     is_trusted,
     repository_code,
@@ -20,18 +21,13 @@ def _optional_float(value):
     return None if value is None else float(value)
 
 
-def _embedding_layer(model):
-    candidates = (
-        getattr(model, "model", None),
-        model,
-    )
-    for candidate in candidates:
-        if candidate is None:
-            continue
-        for name in ("embed_tokens", "wte", "tok_embeddings"):
-            layer = getattr(candidate, name, None)
-            if callable(layer):
-                return layer
+def _transformer_body(model):
+    """Return the part of a causal model that maps tokens to final hidden states."""
+    model = getattr(model, "language_model", None) or model
+    for name in ("model", "transformer", "backbone"):
+        body = getattr(model, name, None)
+        if callable(body):
+            return body
     return None
 
 
@@ -182,16 +178,28 @@ class MLXCausalLMService:
             import mlx.core as mx
         except ImportError as exc:
             raise ImportError("Install MLX support with `pip install machboost[mlx]`.") from exc
-        embedding_layer = _embedding_layer(self.model)
-        if embedding_layer is None:
-            raise ValueError("model does not expose an input embedding layer")
+        body = _transformer_body(self.model)
+        if body is None:
+            raise ValueError(
+                "this model does not expose hidden states, so it cannot produce embeddings"
+            )
+        vocabulary = getattr(getattr(self.model, "args", None), "vocab_size", None)
         results: list[list[float]] = []
         for text in texts:
             tokens = self.encode(str(text))
             if not tokens:
                 raise ValueError("embedding input cannot be empty")
-            values = embedding_layer(mx.array([list(tokens)]))
-            pooled = mx.mean(values[0], axis=0)
+            output_token_limit(
+                0, model=self.model, tokenizer=self.tokenizer, prompt_tokens=len(tokens)
+            )
+            hidden = body(mx.array([list(tokens)]))
+            hidden = hidden[0] if isinstance(hidden, (tuple, list)) else hidden
+            if hidden.ndim != 3 or hidden.shape[-1] == vocabulary:
+                raise ValueError(
+                    "this model returns token scores instead of hidden states, so it "
+                    "cannot produce embeddings"
+                )
+            pooled = mx.mean(hidden[0].astype(mx.float32), axis=0)
             norm = mx.sqrt(mx.sum(pooled * pooled))
             pooled = pooled / mx.maximum(norm, mx.array(1e-12))
             mx.eval(pooled)
@@ -421,7 +429,9 @@ class MLXCausalLMService:
                 if token not in stop_set and first_token_at is None:
                     first_token_at = time.perf_counter()
                 text = str(getattr(response, "text", "") or "")
-                if on_text is not None and text:
+                # Only the closing response excludes its own token from the text.
+                closing = getattr(response, "finish_reason", None) is not None
+                if on_text is not None and text and (closing or token not in stop_set):
                     on_text(text)
                 if token in stop_set:
                     break

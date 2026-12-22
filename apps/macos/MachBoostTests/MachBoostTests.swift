@@ -1682,6 +1682,80 @@ final class MachBoostTests: XCTestCase {
         )
     }
 
+    private func toolCall(
+        _ name: String,
+        _ arguments: [String: JSONValue] = [:]
+    ) -> APIToolCall {
+        APIToolCall(function: .init(name: name, arguments: .object(arguments)))
+    }
+
+    func testToolResultsAreReusedOnlyWhileNothingChanged() {
+        let read = toolCall("read_file", ["path": .string("a.swift")])
+        let test = toolCall("run_command", ["command": .string("swift")])
+        var cache = CodingToolResultCache()
+
+        cache.record(read, result: "old", succeeded: true)
+        XCTAssertEqual(cache.result(for: read), "old")
+
+        cache.record(test, result: "1 failed", succeeded: false)
+        XCTAssertNil(cache.result(for: test), "Commands must always run again")
+        XCTAssertNil(cache.result(for: read), "A command may have changed the file")
+
+        cache.record(read, result: "missing", succeeded: false)
+        XCTAssertNil(cache.result(for: read), "Failures are worth retrying")
+    }
+
+    func testApprovalShowsTheWholeCommandAndConnectorInput() {
+        let command = toolCall("run_command", [
+            "command": .string("python3"),
+            "arguments": .array([.string("-c"), .string("print('a b')\u{202E}\r")]),
+        ])
+        let detail = CodingWorkspace.approvalDetail(of: command)
+        XCTAssertTrue(detail.hasPrefix("Run: python3 -c 'print("))
+        XCTAssertFalse(detail.unicodeScalars.contains("\u{202E}"))
+        XCTAssertTrue(detail.contains(#"\u{202E}\r"#))
+
+        let connector = toolCall("call_mcp_tool", [
+            "server_id": .string("mail"),
+            "name": .string("send"),
+            "arguments": .object(["to": .string("pat@example.com")]),
+        ])
+        let connectorDetail = CodingWorkspace.approvalDetail(of: connector)
+        XCTAssertTrue(connectorDetail.contains("send"))
+        XCTAssertTrue(connectorDetail.contains("mail"))
+        XCTAssertTrue(connectorDetail.contains("pat@example.com"))
+    }
+
+    func testLongToolLoopsShortenOldOutputAndKeepRecentOutput() {
+        var messages = [APIChatMessage(role: "user", content: "fix it")]
+        for index in 0 ..< 8 {
+            messages.append(APIChatMessage(
+                role: "assistant",
+                content: "",
+                toolCalls: [toolCall("read_file", ["path": .string("\(index)")])]
+            ))
+            messages.append(APIChatMessage(role: "tool", content: String(repeating: "x", count: 3_000)))
+        }
+
+        XCTAssertEqual(
+            CodingTranscript.fitted(messages, contextLength: 100_000).map(\.content),
+            messages.map(\.content)
+        )
+        let fitted = CodingTranscript.fitted(messages, contextLength: 8_000)
+        let lengths = fitted.filter { $0.role == "tool" }.map(\.content.count)
+        XCTAssertTrue(lengths.prefix(4).allSatisfy { $0 < 400 })
+        XCTAssertEqual(Array(lengths.suffix(4)), [3_000, 3_000, 3_000, 3_000])
+        XCTAssertFalse(CodingTranscript.isNearLimit(fitted, contextLength: 8_000))
+        XCTAssertTrue(CodingTranscript.isNearLimit(fitted, contextLength: 4_000))
+    }
+
+    func testLongCommandOutputKeepsTheEnd() {
+        let output = Data((String(repeating: "line\n", count: 20_000) + "FAILED test_x").utf8)
+        let bounded = CodingWorkspace.boundedOutput(output)
+        XCTAssertLessThan(bounded.utf8.count, 41_000)
+        XCTAssertTrue(bounded.hasSuffix("FAILED test_x"))
+    }
+
     func testCodingWorkspaceDeletesFilesAndRunsBoundedCommands() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("machboost-command-\(UUID().uuidString)", isDirectory: true)

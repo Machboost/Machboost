@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Optional, Sequence, Tuple, Union
 
 from .bench import BenchmarkResult, GatePolicy, benchmark as benchmark_service, measure_baseline, summarize_results
+from .chat_prompt import fallback_chat_prompt, render_chat, render_chat_prompt  # noqa: F401
 from .core import (
     DEFAULT_MAX_DRAFT_TOKENS,
     DEFAULT_MAX_SUFFIX_TOKENS,
@@ -14,6 +15,7 @@ from .core import (
     Token,
     machboost,
 )
+from .generation import output_token_limit
 from .reasoning import ThinkingStreamSplitter
 
 TEXT_SUFFIXES = {
@@ -232,16 +234,17 @@ class Accelerator:
         stop_strings: Optional[Iterable[str]] = None,
         generation_options: Optional[dict[str, Any]] = None,
     ):
-        prompt = render_chat_prompt(
+        prompt, templated = render_chat(
             self.service,
             messages,
             tools=tools,
             enable_thinking=enable_thinking,
         )
         stop_tokens = service_stop_token_ids(self.service)
-        chat_stop_strings = tuple(
-            dict.fromkeys((*CHAT_STOP_STRINGS, *(stop_strings or ())))
-        )
+        # A generic prompt has no end token of its own, so the model may start
+        # writing the next speaker. A real template makes those labels content.
+        default_stops = CHAT_STOP_STRINGS if templated else GENERIC_STOP_STRINGS
+        chat_stop_strings = tuple(dict.fromkeys((*default_stops, *(stop_strings or ()))))
         splitter = ThinkingStreamSplitter()
         reasoning_parts: list[str] = []
         content_parts: list[str] = []
@@ -293,12 +296,33 @@ class Accelerator:
         if self.cache_enabled is not None and hasattr(self.service, "cache_enabled"):
             self.service.cache_enabled = self.cache_enabled
         prompt_tokens = self.service.encode(prompt)
-        from .generation import output_token_limit
-
         max_tokens = output_token_limit(
             max_tokens, model=getattr(self.service, "model", None),
             tokenizer=getattr(self.service, "tokenizer", None), prompt_tokens=len(prompt_tokens),
         )
+        result = self._decode_prompt(
+            prompt_tokens,
+            max_tokens=max_tokens,
+            context=context,
+            stop_tokens=stop_tokens,
+            stop_strings=stop_strings,
+            on_text=on_text,
+            generation_options=generation_options,
+        )
+        done_reason = "length" if len(result.tokens) >= max_tokens else "stop"
+        return replace(result, stats=replace(result.stats, done_reason=done_reason))
+
+    def _decode_prompt(
+        self,
+        prompt_tokens: Tuple[Token, ...],
+        *,
+        max_tokens: int,
+        context: Optional[Union[Iterable[str], str]],
+        stop_tokens: Optional[Iterable[Token]],
+        stop_strings: Optional[Iterable[str]],
+        on_text: Optional[Callable[[str], None]],
+        generation_options: Optional[dict[str, Any]],
+    ) -> AcceleratorResult:
         token_streamer = self._on_tokens(on_text)
         run_context_tokens = self.context_tokens + self._encode_many(resolve_context(context))
         if generation_options or not self.boost_enabled or (not run_context_tokens and callable(getattr(self.service, "generate_tokens", None))):
@@ -569,73 +593,15 @@ def _iter_text_files(path: Path) -> Iterable[Path]:
             yield item
 
 
-CHAT_STOP_STRINGS = (
-    "<|im_end|>",
-    "<|endoftext|>",
+CHAT_STOP_STRINGS = ("<|im_end|>", "<|endoftext|>")
+GENERIC_STOP_STRINGS = (
+    *CHAT_STOP_STRINGS,
     "</s>",
     "\nUser:",
     "\nuser:",
     "\nAssistant:",
     "\nassistant:",
 )
-
-
-def render_chat_prompt(
-    service,
-    messages: Sequence[dict[str, Any]],
-    *,
-    tools: Optional[Sequence[dict[str, Any]]] = None,
-    enable_thinking: bool | str = False,
-) -> str:
-    tokenizer = getattr(service, "tokenizer", None)
-    apply_chat_template = getattr(tokenizer, "apply_chat_template", None)
-    if callable(apply_chat_template):
-        kwargs: dict[str, Any] = {
-            "tokenize": False,
-            "add_generation_prompt": True,
-            "enable_thinking": enable_thinking,
-        }
-        if tools:
-            kwargs["tools"] = list(tools)
-        for optional_key in ("enable_thinking", "tools", None):
-            try:
-                rendered = apply_chat_template(list(messages), **kwargs)
-                if rendered:
-                    return str(rendered)
-            except TypeError:
-                if optional_key is not None:
-                    kwargs.pop(optional_key, None)
-            except Exception:
-                break
-    return fallback_chat_prompt(messages, tools=tools)
-
-
-def fallback_chat_prompt(
-    messages: Sequence[dict[str, Any]],
-    *,
-    tools: Optional[Sequence[dict[str, Any]]] = None,
-) -> str:
-    lines: list[str] = []
-    if tools:
-        import json
-
-        lines.append(
-            "System: Available tools are listed as JSON below. To call tools, emit one "
-            "or more <tool_call> objects with name and arguments, then stop."
-        )
-        lines.append(json.dumps(list(tools), separators=(",", ":"), ensure_ascii=True))
-    for message in messages:
-        role = message.get("role", "user").strip().capitalize()
-        content = message.get("content", "")
-        if content is None:
-            content = ""
-        if message.get("tool_calls"):
-            import json
-
-            content = f"{content}\n{json.dumps(message['tool_calls'], separators=(',', ':'))}"
-        lines.append(f"{role}: {content}")
-    lines.append("Assistant:")
-    return "\n".join(lines)
 
 
 def service_stop_token_ids(service) -> Tuple[Token, ...]:
@@ -764,6 +730,28 @@ def trailing_stop_prefix_length(text: str, stop_strings: Iterable[str]) -> int:
                 longest = max(longest, length)
                 break
     return longest
+
+
+class StopStringFilter:
+    """Cut streamed text at the first stop string, holding back partial matches."""
+
+    def __init__(self, stop_strings: Optional[Iterable[str]]) -> None:
+        self.stop_strings = tuple(stop for stop in stop_strings or () if stop)
+        self.buffer = ""
+        self.stopped = False
+
+    def feed(self, text: str, *, final: bool = False) -> str:
+        if self.stopped or not self.stop_strings:
+            return "" if self.stopped else text
+        self.buffer += text
+        stop_index = first_stop_index(self.buffer, self.stop_strings)
+        if stop_index is not None:
+            ready, self.buffer, self.stopped = self.buffer[:stop_index], "", True
+            return ready
+        keep = 0 if final else trailing_stop_prefix_length(self.buffer, self.stop_strings)
+        ready = self.buffer[: len(self.buffer) - keep]
+        self.buffer = self.buffer[len(ready) :]
+        return ready
 
 
 class TokenTextStreamer:

@@ -109,8 +109,70 @@ enum CodingPermissionDecision: Equatable, Sendable {
     case deny(String)
 }
 
+/// Reuses the result of an identical read while nothing can have changed it.
+struct CodingToolResultCache {
+    private static let readOnlyTools: Set<String> = [
+        "git_diff", "list_files", "read_file", "search_code", "search_mcp_tools",
+    ]
+    private var results: [APIToolCall.Function: String] = [:]
+
+    func result(for call: APIToolCall) -> String? {
+        results[call.function]
+    }
+
+    /// Records a call that ran. Anything but a read may have changed what earlier
+    /// reads returned, even when it failed part way.
+    mutating func record(_ call: APIToolCall, result: String, succeeded: Bool) {
+        guard Self.readOnlyTools.contains(call.function.name) else {
+            results.removeAll()
+            return
+        }
+        if succeeded { results[call.function] = result }
+    }
+}
+
+/// Keeps a long tool loop inside the context window by shortening old output,
+/// which the model can read again.
+enum CodingTranscript {
+    static let keptToolResults = 4
+    static let shortenedCharacters = 200
+    private static let usablePercent = 75
+
+    static func estimatedTokens(_ messages: [APIChatMessage]) -> Int {
+        let bytes = messages.reduce(0) { total, message in
+            let calls = message.toolCalls.flatMap { try? JSONEncoder().encode($0).count } ?? 0
+            return total + message.content.utf8.count + calls + 24
+        }
+        return bytes / 3
+    }
+
+    static func isNearLimit(_ messages: [APIChatMessage], contextLength: Int) -> Bool {
+        estimatedTokens(messages) > contextLength * usablePercent / 100
+    }
+
+    static func fitted(_ messages: [APIChatMessage], contextLength: Int) -> [APIChatMessage] {
+        guard isNearLimit(messages, contextLength: contextLength) else { return messages }
+        let results = messages.indices.filter { messages[$0].role == "tool" }
+        let shortened = Set(results.dropLast(keptToolResults))
+        return messages.enumerated().map { index, message in
+            guard shortened.contains(index),
+                  message.content.count > shortenedCharacters * 2 else { return message }
+            let removed = message.content.count - shortenedCharacters
+            return APIChatMessage(
+                role: message.role,
+                content: message.content.prefix(shortenedCharacters)
+                    + "\n[\(removed) characters removed to save context; run the tool again if needed]",
+                images: message.images,
+                toolCalls: message.toolCalls,
+                toolName: message.toolName,
+                toolCallID: message.toolCallID
+            )
+        }
+    }
+}
+
 enum CodingWorkspace {
-    static let maximumToolRounds = 8
+    static let maximumToolRounds = 100
     static let mutatingTools: Set<String> = [
         "replace_in_file", "create_file", "delete_file", "run_command",
     ]
@@ -276,6 +338,44 @@ enum CodingWorkspace {
         case "call_mcp_tool": return "Use \(string(arguments["name"]) ?? "connected tool")"
         default: return "Run \(call.function.name)"
         }
+    }
+
+    /// Everything the user is approving. Unlike a summary, nothing is left out.
+    static func approvalDetail(of call: APIToolCall) -> String {
+        let arguments = object(call.function.arguments)
+        switch call.function.name {
+        case "run_command":
+            let words = [string(arguments["command"]) ?? ""] + stringArray(arguments["arguments"])
+            return "Run: " + words.map(shellQuoted).joined(separator: " ")
+        case "call_mcp_tool":
+            let connector = string(arguments["server_id"]) ?? "unknown connector"
+            let input = arguments["arguments"].flatMap { try? JSONEncoder().encode($0) }
+                .map { String(decoding: $0, as: UTF8.self) } ?? "no input"
+            return visible("\(summary(of: call)) on \(connector) with \(input)")
+        default:
+            return visible(summary(of: call))
+        }
+    }
+
+    private static func shellQuoted(_ word: String) -> String {
+        let shown = visible(word)
+        let isPlain = shown.range(
+            of: #"^[A-Za-z0-9_@%+=:,./-]+$"#,
+            options: .regularExpression
+        ) != nil
+        return isPlain ? shown : "'" + shown.replacingOccurrences(of: "'", with: #"'\''"#) + "'"
+    }
+
+    /// Escapes control and formatting characters that could disguise the text.
+    private static func visible(_ text: String) -> String {
+        text.unicodeScalars.map { scalar in
+            switch scalar.properties.generalCategory {
+            case .control, .format, .lineSeparator, .paragraphSeparator:
+                scalar.escaped(asASCII: true)
+            default:
+                String(scalar)
+            }
+        }.joined()
     }
 
     static func activitySummary(of call: APIToolCall) -> String {
@@ -775,18 +875,20 @@ enum CodingWorkspace {
     }
 
     private static func boundedCommandOutput(stdoutURL: URL, stderrURL: URL) -> String {
-        let limit = 128 * 1024
-        let stdout = (try? Data(contentsOf: stdoutURL)) ?? Data()
-        let stderr = (try? Data(contentsOf: stderrURL)) ?? Data()
-        var sections: [String] = []
-        if !stdout.isEmpty {
-            sections.append(String(decoding: stdout.prefix(limit), as: UTF8.self))
-        }
-        if !stderr.isEmpty {
-            sections.append(String(decoding: stderr.prefix(limit), as: UTF8.self))
-        }
-        let combined = sections.joined(separator: sections.count > 1 ? "\n" : "")
-        return String(combined.prefix(limit))
+        [stdoutURL, stderrURL]
+            .map { (try? Data(contentsOf: $0)) ?? Data() }
+            .filter { !$0.isEmpty }
+            .map(boundedOutput)
+            .joined(separator: "\n")
+    }
+
+    /// Keeps both ends of long output; test failures are usually at the bottom.
+    static func boundedOutput(_ data: Data) -> String {
+        let half = 20_000
+        guard data.count > half * 2 else { return String(decoding: data, as: UTF8.self) }
+        return String(decoding: data.prefix(half), as: UTF8.self)
+            + "\n... \(data.count - half * 2) bytes truncated ...\n"
+            + String(decoding: data.suffix(half), as: UTF8.self)
     }
 
     private static func commandEnvironment() -> [String: String] {

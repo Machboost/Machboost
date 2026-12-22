@@ -632,9 +632,9 @@ class _BatchedService:
         with self._owner.tokenizer_lock:
             return self._owner.service.encode(text)
 
-    def decode(self, tokens: Iterable[int]) -> str:
+    def decode(self, tokens: Iterable[int], **options: Any) -> str:
         with self._owner.tokenizer_lock:
-            return self._owner.service.decode(tokens)
+            return self._owner.service.decode(tokens, **options)
 
     def generate_tokens(
         self,
@@ -731,6 +731,16 @@ class BatchedAccelerator:
         return self._accelerator.service
 
     @property
+    def prompt_service(self) -> Any:
+        """Encode prompts without racing the requests already decoding."""
+        return _BatchedService(
+            self,
+            prompt_cache=PromptCacheSettings(),
+            cancel_event=None,
+            stopped=lambda: False,
+        )
+
+    @property
     def concurrency(self) -> int:
         return self.engine.max_batch
 
@@ -746,6 +756,11 @@ class BatchedAccelerator:
         view.__dict__.update(self.__dict__)
         view._accelerator = self._accelerator.with_settings(settings)
         return view
+
+    def embed(self, texts: Sequence[str]) -> list[list[float]]:
+        # One call per text lets active requests decode between them.
+        embed = self.service.embed
+        return [self.engine.call(embed, [text])[0] for text in texts]
 
     def batch_info(self) -> dict[str, Any]:
         return self.engine.snapshot()

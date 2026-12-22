@@ -3,6 +3,7 @@ from __future__ import annotations
 import threading
 import time
 import unittest
+from types import SimpleNamespace
 
 from machboost.accelerator import Accelerator, DraftSettings
 from machboost.residency import MemoryAwareResidency, Resident
@@ -21,6 +22,8 @@ class SizedResidency(MemoryAwareResidency):
 
 
 class Model:
+    service = SimpleNamespace(encode=lambda text: tuple(text))
+
     def __init__(self) -> None:
         self.started = threading.Event()
         self.release = threading.Event()

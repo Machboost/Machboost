@@ -4,6 +4,7 @@ import gc
 import hmac
 import inspect
 import io
+import itertools
 import json
 import math
 import os
@@ -16,20 +17,26 @@ import time
 import uuid
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from functools import wraps
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional, Sequence
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 from . import __version__
 from .accelerator import Accelerator, DraftSettings, render_chat_prompt
+from .chat_prompt import (
+    omit_tool_images,
+    structured_tool_arguments,
+    template_messages,
+)
 from .claude_desktop import (
     claude_desktop_models,
     estimate_anthropic_input_tokens,
     resolve_claude_desktop_model,
 )
+from .generation import ContextWindowError, context_window, output_token_limit
 from .extensions import ExtensionStore, MCPConnectorManager, MCP_GATEWAY_TOOLS
 from .memory import CacheNamespace, MemorySearch, TeamMemoryStore, exchange_memory
 from .model_store import ModelStore, StoredModel, apply_stored_model
@@ -39,6 +46,7 @@ from .models import (
     model_repositories,
     model_targets,
     ollama_model_manifest,
+    ollama_show_metadata,
     preflight_model,
     repository_download_state,
     resolve_model,
@@ -47,9 +55,12 @@ from .models import (
 from .ollama_compat import (
     apply_generate_template,
     normalize_openai_format,
+    JSONFenceFilter,
     normalize_ollama_options,
+    strip_json_fence,
     structured_output_instruction,
-    truncate_messages,
+    fit_messages,
+    fit_prompt,
     truncate_prompt,
     validate_structured_output,
 )
@@ -65,8 +76,10 @@ from .protocols import (
     compact_claude_code_messages,
     compact_claude_code_tools,
     is_claude_code_request,
+    note_repeated_tool_calls,
     response_body,
     response_message_item,
+    responses_custom_tool_names,
     responses_messages,
     responses_tools,
     select_anthropic_tools,
@@ -111,6 +124,7 @@ from .request_inputs import (
 )
 from .residency import MemoryAwareResidency, PendingLoad, Resident, ResidencyPolicy
 from .scheduler import EVICTED_REASON, ReplicaPool, RequestAdmissionError
+from .tool_calls import ToolAwareTextStream, extract_tool_calls
 from .team import (
     TeamAccessError,
     TeamAdmissionController,
@@ -125,6 +139,8 @@ DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 11435
 DEFAULT_KEEP_ALIVE = 300.0
 DEFAULT_REPLICAS = 1
+ANTHROPIC_TOOL_LIMIT_ENV = "MACHBOOST_ANTHROPIC_TOOL_LIMIT"
+COMPACT_AGENT_PROMPTS_ENV = "MACHBOOST_COMPACT_AGENT_PROMPTS"
 DEFAULT_PROMPT_CACHE_SIZE = 32
 LISTEN_BACKLOG = 512
 SHUTDOWN_TIMEOUT_ENV = "MACHBOOST_SHUTDOWN_TIMEOUT"
@@ -924,7 +940,8 @@ class RuntimeManager:
         )
         context = request_context(context, options, access, backend=entry.config.backend)
         check_cancelled(cancel_event)
-        max_tokens = int(options.get("num_predict", options.get("max_tokens", 128)))
+        max_tokens = requested_output_tokens(options)
+        emit, finish_emit = structured_emit(emit, options)
         started = self.clock()
         first_emit_at: Optional[float] = None
 
@@ -944,6 +961,10 @@ class RuntimeManager:
             if emit_thinking is not None:
                 emit_thinking(text)
 
+        def admit() -> None:
+            if on_admitted is not None:
+                on_admitted()
+
         affinity_key = request_affinity_key(
             options,
             image_sources=message_image_sources(messages),
@@ -955,13 +976,11 @@ class RuntimeManager:
             cancel_event=cancel_event,
         ) as lease:
             check_cancelled(cancel_event)
-            if on_admitted is not None:
-                on_admitted()
             accelerator = lease.resource
             batch_options = batch_request_options(accelerator, options, cancel_event)
             if not batch_options:
                 configure_native_prompt_cache(accelerator, options)
-            runtime_messages = [dict(message) for message in messages]
+            runtime_messages = structured_tool_arguments(messages)
             if options.get("_system"):
                 runtime_messages = inject_system_instruction(
                     runtime_messages, str(options["_system"])
@@ -975,6 +994,7 @@ class RuntimeManager:
             if entry.config.backend == "ollama-mlx":
                 from .adapters.ollama_mlx import OllamaMLXCancelled
 
+                admit()
                 try:
                     text, stats = accelerator.generate_chat(
                         runtime_messages,
@@ -1000,6 +1020,7 @@ class RuntimeManager:
                 except OllamaMLXCancelled as exc:
                     raise RequestCancelled(str(exc)) from exc
             elif entry.config.backend.endswith("-vlm"):
+                admit()
                 text, stats = run_batched(
                     accelerator.generate_chat,
                     runtime_messages,
@@ -1028,32 +1049,37 @@ class RuntimeManager:
                     ),
                     cache_key=affinity_key,
                     **batch_options,
+                    **vision_text_options(options, chat=True),
                 )
             else:
-                if messages_have_images(messages):
+                runtime_messages = omit_tool_images(runtime_messages)
+                if messages_have_images(runtime_messages):
                     raise ValueError("image inputs require a vision model and VLM backend")
+                runtime_messages = template_messages(runtime_messages)
+                service = prompt_service(accelerator)
+
+                def render(rows: Sequence[dict[str, Any]]) -> str:
+                    return render_chat_prompt(
+                        service,
+                        rows,
+                        tools=options.get("_tools"),
+                        enable_thinking=options.get("_think", False),
+                    )
+
                 if options.get("num_ctx") is not None:
-                    runtime_messages, truncated_context_tokens = truncate_messages(
-                        accelerator.service,
+                    runtime_messages, max_tokens, truncated_context_tokens = fit_messages(
+                        service,
                         runtime_messages,
-                        render=lambda value: render_chat_prompt(
-                            accelerator.service,
-                            value,
-                            tools=options.get("_tools"),
-                            enable_thinking=options.get("_think", False),
-                        ),
+                        render=render,
                         num_ctx=int(options["num_ctx"]),
                         max_tokens=max_tokens,
                         truncate=bool(options.get("truncate", options.get("shift", True))),
                     )
-                    if max_tokens < 0:
-                        rendered = render_chat_prompt(
-                            accelerator.service, runtime_messages,
-                            tools=options.get("_tools"), enable_thinking=options.get("_think", False),
-                        )
-                        max_tokens = int(options["num_ctx"]) - len(accelerator.service.encode(rendered))
-                        if max_tokens < 1:
-                            raise ValueError("The prompt fills num_ctx; shorten or summarize it.")
+                else:
+                    check_prompt_fits(service, runtime_messages, render)
+                # Problems found above are reported as an HTTP error; after this
+                # point the response has started and they become stream events.
+                admit()
                 chat_kwargs: dict[str, Any] = {
                     "max_tokens": max_tokens,
                     "context": context,
@@ -1081,14 +1107,17 @@ class RuntimeManager:
                     **batch_options,
                 )
             if options.get("_format") is not None:
-                validate_structured_output(text, options["_format"])
+                finish_emit()
+                text = structured_answer(text, options)
             check_cancelled(cancel_event)
             with entry.lock:
                 entry.requests += 1
                 entry.last_used_at = self.clock()
         finished = self.clock()
         stats = stats_dict(stats)
-        stats["context_truncated_tokens"] = truncated_context_tokens
+        stats["context_truncated_tokens"] = (
+            truncated_context_tokens or stats.get("context_truncated_tokens") or 0
+        )
         request_duration = max(0.0, finished - started)
         ttft = stats.get("time_to_first_token_seconds")
         if first_emit_at is not None:
@@ -1158,7 +1187,25 @@ class RuntimeManager:
         )
         context = request_context(context, options, access, backend=entry.config.backend)
         check_cancelled(cancel_event)
-        max_tokens = int(options.get("num_predict", options.get("max_tokens", 128)))
+        if not images and prompt_uses_chat_template(entry.accelerator, options):
+            result = self.chat(
+                model,
+                [{"role": "user", "content": prompt}],
+                options=options,
+                keep_alive=keep_alive,
+                context=context,
+                emit=emit,
+                emit_thinking=emit_thinking,
+                on_admitted=on_admitted,
+                cancel_event=cancel_event,
+            )
+            return replace(
+                result,
+                load_duration_s=load_duration,
+                total_duration_s=result.total_duration_s + load_duration,
+            )
+        max_tokens = requested_output_tokens(options)
+        emit, finish_emit = structured_emit(emit, options)
         started = self.clock()
         first_emit_at: Optional[float] = None
 
@@ -1250,12 +1297,13 @@ class RuntimeManager:
                     ),
                     cache_key=affinity_key,
                     **batch_options,
+                    **vision_text_options(options, chat=False),
                 )
             else:
                 if images:
                     raise ValueError("image inputs require a vision model and VLM backend")
                 if options.get("num_ctx") is not None:
-                    runtime_prompt, truncated_context_tokens = truncate_prompt(
+                    runtime_prompt, max_tokens, truncated_context_tokens = fit_prompt(
                         accelerator.service,
                         runtime_prompt,
                         num_ctx=int(options["num_ctx"]),
@@ -1263,10 +1311,6 @@ class RuntimeManager:
                         truncate=bool(options.get("truncate", options.get("shift", True))),
                         num_keep=int(options.get("num_keep", 0)),
                     )
-                    if max_tokens < 0:
-                        max_tokens = int(options["num_ctx"]) - len(accelerator.service.encode(runtime_prompt))
-                        if max_tokens < 1:
-                            raise ValueError("The prompt fills num_ctx; shorten or summarize it.")
                 generate_kwargs: dict[str, Any] = {
                     "max_tokens": max_tokens,
                     "context": context,
@@ -1286,14 +1330,17 @@ class RuntimeManager:
                     **batch_options,
                 )
             if options.get("_format") is not None:
-                validate_structured_output(text, options["_format"])
+                finish_emit()
+                text = structured_answer(text, options)
             check_cancelled(cancel_event)
             with entry.lock:
                 entry.requests += 1
                 entry.last_used_at = self.clock()
         finished = self.clock()
         stats = stats_dict(stats)
-        stats["context_truncated_tokens"] = truncated_context_tokens
+        stats["context_truncated_tokens"] = (
+            truncated_context_tokens or stats.get("context_truncated_tokens") or 0
+        )
         request_duration = max(0.0, finished - started)
         ttft = stats.get("time_to_first_token_seconds")
         if first_emit_at is not None:
@@ -1360,7 +1407,11 @@ class RuntimeManager:
         ) as lease:
             accelerator = lease.resource
             service = getattr(accelerator, "service", None)
-            embed = getattr(service, "embed", None)
+            embed = getattr(
+                accelerator if isinstance(accelerator, BatchedAccelerator) else service,
+                "embed",
+                None,
+            )
             if not callable(embed):
                 raise ValueError("selected model/backend does not support embeddings")
             prepared: list[str] = []
@@ -2972,7 +3023,36 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
             else:
                 self.send_json({"models": models})
             return
+        if path.startswith("/v1/models/"):
+            if not self.require_scope("models:read"):
+                return
+            name = unquote(path.removeprefix("/v1/models/"))
+            known = {
+                item["name"]
+                for item in ollama_model_rows(
+                    catalog_rows(), self.models.list(), self.runtime.ps()
+                )
+            }
+            if name not in known:
+                self.send_error_json(
+                    404, f"model {name!r} is not available", code="model_not_found"
+                )
+                return
+            self.send_json({"id": name, "object": "model", "owned_by": "machboost"})
+            return
         self.send_error_json(404, f"unknown endpoint: {path}")
+
+    def do_HEAD(self) -> None:
+        """Answer the probes clients use to check that a server is running."""
+        self.do_GET()
+
+    def do_DELETE(self) -> None:
+        # Ollama deletes with this verb. No other route may be reached by it.
+        path = urlparse(self.path).path
+        if path == "/api/delete":
+            self.do_POST()
+        else:
+            self.send_error_json(404, f"unknown endpoint: {path}")
 
     def do_POST(self) -> None:
         path = urlparse(self.path).path
@@ -3490,9 +3570,11 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
                     return
                 model = str(payload.get("model") or payload.get("name") or "")
                 source, stored = self.models.resolve(model)
-                resolved_model = resolve_model(source).model
+                resolution = resolve_model(source)
+                resolved_model = resolution.model
                 matches = [item for item in self.visible_models() if item["model"] == resolved_model]
                 body = {
+                    **ollama_show_metadata(resolved_model, resolution.backend),
                     "model": model,
                     "resolved_model": resolved_model,
                     "loaded": bool(matches),
@@ -3551,7 +3633,7 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
                 self.send_error_json(exc.status, str(exc), code=exc.reason)
         except (ImportError, RuntimeError, TypeError, ValueError) as exc:
             if not self.wfile.closed:
-                self.send_error_json(400, str(exc))
+                self.send_error_json(400, str(exc), code=getattr(exc, "code", None))
         except Exception as exc:
             if not self.wfile.closed:
                 self.send_error_json(500, f"server error: {exc}")
@@ -3722,7 +3804,9 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
                 self.send_json(body)
                 return
             result = routed
-            content, tool_calls = result_content_and_tool_calls(result)
+            content, tool_calls = result_content_and_tool_calls(
+                result, options.get("_tools") or ()
+            )
             self.remember_exchange(
                 memory_context,
                 workspace,
@@ -3809,7 +3893,7 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
                 }
             )
 
-        tool_stream = ToolAwareTextStream(emit, emit_tool)
+        tool_stream = ToolAwareTextStream(emit, emit_tool, tools=options.get("_tools"))
 
         try:
             result = self.run_traced_operation(
@@ -3858,7 +3942,9 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
                 {"request_id": request_id, "error": str(exc), "done": True}
             )
             return
-        content, tool_calls = result_content_and_tool_calls(result)
+        content, tool_calls = result_content_and_tool_calls(
+            result, options.get("_tools") or ()
+        )
         self.remember_exchange(
             memory_context,
             workspace,
@@ -3969,6 +4055,8 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
         prompt = str(payload.get("prompt") or "")
         user_query = prompt
         options = normalize_ollama_options(payload)
+        # Ollama prompts the model through its chat template unless raw is set.
+        options["_chat_template"] = True
         runtime_model, options, _ = self.resolve_local_model(model, options)
         merge_candidate_context = should_merge_candidate_context(
             runtime_model, options
@@ -4231,9 +4319,10 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
                 payload,
                 normalize_messages(responses_messages(payload)),
             ),
-            openai_options(translated),
+            {"truncate": False, **openai_options(translated)},
         )
         request_id = request_identifier(payload, "resp")
+        custom_tools = responses_custom_tool_names(payload.get("tools"))
 
         if not bool(payload.get("stream", False)):
             result = self.run_traced_operation(
@@ -4249,7 +4338,9 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
                 ),
                 input_data=prepared.messages,
             )
-            content, tool_calls = result_content_and_tool_calls(result)
+            content, tool_calls = result_content_and_tool_calls(
+                result, prepared.options.get("_tools") or ()
+            )
             self.remember_exchange(
                 prepared.memory,
                 prepared.workspace,
@@ -4262,6 +4353,8 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
                     model=prepared.model,
                     text=content,
                     tool_calls=tool_calls,
+                    status=responses_status(result, tool_calls),
+                    custom_tools=custom_tools,
                     usage=usage_from_result(result),
                     metadata=openai_machboost_result(
                         result,
@@ -4277,8 +4370,13 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
         streamed_text = ""
         message_item_id = f"msg_{request_id.removeprefix('resp_')}"
 
+        sequence = itertools.count()
+
         def event(event_type: str, **values: Any) -> None:
-            self.write_named_sse(event_type, {"type": event_type, **values})
+            self.write_named_sse(
+                event_type,
+                {"type": event_type, "sequence_number": next(sequence), **values},
+            )
 
         def on_admitted() -> None:
             nonlocal stream_started
@@ -4293,8 +4391,8 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
                 metadata={},
                 status="in_progress",
             )
-            event("response.created", response=started, sequence_number=0)
-            event("response.in_progress", response=started, sequence_number=1)
+            event("response.created", response=started)
+            event("response.in_progress", response=started)
 
         def start_text() -> None:
             nonlocal text_started
@@ -4328,7 +4426,7 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
                 logprobs=[],
             )
 
-        tool_stream = ToolAwareTextStream(emit)
+        tool_stream = ToolAwareTextStream(emit, tools=prepared.options.get("_tools"))
 
         try:
             result = self.run_traced_operation(
@@ -4359,11 +4457,13 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
                 raise
             event(
                 "response.failed",
-                response={"id": request_id, "object": "response", "status": "failed", "error": {"code": "server_error", "message": str(exc)}},
+                response={"id": request_id, "object": "response", "status": "failed", "error": {"code": getattr(exc, "code", None) or "server_error", "message": str(exc)}},
             )
             return
 
-        content, tool_calls = result_content_and_tool_calls(result)
+        content, tool_calls = result_content_and_tool_calls(
+            result, prepared.options.get("_tools") or ()
+        )
         if remaining := stream_remainder(content, streamed_text):
             emit(remaining)
         completed = response_body(
@@ -4371,6 +4471,8 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
             model=prepared.model,
             text=content,
             tool_calls=tool_calls,
+            status=responses_status(result, tool_calls),
+            custom_tools=custom_tools,
             usage=usage_from_result(result),
             metadata=openai_machboost_result(
                 result,
@@ -4400,19 +4502,14 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
             output_index = 1
         for item in completed["output"][output_index:]:
             index = output_index
-            event("response.output_item.added", output_index=index, item={**item, "status": "in_progress", "arguments": ""})
-            event(
-                "response.function_call_arguments.delta",
-                item_id=item["id"],
-                output_index=index,
-                delta=item["arguments"],
+            field, name = (
+                ("input", "response.custom_tool_call_input")
+                if item["type"] == "custom_tool_call"
+                else ("arguments", "response.function_call_arguments")
             )
-            event(
-                "response.function_call_arguments.done",
-                item_id=item["id"],
-                output_index=index,
-                arguments=item["arguments"],
-            )
+            event("response.output_item.added", output_index=index, item={**item, "status": "in_progress", field: ""})
+            event(f"{name}.delta", item_id=item["id"], output_index=index, delta=item[field])
+            event(f"{name}.done", item_id=item["id"], output_index=index, **{field: item[field]})
             event("response.output_item.done", output_index=index, item=item)
             output_index += 1
         self.remember_exchange(
@@ -4421,7 +4518,7 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
             user_text=prepared.user_query,
             assistant_text=result.text,
         )
-        event("response.completed", response=completed)
+        event(f"response.{completed['status']}", response=completed)
 
     def handle_anthropic_message(self, payload: dict[str, Any]) -> None:
         session_title = claude_code_session_title(payload)
@@ -4502,19 +4599,13 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
             payload,
             self.headers.get("User-Agent", ""),
         )
-        repeated_calls = (
-            repeated_completed_anthropic_calls(payload) if claude_code else set()
-        )
-        if claude_code:
+        compact = claude_code and compact_agent_prompts()
+        if compact:
             selected_tools = compact_claude_code_tools(selected_tools)
-        active_tools = [] if repeated_calls else selected_tools
-        tools = anthropic_tools(active_tools)
+        tools = anthropic_tools(selected_tools)
         if tools:
             translated["tools"] = tools
             translated["tool_choice"] = compatibility_tool_choice(payload.get("tool_choice"))
-        elif repeated_calls:
-            translated["tools"] = []
-            translated["tool_choice"] = "none"
         if not translated.get("affinity_key") and not (
             isinstance(translated.get("machboost_options"), dict)
             and translated["machboost_options"].get("affinity_key")
@@ -4532,36 +4623,22 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
                 else "high"
             )
         messages = anthropic_messages(payload)
-        if claude_code:
+        if compact:
             messages = compact_claude_code_messages(
                 messages,
                 selected_tool_names={
-                    str(tool.get("name") or "") for tool in active_tools
+                    str(tool.get("name") or "") for tool in selected_tools
                 },
             )
-        if repeated_calls:
-            descriptions = ", ".join(
-                f"{name}({arguments})" for name, arguments in sorted(repeated_calls)
-            )
-            recovery = (
-                "Tool-loop recovery: these unchanged calls already completed twice: "
-                f"{descriptions[:2_000]}. Tools are disabled for this response. "
-                "Answer the user's original request now using the existing tool results."
-            )
-            if messages and messages[0].get("role") == "system":
-                messages[0] = {
-                    **messages[0],
-                    "content": f"{messages[0].get('content') or ''}\n\n{recovery}",
-                }
-            else:
-                messages.insert(0, {"role": "system", "content": recovery})
+        if claude_code:
+            messages = note_repeated_tool_calls(messages)
         prepared = self.prepare_compat_chat(
             payload,
             self.apply_skill_instructions(
                 payload,
                 normalize_messages(messages),
             ),
-            openai_options(translated),
+            {"truncate": False, **openai_options(translated)},
         )
         request_id = request_identifier(payload, "msg")
 
@@ -4579,18 +4656,9 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
                 ),
                 input_data=prepared.messages,
             )
-            content, tool_calls = result_content_and_tool_calls(result)
-            suppressed = [
-                call for call in tool_calls if tool_call_signature(call) in repeated_calls
-            ]
-            tool_calls = [
-                call for call in tool_calls if tool_call_signature(call) not in repeated_calls
-            ]
-            if suppressed and not tool_calls and not content:
-                content = (
-                    "MachBoost stopped an unchanged tool call that already completed "
-                    "twice. Continue from the existing result instead of rerunning it."
-                )
+            content, tool_calls = result_content_and_tool_calls(
+                result, prepared.options.get("_tools") or ()
+            )
             self.remember_exchange(
                 prepared.memory,
                 prepared.workspace,
@@ -4625,7 +4693,6 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
         streamed_thinking = ""
         thinking_block_text = ""
         streamed_text = ""
-        suppressed_calls: list[dict[str, Any]] = []
 
         def event(event_type: str, **values: Any) -> None:
             self.write_named_sse(event_type, {"type": event_type, **values})
@@ -4714,9 +4781,6 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
 
         def emit_tool(call: dict[str, Any]) -> None:
             nonlocal thinking_index, text_index, next_block_index
-            if tool_call_signature(call) in repeated_calls:
-                suppressed_calls.append(call)
-                return
             close_thinking()
             if text_index is not None:
                 event("content_block_stop", index=text_index)
@@ -4741,7 +4805,7 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
             )
             event("content_block_stop", index=index)
 
-        tool_stream = ToolAwareTextStream(emit, emit_tool)
+        tool_stream = ToolAwareTextStream(emit, emit_tool, tools=prepared.options.get("_tools"))
 
         try:
             result = self.run_traced_operation(
@@ -4768,30 +4832,17 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
         except Exception as exc:
             if not stream_started:
                 raise
-            event("error", error={"type": "api_error", "message": str(exc)})
+            kind = "invalid_request_error" if isinstance(exc, ContextWindowError) else "api_error"
+            event("error", error={"type": kind, "message": str(exc)})
             return
 
-        content, tool_calls = result_content_and_tool_calls(result)
-        final_suppressed = [
-            call for call in tool_calls if tool_call_signature(call) in repeated_calls
-        ]
-        tool_calls = [
-            call for call in tool_calls if tool_call_signature(call) not in repeated_calls
-        ]
+        content, tool_calls = result_content_and_tool_calls(
+            result, prepared.options.get("_tools") or ()
+        )
         if remaining := stream_remainder(result.thinking, streamed_thinking):
             emit_thinking(remaining)
         if remaining := stream_remainder(content, streamed_text):
             emit(remaining)
-        if (
-            (suppressed_calls or final_suppressed)
-            and not tool_calls
-            and not streamed_text
-            and not content
-        ):
-            emit(
-                "MachBoost stopped an unchanged tool call that already completed "
-                "twice. Continue from the existing result instead of rerunning it."
-            )
         close_thinking()
         if text_index is not None:
             event("content_block_stop", index=text_index)
@@ -4841,7 +4892,7 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
                     context=prepared.context, cancel_event=cancel_event),
                 input_data=messages,
             )
-            summary, calls = result_content_and_tool_calls(result)
+            summary, calls = result_content_and_tool_calls(result, ())
             if calls or not summary.strip() or result.done_reason != "stop":
                 raise ValueError("compaction failed: invalid summary; original conversation is unchanged")
             usage = usage_from_result(result)
@@ -4874,6 +4925,8 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
             normalize_messages(payload.get("messages") or ()),
         )
         user_query = latest_user_text(messages)
+        if self.route_config(payload)[0] != "external_only":
+            reject_unsupported_openai_fields(payload)
         options = openai_options(payload)
         runtime_model, options, _ = self.resolve_local_model(model, options)
         merge_candidate_context = should_merge_candidate_context(
@@ -4975,7 +5028,9 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
                 user_text=user_query,
                 assistant_text=result.text,
             )
-            content, tool_calls = result_content_and_tool_calls(result)
+            content, tool_calls = result_content_and_tool_calls(
+                result, options.get("_tools") or ()
+            )
             message: dict[str, Any] = {
                 "role": "assistant",
                 "content": content if content else None,
@@ -4993,7 +5048,7 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
                     {
                         "index": 0,
                         "message": message,
-                        "finish_reason": "tool_calls" if tool_calls else "stop",
+                        "finish_reason": openai_finish_reason(result, tool_calls),
                     }
                 ],
                 "usage": usage_from_result(result),
@@ -5036,6 +5091,21 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
             nonlocal stream_started
             self.start_stream("text/event-stream")
             stream_started = True
+            self.write_sse(
+                {
+                    "id": request_id,
+                    "object": "chat.completion.chunk",
+                    "created": int(time.time()),
+                    "model": model,
+                    "choices": [
+                        {
+                            "index": 0,
+                            "delta": {"role": "assistant", "content": ""},
+                            "finish_reason": None,
+                        }
+                    ],
+                }
+            )
 
         def emit(text: str) -> None:
             nonlocal streamed_content
@@ -5067,7 +5137,7 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
                 }
             )
 
-        tool_stream = ToolAwareTextStream(emit)
+        tool_stream = ToolAwareTextStream(emit, tools=options.get("_tools"))
 
         try:
             result = self.run_traced_operation(
@@ -5120,7 +5190,9 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
             self.wfile.write(b"data: [DONE]\n\n")
             self.wfile.flush()
             return
-        content, tool_calls = result_content_and_tool_calls(result)
+        content, tool_calls = result_content_and_tool_calls(
+            result, options.get("_tools") or ()
+        )
         self.remember_exchange(
             memory_context,
             workspace,
@@ -5159,7 +5231,7 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
                     {
                         "index": 0,
                         "delta": {},
-                        "finish_reason": "tool_calls" if tool_calls else "stop",
+                        "finish_reason": openai_finish_reason(result, tool_calls),
                     }
                 ],
                 "machboost": openai_machboost_result(
@@ -5167,13 +5239,25 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
                 ),
             }
         )
+        if include_stream_usage(payload):
+            self.write_sse(
+                {
+                    "id": request_id,
+                    "object": "chat.completion.chunk",
+                    "created": int(time.time()),
+                    "model": model,
+                    "choices": [],
+                    "usage": usage_from_result(result),
+                }
+            )
         self.wfile.write(b"data: [DONE]\n\n")
         self.wfile.flush()
 
     def handle_openai_completion(self, payload: dict[str, Any]) -> None:
         model = required_string(payload, "model")
-        prompt = str(payload.get("prompt") or "")
+        prompt = completion_prompt_text(payload.get("prompt"))
         user_query = prompt
+        reject_unsupported_openai_fields(payload)
         options = openai_options(payload)
         runtime_model, options, _ = self.resolve_local_model(model, options)
         merge_candidate_context = should_merge_candidate_context(
@@ -5240,7 +5324,13 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
                 "object": "text_completion",
                 "created": int(time.time()),
                 "model": model,
-                "choices": [{"index": 0, "text": result.text, "finish_reason": "stop"}],
+                "choices": [
+                    {
+                        "index": 0,
+                        "text": result.text,
+                        "finish_reason": openai_finish_reason(result),
+                    }
+                ],
                 "usage": usage_from_result(result),
                 "machboost": openai_machboost_result(
                     result, workspace=workspace, memory=memory_context
@@ -5329,12 +5419,25 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
                 "object": "text_completion",
                 "created": int(time.time()),
                 "model": model,
-                "choices": [{"index": 0, "text": "", "finish_reason": "stop"}],
+                "choices": [
+                    {"index": 0, "text": "", "finish_reason": openai_finish_reason(result)}
+                ],
                 "machboost": openai_machboost_result(
                     result, workspace=workspace, memory=memory_context
                 ),
             }
         )
+        if include_stream_usage(payload):
+            self.write_sse(
+                {
+                    "id": request_id,
+                    "object": "text_completion",
+                    "created": int(time.time()),
+                    "model": model,
+                    "choices": [],
+                    "usage": usage_from_result(result),
+                }
+            )
         self.wfile.write(b"data: [DONE]\n\n")
         self.wfile.flush()
 
@@ -5634,7 +5737,8 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
         for name, value in (headers or {}).items():
             self.send_header(name, value)
         self.end_headers()
-        self.wfile.write(body)
+        if self.command != "HEAD":
+            self.wfile.write(body)
 
     def send_error_json(
         self,
@@ -5645,10 +5749,9 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
     ) -> None:
         if self.headers_sent:
             return
-        payload = {"error": message}
-        if code is not None:
-            payload["code"] = code
-        self.send_json(payload, status=status)
+        self.send_json(
+            error_payload(urlparse(self.path).path, status, message, code), status=status
+        )
 
     @property
     def headers_sent(self) -> bool:
@@ -5677,6 +5780,32 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
 
     def log_message(self, format: str, *args: Any) -> None:
         return
+
+
+def error_payload(
+    path: str, status: int, message: str, code: Optional[str] = None
+) -> dict[str, Any]:
+    """Shape an error the way clients of each protocol parse it."""
+    kind = "invalid_request_error" if status < 500 else "api_error"
+    kind = {
+        401: "authentication_error",
+        403: "permission_error",
+        404: "not_found_error",
+        429: "rate_limit_error",
+        503: "overloaded_error",
+    }.get(status, kind)
+    if path.startswith("/v1/messages"):
+        payload: dict[str, Any] = {
+            "type": "error",
+            "error": {"type": kind, "message": message},
+        }
+    elif path.startswith("/v1/"):
+        payload = {"error": {"message": message, "type": kind, "param": None, "code": code}}
+    else:
+        payload = {"error": message}
+    if code is not None:
+        payload["code"] = code
+    return payload
 
 
 def required_string(payload: dict[str, Any], key: str, *, aliases: Sequence[str] = ()) -> str:
@@ -5720,7 +5849,7 @@ def normalize_messages(messages: Iterable[dict[str, Any]]) -> list[dict[str, Any
         normalized_message: dict[str, Any] = {"role": role, "content": content}
         if "images" in message:
             normalized_message["images"] = normalize_image_list(message.get("images"))
-        for key in ("name", "tool_call_id", "tool_calls"):
+        for key in ("name", "tool_call_id", "tool_calls", "tool_images"):
             if key in message:
                 normalized_message[key] = message[key]
         normalized.append(normalized_message)
@@ -6145,6 +6274,85 @@ def messages_have_images(messages: Sequence[dict[str, Any]]) -> bool:
     return False
 
 
+def structured_emit(
+    emit: Optional[Callable[[str], None]], options: dict[str, Any]
+) -> tuple[Optional[Callable[[str], None]], Callable[[], None]]:
+    """Hide the Markdown fence models put around JSON while it streams."""
+    if emit is None or options.get("_format") is None or options.get("_tools"):
+        return emit, lambda: None
+    fence = JSONFenceFilter()
+    target = emit
+
+    def forward(text: str, *, final: bool = False) -> None:
+        if ready := fence.feed(text, final=final):
+            target(ready)
+
+    return forward, lambda: forward("", final=True)
+
+
+def structured_answer(text: str, options: dict[str, Any]) -> str:
+    """Validate a JSON answer. A turn that calls a tool has no answer to check."""
+    if options.get("_tools") and extract_tool_calls(text, options["_tools"])[1]:
+        return text
+    answer = strip_json_fence(text)
+    validate_structured_output(answer, options["_format"])
+    return answer
+
+
+def prompt_uses_chat_template(accelerator: Any, options: dict[str, Any]) -> bool:
+    if not options.get("_chat_template") or options.get("_raw") or options.get("_template"):
+        return False
+    tokenizer = getattr(getattr(accelerator, "service", None), "tokenizer", None)
+    return bool(getattr(tokenizer, "chat_template", None))
+
+
+def prompt_service(accelerator: Any) -> Any:
+    """Return an encoder that is safe to use while the model serves other requests."""
+    return getattr(accelerator, "prompt_service", None) or accelerator.service
+
+
+def check_prompt_fits(
+    service: Any,
+    messages: Sequence[dict[str, Any]],
+    render: Callable[[Sequence[dict[str, Any]]], str],
+) -> None:
+    """Reject an oversized prompt before the response starts."""
+    model, tokenizer = getattr(service, "model", None), getattr(service, "tokenizer", None)
+    window = context_window(model, tokenizer)
+    if window is None:
+        return
+    # Counting tokens costs a second encoding, so skip prompts that clearly fit.
+    characters = sum(len(str(message.get("content") or "")) for message in messages)
+    if characters <= window:
+        return
+    output_token_limit(
+        1, model=model, tokenizer=tokenizer, prompt_tokens=len(service.encode(render(messages)))
+    )
+
+
+def vision_text_options(options: dict[str, Any], *, chat: bool) -> dict[str, Any]:
+    """Return the text-generation options a vision request actually set."""
+    result: dict[str, Any] = {}
+    if options.get("stop"):
+        result["stop_strings"] = options["stop"]
+    sampling = text_generation_options(options)
+    sampling.pop("temperature", None)
+    if sampling:
+        result["generation_options"] = sampling
+    if chat and options.get("num_ctx") is not None:
+        result["num_ctx"] = int(options["num_ctx"])
+        result["truncate"] = bool(options.get("truncate", options.get("shift", True)))
+    return result
+
+
+def requested_output_tokens(options: dict[str, Any]) -> int:
+    """Return the client's output cap, or -1 to stop only at the context window."""
+    for key in ("num_predict", "max_tokens"):
+        if options.get(key) is not None:
+            return int(options[key])
+    return -1
+
+
 def text_generation_options(options: dict[str, Any]) -> dict[str, Any]:
     keys = (
         "temperature",
@@ -6178,13 +6386,38 @@ def ollama_mlx_generation_options(options: dict[str, Any]) -> dict[str, Any]:
     return {key: options[key] for key in keys if key in options}
 
 
+def reject_unsupported_openai_fields(payload: dict[str, Any]) -> None:
+    """Fail clearly rather than return an answer that ignores the request."""
+    if int(payload.get("n") or 1) != 1:
+        raise ValueError("n must be 1; send separate requests for more choices")
+    # Chat uses a boolean. Completions uses a count, where 0 is still a request.
+    logprobs = payload.get("logprobs")
+    if logprobs is not None and logprobs is not False:
+        raise ValueError("logprobs are not supported")
+
+
+def completion_prompt_text(prompt: Any) -> str:
+    if isinstance(prompt, list) and len(prompt) == 1:
+        prompt = prompt[0]
+    if prompt is None or isinstance(prompt, str):
+        return prompt or ""
+    raise ValueError("prompt must be one text value; send separate requests for more")
+
+
+def include_stream_usage(payload: dict[str, Any]) -> bool:
+    options = payload.get("stream_options")
+    return isinstance(options, dict) and bool(options.get("include_usage"))
+
+
 def openai_options(payload: dict[str, Any]) -> dict[str, Any]:
     options = dict(payload.get("machboost_options") or {})
     response_format = normalize_openai_format(payload)
     if response_format is not None:
         options["_format"] = response_format
-    if "max_tokens" in payload:
-        options["max_tokens"] = payload["max_tokens"]
+    for key in ("max_completion_tokens", "max_tokens"):
+        if payload.get(key) is not None:
+            options["max_tokens"] = payload[key]
+            break
     for key in (
         "affinity_key",
         "queue_timeout",
@@ -6193,7 +6426,7 @@ def openai_options(payload: dict[str, Any]) -> dict[str, Any]:
         "seed",
         "stop",
     ):
-        if key in payload:
+        if payload.get(key) is not None:
             options[key] = payload[key]
     if payload.get("tools") and payload.get("tool_choice") != "none":
         options["_tools"] = normalize_tools(payload["tools"])
@@ -6212,10 +6445,21 @@ def openai_options(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def anthropic_tool_limit() -> int:
+    """Cap on tools forwarded to the model. Zero, the default, forwards them all."""
     try:
-        return max(0, int(os.environ.get("MACHBOOST_ANTHROPIC_TOOL_LIMIT", "12")))
+        return max(0, int(os.environ.get(ANTHROPIC_TOOL_LIMIT_ENV, "0")))
     except ValueError:
-        return 12
+        return 0
+
+
+def compact_agent_prompts() -> bool:
+    """Opt in to a shorter coding-agent prompt, trading instructions for speed."""
+    return os.environ.get(COMPACT_AGENT_PROMPTS_ENV, "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
 
 
 def compatibility_tool_choice(choice: Any) -> Any:
@@ -6312,529 +6556,14 @@ def inject_system_instruction(
     return result
 
 
-_TOOL_CALL_TAG = re.compile(
-    r"<tool_call\b(?P<attributes>[^>]*)>(?P<body>.*?)</tool_call>",
-    flags=re.S | re.I,
-)
-_GEMMA_TOOL_CALL_TAG = re.compile(
-    r"<\|tool_call>\s*call:(?P<name>[A-Za-z_][\w.-]*)\s*"
-    r"(?P<arguments>\{.*?\})\s*<tool_call\|>",
-    flags=re.S | re.I,
-)
-_ATEM_CALLS_TAG = re.compile(
-    r"<atem:function_calls>(?P<body>.*?)</atem:function_calls>",
-    flags=re.S | re.I,
-)
-_ATEM_INVOKE_TAG = re.compile(
-    r"<atem:invoke\s+name=([\"'])(?P<name>.*?)\1\s*>(?P<body>.*?)</atem:invoke>",
-    flags=re.S | re.I,
-)
-_ATEM_PARAMETER_TAG = re.compile(
-    r"<atem:parameter\s+name=([\"'])(?P<name>.*?)\1\s*>(?P<body>.*?)</atem:parameter>",
-    flags=re.S | re.I,
-)
-
-
-def _tool_call_attribute(attributes: str, name: str) -> Any:
-    match = re.search(
-        rf"\b{re.escape(name)}\s*=\s*([\"'])(.*?)\1",
-        attributes,
-        flags=re.S | re.I,
-    )
-    if match:
-        return match.group(2)
-    match = re.search(rf"\b{re.escape(name)}\s*=\s*", attributes, flags=re.I)
-    if not match:
-        return None
-    candidate = attributes[match.end() :].strip()
-    if not candidate:
-        return None
-    try:
-        value, _ = json.JSONDecoder().raw_decode(candidate)
-        return value
-    except json.JSONDecodeError:
-        return candidate.split()[0]
-
-
-def _normalized_tool_call(value: Any, *, fallback_name: str = "") -> dict[str, Any] | None:
-    function = value.get("function") if isinstance(value, dict) else None
-    function = function if isinstance(function, dict) else value
-    if not isinstance(function, dict):
-        return None
-    name = str(function.get("name") or fallback_name).strip().strip("\"'")
-    name = name.split("<|", 1)[0].strip()
-    if re.fullmatch(r"[A-Za-z_][\w.-]*", name) is None:
-        return None
-    arguments = function.get("arguments") or {}
-    if isinstance(arguments, str):
-        argument_text = arguments
-    else:
-        argument_text = json.dumps(arguments, separators=(",", ":"), ensure_ascii=True)
-    identifier = value.get("id") if isinstance(value, dict) else None
-    return {
-        "id": str(identifier or f"call_{uuid.uuid4().hex[:24]}"),
-        "type": "function",
-        "function": {"name": name, "arguments": argument_text},
-    }
-
-
-def _atem_value(raw: str) -> Any:
-    candidate = raw.strip()
-    if not candidate:
-        return ""
-    try:
-        return json.loads(candidate)
-    except json.JSONDecodeError:
-        return candidate
-
-
-class _GemmaValueParser:
-    """Parse Gemma's delimiter-safe tool argument notation."""
-
-    string_delimiter = '<|"|>'
-
-    def __init__(self, text: str) -> None:
-        self.text = text
-        self.index = 0
-
-    def parse(self) -> Any:
-        value = self._value()
-        self._whitespace()
-        if self.index != len(self.text):
-            raise ValueError("unexpected trailing Gemma tool arguments")
-        return value
-
-    def _value(self) -> Any:
-        self._whitespace()
-        if self.text.startswith(self.string_delimiter, self.index):
-            return self._delimited_string()
-        if self._current() == "{":
-            return self._object()
-        if self._current() == "[":
-            return self._array()
-        if self._current() == '"':
-            value, consumed = json.JSONDecoder().raw_decode(self.text[self.index :])
-            self.index += consumed
-            return value
-        return self._scalar()
-
-    def _object(self) -> dict[str, Any]:
-        self._consume("{")
-        result: dict[str, Any] = {}
-        self._whitespace()
-        if self._current() == "}":
-            self.index += 1
-            return result
-        while True:
-            key = self._key()
-            self._whitespace()
-            self._consume(":")
-            result[key] = self._value()
-            self._whitespace()
-            current = self._current()
-            if current == "}":
-                self.index += 1
-                return result
-            self._consume(",")
-
-    def _array(self) -> list[Any]:
-        self._consume("[")
-        result: list[Any] = []
-        self._whitespace()
-        if self._current() == "]":
-            self.index += 1
-            return result
-        while True:
-            result.append(self._value())
-            self._whitespace()
-            current = self._current()
-            if current == "]":
-                self.index += 1
-                return result
-            self._consume(",")
-
-    def _key(self) -> str:
-        self._whitespace()
-        if self.text.startswith(self.string_delimiter, self.index):
-            return self._delimited_string()
-        if self._current() == '"':
-            value, consumed = json.JSONDecoder().raw_decode(self.text[self.index :])
-            self.index += consumed
-            return str(value)
-        start = self.index
-        while self.index < len(self.text) and self.text[self.index] != ":":
-            self.index += 1
-        key = self.text[start : self.index].strip()
-        if not key:
-            raise ValueError("Gemma tool argument key is empty")
-        return key
-
-    def _delimited_string(self) -> str:
-        self.index += len(self.string_delimiter)
-        end = self.text.find(self.string_delimiter, self.index)
-        if end < 0:
-            raise ValueError("unterminated Gemma tool string")
-        value = self.text[self.index : end]
-        self.index = end + len(self.string_delimiter)
-        return value
-
-    def _scalar(self) -> Any:
-        start = self.index
-        while self.index < len(self.text) and self.text[self.index] not in ",]}":
-            self.index += 1
-        raw = self.text[start : self.index].strip()
-        if not raw:
-            raise ValueError("Gemma tool argument value is empty")
-        lowered = raw.lower()
-        if lowered == "true":
-            return True
-        if lowered == "false":
-            return False
-        if lowered in {"null", "none"}:
-            return None
-        try:
-            return int(raw)
-        except ValueError:
-            try:
-                return float(raw)
-            except ValueError:
-                return raw
-
-    def _current(self) -> str:
-        return self.text[self.index] if self.index < len(self.text) else ""
-
-    def _consume(self, expected: str) -> None:
-        self._whitespace()
-        if not self.text.startswith(expected, self.index):
-            raise ValueError(f"expected {expected!r} in Gemma tool arguments")
-        self.index += len(expected)
-
-    def _whitespace(self) -> None:
-        while self.index < len(self.text) and self.text[self.index].isspace():
-            self.index += 1
-
-
-def _gemma_tool_calls(raw: str) -> list[dict[str, Any]]:
-    calls: list[dict[str, Any]] = []
-    for match in _GEMMA_TOOL_CALL_TAG.finditer(raw):
-        try:
-            arguments = _GemmaValueParser(match.group("arguments")).parse()
-        except (TypeError, ValueError, json.JSONDecodeError):
-            continue
-        if not isinstance(arguments, dict):
-            continue
-        call = _normalized_tool_call(
-            {"name": match.group("name"), "arguments": arguments}
-        )
-        if call is not None:
-            calls.append(call)
-    return calls
-
-
-def _atem_tool_calls(raw: str) -> list[dict[str, Any]]:
-    calls: list[dict[str, Any]] = []
-    for block in _ATEM_CALLS_TAG.finditer(raw):
-        for invoke in _ATEM_INVOKE_TAG.finditer(block.group("body") or ""):
-            arguments = {
-                parameter.group("name"): _atem_value(parameter.group("body") or "")
-                for parameter in _ATEM_PARAMETER_TAG.finditer(
-                    invoke.group("body") or ""
-                )
-            }
-            call = _normalized_tool_call(
-                {"name": invoke.group("name"), "arguments": arguments}
-            )
-            if call is not None:
-                calls.append(call)
-    return calls
-
-
-def extract_tool_calls(text: str) -> tuple[str, list[dict[str, Any]]]:
-    raw = str(text or "")
-    tagged = list(_TOOL_CALL_TAG.finditer(raw))
-    gemma_tagged = list(_GEMMA_TOOL_CALL_TAG.finditer(raw))
-    wrapper_names = re.findall(
-        r"\bassistant\s+to\s*=\s*([A-Za-z_][\w.-]*)",
-        raw,
-        flags=re.I,
-    )
-    calls = [*_atem_tool_calls(raw), *_gemma_tool_calls(raw)]
-
-    for index, match in enumerate(tagged):
-        attributes = match.group("attributes") or ""
-        body = (match.group("body") or "").strip()
-        attribute_name = str(_tool_call_attribute(attributes, "name") or "").strip()
-        fallback_name = attribute_name or (
-            wrapper_names[index] if index < len(wrapper_names) else ""
-        )
-        attribute_arguments = _tool_call_attribute(attributes, "arguments")
-        value: Any = None
-        if body:
-            try:
-                value = json.loads(body)
-            except json.JSONDecodeError:
-                value = None
-        if value is None and fallback_name:
-            value = {"name": fallback_name, "arguments": attribute_arguments or {}}
-        call = _normalized_tool_call(value, fallback_name=fallback_name)
-        if call is not None:
-            calls.append(call)
-
-    direct_payload = False
-    if not tagged and not gemma_tagged and not calls:
-        candidate = raw.strip()
-        if candidate.startswith("```"):
-            candidate = re.sub(r"^```(?:json)?\s*|\s*```$", "", candidate, flags=re.I)
-        try:
-            value = json.loads(candidate)
-        except json.JSONDecodeError:
-            value = None
-        values: list[Any] = []
-        if isinstance(value, dict) and ("name" in value or "function" in value):
-            values = [value]
-        elif isinstance(value, list) and all(
-            isinstance(item, dict) and ("name" in item or "function" in item)
-            for item in value
-        ):
-            values = value
-        for item in values:
-            call = _normalized_tool_call(item)
-            if call is not None:
-                calls.append(call)
-        direct_payload = bool(calls)
-
-    if direct_payload:
-        return "", calls
-    content = _ATEM_CALLS_TAG.sub("", raw)
-    content = _TOOL_CALL_TAG.sub("", content)
-    content = _GEMMA_TOOL_CALL_TAG.sub("", content)
-    content = re.sub(
-        r"<\|start\|>assistant(?:\s+to\s*=\s*[A-Za-z_][\w.-]*)?<\|message\|>",
-        "",
-        content,
-        flags=re.I,
-    )
-    content = re.sub(
-        r"^\s*(?:assistant\s+)?to\s*=\s*[A-Za-z_][\w.-]*"
-        r"(?:<\|message\|>)?\s*",
-        "",
-        content,
-        flags=re.I,
-    )
-    content = re.sub(
-        r"<\|(?:start|message|end|call|channel|eom|eot|tool_response)\|?>",
-        "",
-        content,
-        flags=re.I,
-    )
-    content = re.sub(r"<(?:turn|end_turn)\|>", "", content, flags=re.I)
-    content = re.sub(r"<tool_call\b[^>]*(?:>.*)?$", "", content, flags=re.S | re.I)
-    content = re.sub(r"<\|tool_call>.*$", "", content, flags=re.S | re.I)
-    content = re.sub(
-        r"<(?:atem:)?(?:function_calls|invoke|parameter)\b[^>]*(?:>.*)?$",
-        "",
-        content,
-        flags=re.S | re.I,
-    )
-    return content.strip(), calls
-
-
-class ToolAwareTextStream:
-    """Consume protocol fragments once; never reparse already-emitted prose."""
-
-    _tool_markers = {
-        "<tool_call": "</tool_call>",
-        "<atem:function_calls>": "</atem:function_calls>",
-        "<|tool_call>": "<tool_call|>",
-    }
-    _tool_response_markers = ("<|tool_response>", "<|tool_response|>")
-    _bare_control_markers = ("<turn|>", "<end_turn|>")
-
-    def __init__(
-        self,
-        emit: Callable[[str], None],
-        emit_tool: Optional[Callable[[dict[str, Any]], None]] = None,
-    ) -> None:
-        self.emit = emit
-        self.emit_tool = emit_tool
-        self._parts: list[str] = []
-        self._pending = ""
-        self._space = ""
-        self._initial = True
-        self._deferred_json = False
-        self._tool_end: Optional[str] = None
-        self._tool_search_from = 0
-        self.calls: list[dict[str, Any]] = []
-
-    @property
-    def visible(self) -> str:
-        return "".join(self._parts)
-
-    def _prose(self, text: str) -> None:
-        text = self._space + text
-        if not self._parts:
-            text = text.lstrip()
-        ready = text.rstrip()
-        self._space = text[len(ready):]
-        if ready:
-            self._parts.append(ready)
-            self.emit(ready)
-
-    def feed(self, text: str) -> None:
-        if not text or self._deferred_json:
-            return
-        self._pending += text
-        while self._pending:
-            if self._tool_end:
-                end = self._pending.lower().find(self._tool_end, self._tool_search_from)
-                if end < 0:
-                    self._tool_search_from = max(0, len(self._pending) - len(self._tool_end))
-                    return
-                end += len(self._tool_end)
-                _, calls = extract_tool_calls(self._pending[:end])
-                self._pending = self._pending[end:]
-                self._tool_end = None
-                self._tool_search_from = 0
-                for call in calls:
-                    if self.emit_tool is not None:
-                        try:
-                            arguments = json.loads(call["function"]["arguments"])
-                        except (TypeError, ValueError):
-                            continue
-                        if not isinstance(arguments, dict):
-                            continue
-                        self.emit_tool(call)
-                        self.calls.append(call)
-                continue
-
-            if self._initial:
-                self._pending = self._pending.lstrip()
-                if not self._pending:
-                    return
-                lower = self._pending.lower()
-                # JSON calls are ambiguous until complete, but ordinary fenced
-                # source code should stream as soon as its language is known.
-                json_candidate = lower[0] in "{["
-                if lower.startswith("`"):
-                    if "```".startswith(lower):
-                        return
-                    if lower.startswith("```"):
-                        if "\n" not in lower:
-                            return
-                        language, body = lower[3:].split("\n", 1)
-                        if not language.strip() and not body.strip():
-                            return
-                        json_candidate = language.strip() == "json" or (
-                            not language.strip() and body.lstrip().startswith(("{", "["))
-                        )
-                if json_candidate:
-                    self._deferred_json = True
-                    self._pending = ""
-                    return
-                short_role = (
-                    "assistant".startswith(lower)
-                    or (lower.startswith("assistant ") and (
-                        "to=".startswith(lower[len("assistant "):])
-                        or lower[len("assistant "):].startswith("to=")
-                    ))
-                    or "to=".startswith(lower)
-                    or lower.startswith("to=")
-                )
-                if short_role:
-                    marker = lower.find("<|message|>")
-                    if marker >= 0:
-                        self._pending = self._pending[marker + len("<|message|>"):]
-                        self._initial = False
-                        continue
-                    if len(lower) < 256:
-                        return
-                self._initial = False
-
-            marker = self._pending.find("<")
-            if marker < 0:
-                self._prose(self._pending)
-                self._pending = ""
-                return
-            if marker:
-                self._prose(self._pending[:marker])
-                self._pending = self._pending[marker:]
-            lower = self._pending.lower()
-            matched_response_marker = next(
-                (
-                    marker
-                    for marker in self._tool_response_markers
-                    if lower.startswith(marker)
-                ),
-                None,
-            )
-            if matched_response_marker is not None:
-                self._pending = self._pending[len(matched_response_marker):]
-                continue
-            matched_bare_marker = next(
-                (
-                    marker
-                    for marker in self._bare_control_markers
-                    if lower.startswith(marker)
-                ),
-                None,
-            )
-            if matched_bare_marker is not None:
-                self._pending = self._pending[len(matched_bare_marker):]
-                continue
-            for start, end in self._tool_markers.items():
-                if lower.startswith(start):
-                    self._tool_end = end
-                    break
-            if self._tool_end:
-                continue
-            if any(
-                start.startswith(lower)
-                for start in (
-                    *self._tool_markers,
-                    *self._tool_response_markers,
-                    *self._bare_control_markers,
-                    "<|",
-                )
-            ):
-                return
-            if lower.startswith("<|"):
-                end = lower.find("|>")
-                if end < 0:
-                    return
-                control = lower[:end + 2]
-                self._pending = self._pending[end + 2:]
-                if control == "<|start|>":
-                    self._initial = True
-                continue
-            # Ordinary HTML, comparisons, and code are not tool protocol.
-            self._prose("<")
-            self._pending = self._pending[1:]
-
-    def remaining_calls(self, final: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        def key(call: dict[str, Any]) -> tuple[str, str]:
-            function = call.get("function") or {}
-            arguments = function.get("arguments") or "{}"
-            try:
-                arguments = json.dumps(json.loads(arguments), sort_keys=True)
-            except (TypeError, ValueError):
-                pass
-            return str(function.get("name") or ""), str(arguments)
-
-        emitted = [key(call) for call in self.calls]
-        remaining = []
-        for call in final:
-            signature = key(call)
-            if signature in emitted:
-                emitted.remove(signature)
-            else:
-                remaining.append(call)
-        return remaining
-
-
 def result_content_and_tool_calls(
     result: GenerationResult,
+    tools: Optional[Sequence[dict[str, Any]]] = None,
 ) -> tuple[str, list[dict[str, Any]]]:
-    content, extracted_calls = extract_tool_calls(result.text)
+    """Return visible text and tool calls. An empty tools list disables parsing."""
+    if tools is not None and not tools and not result.tool_calls:
+        return str(result.text or ""), []
+    content, extracted_calls = extract_tool_calls(result.text, tools or None)
     if not result.tool_calls:
         return content, extracted_calls
     calls: list[dict[str, Any]] = []
@@ -6854,61 +6583,6 @@ def result_content_and_tool_calls(
             }
         )
     return content, calls
-
-
-def tool_call_signature(call: dict[str, Any]) -> tuple[str, str]:
-    function = dict(call.get("function") or {})
-    name = str(function.get("name") or "").strip()
-    arguments: Any = function.get("arguments") or {}
-    if isinstance(arguments, str):
-        try:
-            arguments = json.loads(arguments)
-        except (TypeError, ValueError, json.JSONDecodeError):
-            arguments = arguments.strip()
-    try:
-        encoded = json.dumps(
-            arguments,
-            sort_keys=True,
-            separators=(",", ":"),
-            ensure_ascii=True,
-        )
-    except TypeError:
-        encoded = str(arguments)
-    return name, encoded
-
-
-def repeated_completed_anthropic_calls(payload: dict[str, Any]) -> set[tuple[str, str]]:
-    """Find unchanged successful calls already executed twice in this agent turn."""
-    calls_by_id: dict[str, tuple[str, str]] = {}
-    completed: dict[tuple[str, str], int] = {}
-    raw_messages = payload.get("messages")
-    if not isinstance(raw_messages, list):
-        return set()
-    for message in raw_messages:
-        if not isinstance(message, dict):
-            continue
-        content = message.get("content")
-        if not isinstance(content, list):
-            continue
-        for part in content:
-            if not isinstance(part, dict):
-                continue
-            if part.get("type") == "tool_use":
-                call_id = str(part.get("id") or "")
-                if call_id:
-                    calls_by_id[call_id] = tool_call_signature(
-                        {
-                            "function": {
-                                "name": str(part.get("name") or ""),
-                                "arguments": part.get("input") or {},
-                            }
-                        }
-                    )
-            elif part.get("type") == "tool_result" and not bool(part.get("is_error")):
-                signature = calls_by_id.get(str(part.get("tool_use_id") or ""))
-                if signature is not None:
-                    completed[signature] = completed.get(signature, 0) + 1
-    return {signature for signature, count in completed.items() if count >= 2}
 
 
 def stream_remainder(final: str, streamed: str) -> str:
@@ -6952,6 +6626,22 @@ def usage_from_result(result: GenerationResult) -> dict[str, int]:
     prompt = int(result.stats.get("prompt_tokens", 0))
     completion = int(result.stats.get("generated_tokens", 0))
     return {"prompt_tokens": prompt, "completion_tokens": completion, "total_tokens": prompt + completion}
+
+
+def responses_status(
+    result: GenerationResult, tool_calls: Sequence[dict[str, Any]]
+) -> str:
+    if result.done_reason == "length" and not tool_calls:
+        return "incomplete"
+    return "completed"
+
+
+def openai_finish_reason(
+    result: GenerationResult, tool_calls: Sequence[dict[str, Any]] = ()
+) -> str:
+    if tool_calls:
+        return "tool_calls"
+    return "length" if result.done_reason == "length" else "stop"
 
 
 def generation_done_reason(stats: dict[str, Any], max_tokens: int) -> str:

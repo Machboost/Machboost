@@ -20,6 +20,13 @@ from urllib.parse import urlparse
 
 from . import __version__, machboost
 from .accelerator import Accelerator, read_context_paths, resolve_context
+from .agent_context import (
+    DEFAULT_CONTEXT_WINDOW,
+    MAX_DEFAULT_CONTEXT_WINDOW,
+    SUMMARY_TOKENS,
+    AgentContext,
+    is_context_overflow,
+)
 from .adapters.ollama import OllamaHTTPAdapter, OllamaHTTPError
 from .client import (
     MachBoostAPIError,
@@ -33,6 +40,7 @@ from .coding import (
     ToolExecution,
     coding_system_prompt,
     coding_tools,
+    project_instructions,
 )
 from .claude_desktop import (
     ClaudeDesktopProfileManager,
@@ -49,6 +57,7 @@ from .context_bench import benchmark_context_acceleration, context_fingerprint
 from .latency import benchmark_chat_latency
 from .model_trust import trust_repositories
 from .models import alias_rows, backend_available, catalog_rows, preflight_model, resolve_model
+from .protocols import note_repeated_tool_calls
 from .routing import HostTarget, MachBoostHostPool
 from .relay import start_claude_gateway_relay, stop_claude_gateway_relay
 from .server import (
@@ -64,6 +73,12 @@ from .team import TeamStore
 from .video import TemporalVideoSampler, VideoSelection
 from .vision_auto import VISION_TOKEN_REQUEST_MODES, load_vision_calibration
 
+DEFAULT_TOOL_ROUNDS = 100
+MAX_OVERFLOW_RETRIES = 2
+ROUND_LIMIT_REQUEST = (
+    "The tool limit for this request is reached. Without calling tools, summarize what is "
+    "done, what was verified, and what remains, so the user can decide how to continue."
+)
 DEFAULT_CHAT_SYSTEM = "Answer directly and concisely. Do not reveal hidden reasoning."
 CHAT_HELP = """Commands:
   /? or /help       show this help
@@ -85,7 +100,8 @@ CODING_HELP = """Coding commands:
   /diff             show changes in the selected workspace
   /changes          show file-tool edits made during this session
   /workspace        show the selected workspace
-  /tools            list the coding tools available to the model"""
+  /tools            list the coding tools available to the model
+  /compact          summarize earlier work to free context"""
 
 
 class ChatConsole:
@@ -1934,6 +1950,45 @@ def confirm_coding_action(
     return answer.strip().lower() in {"y", "yes"}
 
 
+def agent_context_window(client, args: argparse.Namespace) -> int:
+    """Use --ctx when given, else the model's own limit up to a sensible default."""
+    if args.ctx:
+        return int(args.ctx)
+    try:
+        details = client.show(args.model, preflight=False, backend=args.backend)
+    except MachBoostAPIError:
+        return DEFAULT_CONTEXT_WINDOW
+    lengths = [
+        value
+        for key, value in (details.get("model_info") or {}).items()
+        if key.endswith(".context_length") and isinstance(value, int)
+    ]
+    return min(lengths[0], MAX_DEFAULT_CONTEXT_WINDOW) if lengths else DEFAULT_CONTEXT_WINDOW
+
+
+def agent_summarizer(client, args: argparse.Namespace):
+    """Summarize with the model already in use, so no other model is loaded."""
+
+    def summarize(instruction: str, transcript: str) -> str:
+        options = {**native_server_options(args), "num_predict": SUMMARY_TOKENS, "_think": False}
+        options.pop("_reasoning_strength", None)
+        request = {"options": options, "keep_alive": args.keep_alive, "stream": True}
+        route = chat_route_options(args)
+        if route is not None:
+            request["machboost"] = route
+        rows = client.chat(
+            args.model,
+            [
+                {"role": "system", "content": instruction},
+                {"role": "user", "content": transcript},
+            ],
+            **request,
+        )
+        return "".join(str((row.get("message") or {}).get("content") or "") for row in rows)
+
+    return summarize
+
+
 def run_resident_chat(
     args: argparse.Namespace,
     *,
@@ -1993,6 +2048,15 @@ def run_resident_chat(
         print(f"video input error: {exc}", file=error_stream)
         return 2
     turns: list[dict[str, str]] = []
+    agent_context: Optional[AgentContext] = None
+    instructions = ""
+    if coding is not None:
+        agent_context = AgentContext(
+            agent_context_window(client, args), summarize=agent_summarizer(client, args)
+        )
+        instructions, instruction_files = project_instructions(coding.root)
+        if instruction_files:
+            print(f"project instructions: {', '.join(instruction_files)}", file=error_stream)
     show_stats = bool(args.show_stats)
     state = f"load {model_load:.2f}s" if model_load > 0 else "resident"
     if warmup_duration > 0:
@@ -2096,6 +2160,12 @@ def run_resident_chat(
                 file=output_stream,
             )
             continue
+        if command == "/compact" and agent_context is not None:
+            fitted = agent_context.fit(turns, force=True)
+            turns = fitted.turns
+            message = fitted.notice or "Nothing to summarize yet."
+            console.notice(message) if console.pretty else print(message, file=output_stream)
+            continue
         if command == "/status":
             print(
                 f"model={resolved_model} backend={backend} host={client.endpoint} "
@@ -2162,12 +2232,42 @@ def run_resident_chat(
         turn_start = len(turns) - 1
         tool_round = 0
         empty_agent_retries = 0
+        overflow_retries = 0
+        wrapping_up = False
+
+        def stop_turn(reason: str) -> None:
+            """Forget an unanswered request, but never work already carried out."""
+            if tool_round == 0:
+                del turns[turn_start:]
+            else:
+                turns.append({"role": "assistant", "content": f"[{reason}]"})
+
         while True:
             base_system = args.system or DEFAULT_CHAT_SYSTEM
             if coding is not None:
-                coding_prompt = coding_system_prompt(coding.root, coding.permission_mode)
+                coding_prompt = coding_system_prompt(
+                    coding.root, coding.permission_mode, instructions
+                )
                 base_system = f"{coding_prompt}\n\n{base_system}" if args.system else coding_prompt
-            messages = [{"role": "system", "content": base_system}, *turns]
+            prompt_overhead = 0
+            if agent_context is not None:
+                prompt_overhead = len(base_system.encode("utf-8")) + len(
+                    json.dumps(coding_tools())
+                )
+                fitted = agent_context.fit(
+                    turns, overhead=prompt_overhead, force=overflow_retries > 0
+                )
+                if fitted.notice:
+                    console.notice(fitted.notice) if console.pretty else print(
+                        fitted.notice, file=output_stream
+                    )
+                turns = fitted.turns
+                if tool_round == 0:
+                    turn_start = len(turns) - 1
+            messages = [
+                {"role": "system", "content": base_system},
+                *(note_repeated_tool_calls(turns) if coding is not None else turns),
+            ]
             response_parts: list[str] = []
             tool_calls: list[dict] = []
             final_row: dict = {}
@@ -2241,7 +2341,7 @@ def run_resident_chat(
                     request_options["machboost"] = route
                 if coding is not None:
                     request_options["tools"] = coding_tools()
-                    request_options["tool_choice"] = "auto"
+                    request_options["tool_choice"] = "none" if wrapping_up else "auto"
                 rows = client.chat(args.model, messages, **request_options)
                 for row in rows:
                     message = row.get("message") or {}
@@ -2260,12 +2360,25 @@ def run_resident_chat(
                 if callable(close):
                     close()
                 print("\n[generation stopped]", file=output_stream)
-                del turns[turn_start:]
+                stop_turn("The user stopped this reply.")
                 break
             except MachBoostAPIError as exc:
-                del turns[turn_start:]
+                if (
+                    agent_context is not None
+                    and is_context_overflow(exc)
+                    and overflow_retries < MAX_OVERFLOW_RETRIES
+                ):
+                    overflow_retries += 1
+                    agent_context.shrink_after(exc)
+                    continue
+                stop_turn("This reply failed before it was finished.")
                 print(f"\ngeneration error: {exc}", file=error_stream)
                 break
+            overflow_retries = 0
+            if agent_context is not None:
+                agent_context.observe(
+                    int(final_row.get("prompt_eval_count") or 0), turns, prompt_overhead
+                )
 
             finish_thinking()
             if not answer_started and tool_calls:
@@ -2291,7 +2404,7 @@ def run_resident_chat(
                     stream=output_stream,
                     console=console,
                 )
-            if coding is None or not tool_calls:
+            if coding is None or not tool_calls or wrapping_up:
                 if (
                     coding is not None
                     and tool_round > 0
@@ -2349,7 +2462,8 @@ def run_resident_chat(
                 console.notice("Tool round limit reached.") if console.pretty else print(
                     "tool round limit reached", file=output_stream
                 )
-                break
+                turns.append({"role": "user", "content": ROUND_LIMIT_REQUEST})
+                wrapping_up = True
 
 
 def unload_resident_model(
@@ -3940,8 +4054,8 @@ def add_coding_arguments(
     parser.add_argument(
         "--max-tool-rounds",
         type=int,
-        default=12,
-        help="Maximum model/tool cycles for one user message.",
+        default=DEFAULT_TOOL_ROUNDS,
+        help="Maximum model/tool cycles for one user message (default: %(default)s).",
     )
 
 
