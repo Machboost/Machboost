@@ -1,14 +1,20 @@
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
+import tempfile
 import threading
 import time
 import unittest
+import weakref
+from unittest.mock import patch
 from types import SimpleNamespace
 
 from machboost.accelerator import Accelerator, DraftSettings
 from machboost.residency import MemoryAwareResidency, Resident
 from machboost.scheduler import RequestAdmissionError
-from machboost.server import RequestCancelled, RuntimeManager
+from machboost.server import RequestCancelled, RuntimeManager, model_config
 
 
 GB = 1_000_000_000
@@ -65,9 +71,61 @@ class PlacementTests(unittest.TestCase):
     def test_an_oversized_model_may_load_alone(self) -> None:
         self.assertTrue(self.place([], 500, max_models=1, memory_bytes=100).fits)
 
+    def test_ollama_models_count_toward_memory(self) -> None:
+        with (
+            patch("machboost.residency.cached_repo_path", return_value=None),
+            patch("machboost.residency.ollama_model_bytes", return_value=21),
+        ):
+            self.assertEqual(MemoryAwareResidency().size_of(["muse:30b-mlx"]), 21)
+
     def test_limits_are_validated(self) -> None:
         with self.assertRaises(ValueError):
             MemoryAwareResidency(max_models=0)
+
+
+class ServerTerminationTests(unittest.TestCase):
+    def test_sigterm_closes_the_server_and_releases_models(self) -> None:
+        script = (
+            "import sys\n"
+            "from machboost.server import RuntimeManager, serve\n"
+            "class Model:\n"
+            "    def close(self): print('released', flush=True)\n"
+            "manager = RuntimeManager(loader=lambda config: Model())\n"
+            "manager.get_or_load('org/mlx-a')\n"
+            "serve('127.0.0.1', 0, manager=manager, ready=lambda _: print('ready', flush=True))\n"
+        )
+        with tempfile.TemporaryDirectory() as home:
+            process = subprocess.Popen(
+                [sys.executable, "-c", script],
+                stdout=subprocess.PIPE,
+                text=True,
+                env={**os.environ, "MACHBOOST_WORKSPACE_HOME": f"{home}/workspaces"},
+            )
+            self.addCleanup(process.kill)
+            self.assertEqual(process.stdout.readline().strip(), "ready")
+            time.sleep(0.2)
+            process.terminate()
+            output, _ = process.communicate(timeout=15)
+        self.assertIn("released", output)
+        self.assertEqual(process.returncode, 0)
+
+    def test_ollama_models_are_sized_but_not_downloaded_here(self) -> None:
+        config = model_config("muse-glimmer:30b-mlx", {})
+        self.assertEqual(config.repositories, ())
+        self.assertEqual(config.weights, (config.model,))
+
+
+class ReleaseTests(unittest.TestCase):
+    def test_unloading_drops_every_reference_before_clearing_memory(self) -> None:
+        alive_when_cleared = []
+        manager = RuntimeManager(loader=lambda config: Model())
+        self.addCleanup(manager.close)
+        entry, _ = manager.get_or_load("org/mlx-a")
+        weights = weakref.ref(entry.accelerator)
+        mlx = SimpleNamespace(clear_cache=lambda: alive_when_cleared.append(weights()))
+        with patch.dict(sys.modules, {"mlx.core": mlx}):
+            manager.stop("org/mlx-a")
+        self.assertEqual(alive_when_cleared, [None])
 
 
 class ManagerResidencyTests(unittest.TestCase):
