@@ -25,6 +25,8 @@ MAX_BATCH_ENV = "MACHBOOST_MAX_BATCH"
 MEMORY_FRACTION_ENV = "MACHBOOST_BATCH_MEMORY_FRACTION"
 DEFAULT_MEMORY_FRACTION = 0.85
 CANCEL_POLL_SECONDS = 0.1
+PREFILL_SLICE_ENV = "MACHBOOST_PREFILL_SLICE_SECONDS"
+DEFAULT_PREFILL_SLICE_SECONDS = 0.15
 # Rotating and recurrent caches cannot rewind, so a reusable checkpoint is kept
 # before the final role header, which chat templates may rewrite on a follow-up.
 CHECKPOINT_TAIL_TOKENS = 64
@@ -39,6 +41,53 @@ SELF_CHECK_QUESTIONS = (
 )
 SELF_CHECK_TOKENS = 4
 SELF_CHECK_MAX_DRIFT = 0.4
+
+
+class PrefillPacer:
+    """Slice prompt evaluation so it cannot freeze replies already streaming.
+
+    Slices are sized from measured speed to fit a time budget, and streaming
+    replies are owed decode time in proportion to each slice.
+    """
+
+    MAX_TOKENS = 2048
+    MIN_TOKENS = 64
+
+    def __init__(
+        self,
+        *,
+        busy_seconds: Optional[float] = None,
+        idle_seconds: float = 1.0,
+        decode_share: float = 0.5,
+    ) -> None:
+        self.busy_seconds = (
+            float(os.environ.get(PREFILL_SLICE_ENV, DEFAULT_PREFILL_SLICE_SECONDS))
+            if busy_seconds is None
+            else busy_seconds
+        )
+        self.idle_seconds = idle_seconds
+        self.decode_share = decode_share
+        self._rate: Optional[float] = None
+        self._owed = 0.0
+
+    def slice_tokens(self, *, streaming: bool) -> int:
+        if self._rate is None:
+            return self.MAX_TOKENS // 4 if streaming else self.MAX_TOKENS
+        budget = self.busy_seconds if streaming else self.idle_seconds
+        tokens = int(self._rate * budget) // self.MIN_TOKENS * self.MIN_TOKENS
+        return max(self.MIN_TOKENS, min(self.MAX_TOKENS, tokens))
+
+    def decode_only(self) -> bool:
+        return self._owed > 0
+
+    def record_prefill(self, tokens: int, seconds: float) -> None:
+        if tokens >= self.MIN_TOKENS and seconds > 0:
+            rate = tokens / seconds
+            self._rate = rate if self._rate is None else 0.7 * self._rate + 0.3 * rate
+        self._owed = seconds * self.decode_share / (1.0 - self.decode_share)
+
+    def record_decode(self, seconds: float) -> None:
+        self._owed = max(0.0, self._owed - seconds)
 
 
 class BatchCancelled(RuntimeError):
@@ -316,6 +365,7 @@ class MLXBatchBackend:
         self._prompt_caches: Any = None
         self._cache_limits: tuple[int, int] = (0, 0)
         self._requests: dict[int, tuple[BatchRequest, int]] = {}
+        self._pacer = PrefillPacer()
         self._reported: set[int] = set()
         fraction = float(os.environ.get(MEMORY_FRACTION_ENV, DEFAULT_MEMORY_FRACTION))
         limit = mx.device_info().get("max_recommended_working_set_size", 0)
@@ -420,7 +470,7 @@ class MLXBatchBackend:
         return uid
 
     def step(self) -> list[tuple[int, BatchToken]]:
-        prompt_responses, responses = self._batch.next()
+        prompt_responses, responses = self._paced_next()
         checkpoints = [
             response.uid
             for response in prompt_responses
@@ -443,6 +493,31 @@ class MLXBatchBackend:
                 self._remember(uid, response.all_tokens, response.prompt_cache)
                 self._forget(uid)
         return results
+
+    def _paced_next(self) -> tuple[list[Any], list[Any]]:
+        batch, pacer = self._batch, self._pacer
+        # Requests that have produced a token are streaming; the rest are prompts.
+        streaming = len(self._reported)
+        prompts_pending = len(self._requests) > streaming
+        if streaming and prompts_pending and pacer.decode_only():
+            # A full batch makes the generator decode without touching prompts.
+            batch.completion_batch_size = 0
+        else:
+            batch.completion_batch_size = self.max_batch
+        batch.prefill_step_size = pacer.slice_tokens(streaming=bool(streaming))
+        evaluated = batch._prompt_tokens_counter
+        prefill_seconds = batch._prompt_time_counter
+        started = time.perf_counter()
+        result = batch.next()
+        elapsed = time.perf_counter() - started
+        prefill_seconds = batch._prompt_time_counter - prefill_seconds
+        if prefill_seconds > 0:
+            pacer.record_prefill(
+                batch._prompt_tokens_counter - evaluated, prefill_seconds
+            )
+        else:
+            pacer.record_decode(elapsed)
+        return result
 
     def remove(self, uids: Sequence[int]) -> None:
         self._batch.remove(list(uids))
