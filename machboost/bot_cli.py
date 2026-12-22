@@ -13,12 +13,14 @@ import time
 from typing import Any, Callable, Optional, Sequence, TextIO
 from urllib.parse import urlencode
 
-from .bots import ACTIVE_STATES, BotBudget
+from .bots import ACTIVE_STATES, WEB_MODES, BotBudget
 from .client import MachBoostAPIError, MachBoostClient, ensure_server
 
 WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 UNIT_SECONDS = {"m": 60, "h": 3_600, "d": 86_400}
 RUN_POLL_SECONDS = 1.0
+CHAT_POLL_SECONDS = 0.25
+CHAT_HELP = "Type a message. /clear forgets the conversation, /exit leaves."
 AWAKE_NOTICE = "Bots run while MachBoost is running and this computer is awake."
 
 Command = Callable[[MachBoostClient, argparse.Namespace, TextIO], int]
@@ -67,6 +69,15 @@ def add_bot_commands(
         help="Grant a read-only connector tool that runs without asking; repeat as needed.",
     )
     add.add_argument("--max-steps", type=int, help=f"Default {BotBudget().max_steps}.")
+    _add_access_options(add)
+
+    change = command("set", _set, "Change a bot's teammates, web access, or notifications.")
+    change.add_argument("bot", help="Bot name or ID.")
+    _add_access_options(change)
+    change.add_argument("--no-teammates", action="store_true", help="Remove every teammate.")
+
+    chat = command("chat", _chat, "Talk with a bot.")
+    chat.add_argument("bot", help="Bot name or ID.")
 
     show = command("show", _show, "Show a bot's configuration, notes, and recent runs.")
     show.add_argument("bot", help="Bot name or ID.")
@@ -101,6 +112,27 @@ def add_bot_commands(
     command("remove", _remove, "Delete a bot with its runs and notes.").add_argument("bot")
     settings = command("settings", _settings, "Show or change bot settings.")
     settings.add_argument("changes", nargs="*", metavar="NAME=VALUE")
+
+
+def _add_access_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--teammate",
+        action="append",
+        default=[],
+        metavar="BOT",
+        help="Let the bot ask this bot for help; repeat as needed.",
+    )
+    parser.add_argument(
+        "--web",
+        choices=WEB_MODES,
+        help="Reading public web pages: off (default), ask each time, or allow.",
+    )
+    parser.add_argument(
+        "--notify",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Announce finished runs. Approvals are always announced.",
+    )
 
 
 def run_bot(
@@ -256,6 +288,36 @@ def _grants(
     return grants
 
 
+def _access(client: MachBoostClient, args: argparse.Namespace) -> dict[str, Any]:
+    changes: dict[str, Any] = {}
+    if args.teammate:
+        changes["teammates"] = [_find(client, reference)["id"] for reference in args.teammate]
+    if args.web is not None:
+        changes["web"] = args.web
+    if args.notify is not None:
+        changes["notify"] = args.notify
+    return changes
+
+
+def _print_warnings(saved: dict[str, Any], output: TextIO) -> None:
+    for warning in saved.get("warnings") or ():
+        print(f"warning: {printable(warning)}", file=output)
+
+
+def _set(client: MachBoostClient, args: argparse.Namespace, output: TextIO) -> int:
+    if args.teammate and args.no_teammates:
+        raise ValueError("use either --teammate or --no-teammates")
+    changes = _access(client, args)
+    if args.no_teammates:
+        changes["teammates"] = []
+    if not changes:
+        raise ValueError("choose something to change, such as --web ask")
+    saved = client.post("/api/bots", {"id": _find(client, args.bot)["id"], **changes})
+    print(f"updated {printable(saved['bot']['name'])}", file=output)
+    _print_warnings(saved, output)
+    return 0
+
+
 def _add(client: MachBoostClient, args: argparse.Namespace, output: TextIO) -> int:
     if args.daily is None and (args.days or args.timezone):
         raise ValueError("--days and --timezone need --daily")
@@ -279,13 +341,16 @@ def _add(client: MachBoostClient, args: argparse.Namespace, output: TextIO) -> i
         "instructions": instructions,
         "schedule": schedule,
         "grants": _grants(client, args.ask, args.allow_read),
+        **_access(client, args),
     }
     if args.folder is not None:
         payload["file_root"] = str(args.folder.expanduser().resolve())
     if args.max_steps is not None:
         payload["budget"] = {"max_steps": args.max_steps}
-    bot = client.post("/api/bots", payload)["bot"]
+    saved = client.post("/api/bots", payload)
+    bot = saved["bot"]
     print(f"created {printable(bot['name'])} ({bot['id']})", file=output)
+    _print_warnings(saved, output)
     if payload.get("file_root") and args.allow_read:
         print(
             "note: this bot can read files and call a connector without asking, so text it "
@@ -298,6 +363,7 @@ def _add(client: MachBoostClient, args: argparse.Namespace, output: TextIO) -> i
 
 def _show(client: MachBoostClient, args: argparse.Namespace, output: TextIO) -> int:
     bot = _find(client, args.bot)
+    names = {item["id"]: item["name"] for item in client.get("/api/bots")["bots"]}
     query = urlencode({"bot_id": bot["id"]})
     notes = client.get(f"/api/bots/notes?{query}")["notes"]
     runs = client.get(f"/api/bots/runs?{query}&limit=5")["runs"]
@@ -310,6 +376,8 @@ def _show(client: MachBoostClient, args: argparse.Namespace, output: TextIO) -> 
         f"schedule: {describe_schedule(bot['schedule'])}",
         f"next run: {_time(bot['status']['next_run_at'])}",
         f"folder:   {bot['file_root'] or 'none'}",
+        f"web:      {bot['web']}",
+        f"teammates: {', '.join(names.get(item, item) for item in bot['teammates']) or 'none'}",
         *(
             f"tool:     {grant['tool']} ({grant['effect']}, {grant['mode']})"
             for grant in bot["grants"]
@@ -320,6 +388,7 @@ def _show(client: MachBoostClient, args: argparse.Namespace, output: TextIO) -> 
     if notes:
         lines += ["", "notes:", *(f"  - {note['content']}" for note in notes)]
     print(printable("\n".join(lines)), file=output)
+    _print_warnings(bot, output)
     if runs:
         print("", file=output)
         _print_runs(runs, output)
@@ -342,7 +411,7 @@ def _run(client: MachBoostClient, args: argparse.Namespace, output: TextIO) -> i
     print(f"queued {run['id']}", file=output, flush=True)
     if not args.wait:
         return 0
-    while run["state"] in ("queued", "running"):
+    while run["state"] in ("queued", "running", "waiting_bot"):
         time.sleep(RUN_POLL_SECONDS)
         run = client.get(f"/api/bots/runs/{run['id']}")["run"]
     if run["state"] == "waiting_approval":
@@ -350,6 +419,91 @@ def _run(client: MachBoostClient, args: argparse.Namespace, output: TextIO) -> i
         return 0
     print(printable(run["result"] or run["error"] or run["state"]), file=output)
     return 0 if run["state"] == "succeeded" else 1
+
+
+def _chat(client: MachBoostClient, args: argparse.Namespace, output: TextIO) -> int:
+    bot = _find(client, args.bot)
+    overview = client.get("/api/bots")
+    if overview["paused"]:
+        print("all bots are paused, so replies wait for `machboost bot resume`", file=output)
+    elif not overview["running"]:
+        print("bots are not running on this server, so replies may not arrive", file=output)
+    print(CHAT_HELP, file=output)
+    while True:
+        try:
+            text = input("you> ").strip()
+        except EOFError:
+            print("", file=output)
+            return 0
+        if not text:
+            continue
+        if text in {"/exit", "/bye", "/quit"}:
+            return 0
+        if text == "/clear":
+            client.post("/api/bots/messages/clear", {"bot_id": bot["id"]})
+            print("conversation cleared", file=output)
+            continue
+        try:
+            sent = client.post("/api/bots/message", {"bot_id": bot["id"], "content": text})
+            run = _answer(client, bot["id"], sent["message"], output)
+        except MachBoostAPIError as exc:
+            print(printable(f"error: {exc}"), file=output)
+            continue
+        reply = run["result"] or f"[{run['error'] or run['state']}]"
+        print(printable(f"{bot['name']}> {reply}"), file=output)
+
+
+def _answer(
+    client: MachBoostClient, bot_id: str, message: dict[str, Any], output: TextIO
+) -> dict[str, Any]:
+    """Wait for the run that answers a message, asking about approvals on the way."""
+    run_id = message["run_id"]
+    skipped: set[str] = set()
+    try:
+        while run_id is None:
+            time.sleep(CHAT_POLL_SECONDS)
+            query = urlencode({"bot_id": bot_id})
+            stored = client.get(f"/api/bots/messages?{query}")["messages"]
+            found = next((item for item in stored if item["id"] == message["id"]), None)
+            if found is None:
+                raise MachBoostAPIError("the message was cleared before it was answered")
+            run_id = found["run_id"]
+        while True:
+            run = client.get(f"/api/bots/runs/{run_id}")["run"]
+            if run["state"] not in ACTIVE_STATES:
+                return run
+            if run["state"] in ("waiting_approval", "waiting_bot"):
+                _offer_approvals(client, run_id, skipped, output)
+            time.sleep(CHAT_POLL_SECONDS)
+    except KeyboardInterrupt:
+        if run_id is None:
+            return {"result": None, "error": "still waiting; the reply will be saved"}
+        client.post("/api/bots/cancel", {"run_id": run_id})
+        return {"result": None, "error": "stopped"}
+
+
+def _offer_approvals(
+    client: MachBoostClient, run_id: str, skipped: set[str], output: TextIO
+) -> None:
+    for approval in client.get("/api/bots/approvals")["approvals"]:
+        if approval["id"] in skipped or not _belongs(client, approval["run_id"], run_id):
+            continue
+        _print_approval(approval, output)
+        answer = input("Allow this call once? [y/n, Enter to decide later] ").strip().lower()
+        if answer in {"y", "yes"}:
+            _resolve(client, approval, "approve", output)
+        elif answer in {"n", "no"}:
+            _resolve(client, approval, "deny", output)
+        else:
+            skipped.add(approval["id"])
+            print("still waiting; press Ctrl-C to stop the reply", file=output)
+
+
+def _belongs(client: MachBoostClient, run_id: Optional[str], root: str) -> bool:
+    """Whether a run is part of the work started by root, perhaps by a teammate."""
+    while run_id is not None and run_id != root:
+        run_id = client.get(f"/api/bots/runs/{run_id}")["run"]["parent_run_id"]
+    return run_id == root
 
 
 def _runs(client: MachBoostClient, args: argparse.Namespace, output: TextIO) -> int:
