@@ -329,6 +329,20 @@ combining private files with tools that run without asking. By default bots wait
 while you chat; `machboost bot settings inference_policy=shared` changes that.
 The app has the same controls under **Bots**.
 
+Talk with a bot, let it ask other bots, or let it read public web pages:
+
+```sh
+machboost bot chat "Project brief"
+machboost bot set "Project brief" --teammate "Issue triage" --web ask --no-notify
+```
+
+Each bot keeps one conversation. Messages sent while it works are answered next.
+A teammate answers with its own access, never the asker's, and bots treat each
+other's messages as untrusted. `--web ask` shows you each address first; `allow`
+does not. Pages are fetched without cookies or sign-in, and only from public
+addresses. MachBoost warns when a bot could combine web pages with private data,
+because a malicious page might trick it into leaking that data in an address.
+
 Inside chat, `Ctrl-C` stops only the current reply and `Ctrl-D` unloads the current model and exits. `/bye` exits while preserving the five-minute idle window. Use `--keep-alive forever` only when indefinite residency is intentional.
 
 ### Muse Glimmer 30B MLX
