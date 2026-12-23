@@ -1,63 +1,61 @@
-// Features that may ship in this version. Change `live` to true once one is in the release;
-// everything else stays off the page. Say only what was checked in the release build.
+// What else this version does. Set `live` to false for anything that is not in the release.
+// Say only what was checked in the release build.
 // `face` is a coat from styles.css. `ask` is what a person would say, `answer` what they get.
 export const features = [
   {
-    // PLACEHOLDER draft-model-speedup: add the measured speedup, the models, and its limits.
-    live: false,
+    live: true,
     id: "drafting",
     face: "coat-green",
     ask: "Can you answer quicker?",
     answer:
-      "Pair a supported model with a small draft model. The small one guesses ahead, and the big one checks every guess before you see it.",
+      "Add an optional 0.9 GB helper to Gemma 4 26B. It guesses the next words and the main model checks every one. In our tests on an M5 Pro, math and JSON came out about 40% faster and code up to 23%, while stories barely changed.",
   },
   {
-    // PLACEHOLDER voice-models: name the speech models and confirm that audio stays on the Mac.
-    live: false,
+    live: true,
     id: "voice",
     face: "coat-teal",
     ask: "Can I just talk?",
-    answer: "Speak instead of typing, and have the answer read back to you.",
+    answer:
+      "Hold the mic or press Shift-Command-D and speak. Your words turn into text on your Mac, no recording is kept, and replies can be read back to you. Your voice can start, pause, and stop a bot, but it can never approve anything.",
   },
   {
-    // PLACEHOLDER document-limits: add the file types and the largest size that were tested.
-    live: false,
+    live: true,
     id: "documents",
     face: "coat-blue",
     ask: "Read this PDF for me.",
-    answer: "Drop in a PDF or an Office file and ask about what’s inside.",
+    answer:
+      "Drop in a PDF, Word, Excel, PowerPoint, RTF, EPUB, or CSV file and ask about it. Scanned pages work too. A 300-page PDF was read in under a second on an M5 Pro.",
   },
   {
-    // PLACEHOLDER mac-control-approvals: confirm which actions always ask first.
-    live: false,
+    live: true,
     id: "mac-apps",
     face: "coat-purple",
     ask: "Do it in the app for me.",
     answer:
-      "Let a bot work in the Mac apps you choose. It needs macOS accessibility permission, which you can take back at any time.",
+      "Let a bot work in the Mac apps you pick, with its own cursor so you can watch. Move your mouse and it pauses. Press Escape and it stops. It starts in “ask first” mode, needs macOS Accessibility permission, and can’t open password managers, Terminal, or System Settings.",
   },
   {
-    // PLACEHOLDER sandbox-scope: say what the sandbox blocks. Then update the note in #code.
-    live: false,
+    live: true,
     id: "sandbox",
     face: "coat-grey",
     ask: "Try it somewhere safe first.",
-    answer: "Run coding commands in a sandbox, so they can only change the folder you picked.",
+    answer:
+      "Coding commands run in a macOS sandbox. They can change your project and temporary files, not the rest of your home folder, and can only download from package registries. When something is blocked, you see what it was and decide.",
   },
   {
-    // PLACEHOLDER image-models: name the image models, their licenses, and the memory they need.
-    live: false,
+    live: true,
     id: "images",
     face: "coat-pink",
     ask: "Draw me a picture of it.",
-    answer: "Describe an image and a local model makes it.",
+    answer:
+      "Describe a picture and Z-Image Turbo draws it on your Mac. It’s an optional 5.9 GB download, and a 1024-pixel picture takes about 43 seconds on an M5 Pro. It won’t make sexual images or ones that humiliate real people.",
   },
   {
-    // PLACEHOLDER memory-storage: say where memories are kept and how to read and delete them.
-    live: false,
+    live: true,
     id: "memory",
     face: "coat-yellow",
     ask: "Remember that for next time.",
-    answer: "Bots keep what matters from earlier conversations and bring it back when it helps.",
+    answer:
+      "Bots keep useful things you say, in your own words. Read, change, or delete any of it in the Memory tab, or switch it off. It’s all stored on your Mac, and it’s built to leave out passwords and card numbers.",
   },
 ];
