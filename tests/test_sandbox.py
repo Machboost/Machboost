@@ -21,7 +21,7 @@ from machboost.sandbox_cli import ask_about_blocked, sandbox_command
 from machboost.sandbox_grants import FileGrants
 from machboost.sandbox_policy import NONE, Policy, Rule, build_policy, git_folders
 from machboost.sandbox_proxy import SiteProxy, hello_site
-from machboost.sandbox_seatbelt import OWN_PORTS, SANDBOX_EXEC, Seatbelt, build_profile
+from machboost.sandbox_seatbelt import APPLE_GIT, OWN_PORTS, SANDBOX_EXEC, Seatbelt, build_profile, git_program
 
 SECRET = "secret-canary"
 GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com"]
@@ -254,6 +254,16 @@ class GitTests(Sandboxed):
         self.addCleanup(workspace.close)
         self.assertIn("status:", workspace.git_diff())
         self.assertFalse(flag.exists())
+
+    def test_changes_are_found_with_the_git_of_apple(self):
+        (self.root / "new").write_text("1\n")
+        self.addCleanup(git_program.cache_clear)
+        git_program.cache_clear()
+        with mock.patch.dict(os.environ, {"PATH": "/usr/bin:/bin"}):
+            self.assertNotEqual(git_program(), APPLE_GIT)
+            workspace = CodingWorkspace(self.root)
+            self.addCleanup(workspace.close)
+            self.assertIn("?? new", workspace.git_diff())
 
 
 class NetworkTests(Sandboxed):
