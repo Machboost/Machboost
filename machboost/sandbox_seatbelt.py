@@ -332,7 +332,8 @@ class Seatbelt:
             READ: os.path.normpath(access.target) == access.target,
             WRITE: os.path.normpath(access.target) == access.target,
         }.get(access.kind, False)
-        if not valid or self._policy is None or not self._policy.allowable(access):
+        policy = self._policy or build_policy(self.root, writable=(), own_folders=self._own_folders())
+        if not valid or not policy.allowable(access):
             raise SandboxError(f"The sandbox cannot open this on its own: {access.title}")
         if for_project:
             self.grants.add(str(self.root), access)
