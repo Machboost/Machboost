@@ -1935,6 +1935,8 @@ struct ChatView: View {
             repeatable: (coding?.toolbox.repeatableTools ?? []).union(["search_mcp_tools"])
         )
         var loops = 0
+        var nudges = 0
+        var acted = false
         var forceFinalResponse = false
         let usesExtensionTools = extensionToolsEnabled
             && appState.mcpServers.contains { $0.enabled }
@@ -2131,11 +2133,23 @@ struct ChatView: View {
                     "The model ended without producing a visible answer after one automatic retry."
                 )
             }
+            if codingActive, permissionMode != .plan, !forceFinalResponse, roundToolCalls.isEmpty,
+               nudges < CodingTurn.maximumNudges,
+               CodingTurn.announcesWork(roundContent, acted: acted) {
+                nudges += 1
+                transcript.append(APIChatMessage(role: MessageRole.assistant.rawValue, content: roundContent))
+                transcript.appendUserText(CodingTurn.nudge)
+                // Keeps this reply apart from the one that follows it.
+                assistant.content = assistantContentPrefix + roundContent + "\n\n"
+                timeline.appendText("\n\n", kind: .content)
+                continue
+            }
             guard
                 toolsActive,
                 !forceFinalResponse,
                 !roundToolCalls.isEmpty
             else { return }
+            nudges = 0
 
             transcript.append(
                 APIChatMessage(
@@ -2240,6 +2254,7 @@ struct ChatView: View {
                         )
                         show()
                         if toolName == "run_command" || !activities[activityIndex].fileChanges.isEmpty {
+                            acted = acted || activities[activityIndex].state == .succeeded
                             refreshWorkspaceChanges()
                         }
                     }
