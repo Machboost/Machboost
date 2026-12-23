@@ -4,62 +4,55 @@ import SwiftUI
 
 /// A bot's conversation, with its history, settings, and a browser alongside.
 struct BotConversationView: View {
-    private enum Section: String, CaseIterable {
-        case chat = "Chat"
-        case runs = "Runs"
-        case notes = "Notes"
-        case about = "About"
-    }
-
-    /// Below this width the browser takes over instead of squeezing the conversation.
-    private static let sideBySideWidth: CGFloat = 820
-    private static let singleRowHeaderWidth: CGFloat = 700
     private static let idleRefresh = Duration.seconds(2)
     /// How often a reply in progress grows, and how many times before a full refresh.
     private static let liveRefresh = Duration.milliseconds(150)
     private static let liveRefreshes = 8
 
     @Environment(AppState.self) private var appState
-    @State private var section = Section.chat
-    @State private var showsBrowser = false
+    @State private var panel: BotPanelTab?
+    @State private var browser: BotBrowser?
     @State private var isClearing = false
     let bot: BotSummary
     let showAll: () -> Void
     let edit: () -> Void
     let delete: () -> Void
+    let openModels: () -> Void
 
     private var bots: BotsModel { appState.bots }
-    private var sections: [Section] {
-        bots.hasConversations ? Section.allCases : Section.allCases.filter { $0 != .chat }
+    /// Older servers have no conversations, so their bots show only what they did.
+    private var tabs: [BotPanelTab] {
+        bots.hasConversations ? BotPanelTab.allCases : BotPanelTab.allCases.filter { $0 != .browser }
     }
-    private var shownSection: Section {
-        sections.contains(section) ? section : .runs
+    private var openTab: BotPanelTab? {
+        bots.hasConversations ? panel : panel.flatMap { tabs.contains($0) ? $0 : nil } ?? .runs
     }
 
     var body: some View {
-        GeometryReader { geometry in
-            VStack(spacing: 0) {
-                header(isWide: geometry.size.width >= Self.singleRowHeaderWidth)
-                Divider()
-                HStack(spacing: 0) {
-                    let sideBySide = geometry.size.width >= Self.sideBySideWidth
-                    if !showsBrowser || sideBySide {
-                        content.frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
-                    }
-                    if showsBrowser {
-                        if sideBySide { Divider() }
-                        BotBrowserView(
-                            browser: bots.browsers.browser(for: bot.id),
-                            botName: bot.name,
-                            messageLimit: bots.overview?.settings.maxMessageChars
-                                ?? BotSharedPage.defaultMessageLimit,
-                            share: share,
-                            close: { showsBrowser = false }
-                        )
-                        .frame(maxWidth: sideBySide ? geometry.size.width * 0.46 : .infinity)
-                    }
+        BotSplit(showsSide: openTab != nil) {
+            ZStack(alignment: .top) {
+                if bots.hasConversations {
+                    BotChatView(
+                        bot: bot,
+                        activeRun: activeRun,
+                        openLink: openInBrowser,
+                        send: send,
+                        runNow: runNow,
+                        stop: stop,
+                        change: change,
+                        edit: edit,
+                        openModels: openModels
+                    )
                 }
+                header
             }
+        } side: {
+            BotPanel(
+                tabs: tabs,
+                tab: Binding(get: { openTab ?? .about }, set: { panel = $0 }),
+                close: { panel = nil },
+                page: page
+            )
         }
         .background(AppStyle.canvas)
         .task(id: activeRun?.id) { await follow() }
@@ -86,57 +79,63 @@ struct BotConversationView: View {
 
     // MARK: Header
 
-    private func header(isWide: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 10) {
-                Button(action: showAll) {
-                    Image(systemName: "chevron.left")
-                }
-                .buttonStyle(AppIconButtonStyle())
-                .accessibilityLabel("All bots")
-                .help("All bots")
-                BotAvatar(bot: bot, size: 34)
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 7) {
+    /// Floats over the conversation, which fades out beneath it.
+    private var header: some View {
+        HStack(spacing: 6) {
+            Color.clear.frame(width: 66, height: 1)
+            Spacer(minLength: 0)
+            Button { toggle(.about) } label: {
+                HStack(spacing: 9) {
+                    BotAvatar(bot: bot, size: 28, mood: mood)
+                    VStack(alignment: .leading, spacing: 0) {
                         Text(bot.name)
-                            .font(.system(size: 14, weight: .semibold))
+                            .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(AppStyle.ink)
-                            .lineLimit(1)
-                            .accessibilityAddTraits(.isHeader)
-                        AppBadge("Bot", symbol: "sparkles", color: AppStyle.accent)
-                            .fixedSize()
+                        Text(subtitle)
+                            .font(.system(size: 11))
+                            .foregroundStyle(activeRun?.state == .waitingApproval ? AppStyle.amber : AppStyle.inkMuted)
                     }
-                    Text(subtitle)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(AppStyle.inkMuted)
-                        .lineLimit(1)
+                    .lineLimit(1)
                 }
-                Spacer(minLength: 8)
-                if isWide { sectionPicker }
+                .padding(.leading, 6)
+                .padding(.trailing, 16)
+                .padding(.vertical, 5)
+                .background(AppStyle.surface, in: Capsule())
+                .overlay(Capsule().strokeBorder(AppStyle.line, lineWidth: 1))
+                .shadow(color: .black.opacity(0.06), radius: 12, y: 4)
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(bot.name), \(subtitle)")
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityIdentifier("bot-header")
+            .help("See what \(bot.name) does and can use")
+            Spacer(minLength: 0)
+            HStack(spacing: 2) {
                 if bots.hasConversations {
-                    Button(action: toggleBrowser) {
-                        Image(systemName: "globe")
+                    Button { toggle(panel == nil ? .browser : panel ?? .browser) } label: {
+                        Image(systemName: "sidebar.right")
                     }
-                    .buttonStyle(AppIconButtonStyle(selected: showsBrowser))
-                    .accessibilityLabel(showsBrowser ? "Close browser" : "Open browser")
-                    .help(showsBrowser ? "Close browser" : "Open a browser beside this conversation")
-                    .accessibilityIdentifier("toggle-browser")
+                    .buttonStyle(AppIconButtonStyle(selected: panel != nil))
+                    .accessibilityLabel(panel == nil ? "Open side panel" : "Close side panel")
+                    .help(panel == nil ? "Open the browser, runs, notes, and settings" : "Close side panel")
+                    .accessibilityIdentifier("toggle-panel")
                 }
                 menu
             }
-            if !isWide { sectionPicker }
+            .frame(width: 66, alignment: .trailing)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 11)
-    }
-
-    private var sectionPicker: some View {
-        AppSegmentedPicker(
-            "Bot view",
-            selection: Binding(get: { shownSection }, set: { section = $0 }),
-            options: sections.map { .init(value: $0, title: $0.rawValue) }
-        )
-        .frame(maxWidth: 300)
+        .padding(.horizontal, 14)
+        .padding(.top, 6)
+        .padding(.bottom, 18)
+        .background {
+            LinearGradient(
+                stops: [.init(color: AppStyle.canvas, location: 0.45), .init(color: AppStyle.canvas.opacity(0), location: 1)],
+                startPoint: .top, endPoint: .bottom
+            )
+            .ignoresSafeArea(edges: .top)
+            .allowsHitTesting(false)
+        }
     }
 
     private var menu: some View {
@@ -147,6 +146,7 @@ struct BotConversationView: View {
                 Button("Run its task now", action: runNow)
             }
             Button("Edit…", action: edit)
+            Button("All bots", action: showAll)
             Divider()
             if bots.hasConversations {
                 Button("Clear conversation…", role: .destructive) { isClearing = true }
@@ -163,54 +163,72 @@ struct BotConversationView: View {
         .accessibilityLabel("More actions for \(bot.name)")
     }
 
+    private var mood: BotMood {
+        BotMood(BotPresence(bot: bot, isPaused: isPaused))
+    }
+
     private var subtitle: String {
         if let run = activeRun {
             switch run.state {
             case .waitingApproval: return "Needs your approval"
             case .waitingBot: return "Asking a teammate"
-            case .queued: return isPaused ? "Paused" : "Waiting to start"
+            case .queued: return isPaused ? "Paused" : "About to start"
             default: return run.trigger == "teammate" ? "Helping a teammate" : "Working"
             }
         }
-        if bot.schedule.kind == .manual { return "Runs when you ask" }
+        if isPaused { return "Paused" }
+        if bot.schedule.kind == .manual { return "Ready" }
         let schedule = BotFormat.schedule(bot.schedule)
         return bot.enabled ? schedule : "\(schedule) · schedule off"
     }
 
-    // MARK: Content
+    // MARK: Panel
 
     @ViewBuilder
-    private var content: some View {
-        switch shownSection {
-        case .chat:
-            BotChatView(
-                bot: bot,
-                activeRun: activeRun,
-                openLink: { url in showBrowser().open(url) },
-                send: send,
-                runNow: runNow,
-                stop: stop,
-                change: change,
-                edit: edit
-            )
-        case .runs: page { BotRunsView(bot: bot) }
-        case .notes: page { BotNotesView(bot: bot) }
-        case .about: page { BotAboutView(bot: bot, edit: edit) }
+    private func page(_ tab: BotPanelTab) -> some View {
+        switch tab {
+        case .browser:
+            if let browser {
+                BotBrowserView(
+                    browser: browser,
+                    botName: bot.name,
+                    messageLimit: bots.overview?.settings.maxMessageChars ?? BotSharedPage.defaultMessageLimit,
+                    share: send,
+                    close: { panel = nil }
+                )
+            } else {
+                Color.clear.onAppear { browser = BotBrowser() }
+            }
+        case .runs: scroll { BotRunsView(bot: bot) }
+        case .notes: scroll { BotNotesView(bot: bot) }
+        case .about: scroll { BotAboutView(bot: bot, edit: edit) }
         }
     }
 
-    private func page(@ViewBuilder _ view: () -> some View) -> some View {
+    private func scroll(@ViewBuilder _ view: () -> some View) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                ForEach(bots.approvals.filter { $0.call.botID == bot.id }) {
-                    BotApprovalCard(approval: $0)
+                if !bots.hasConversations {
+                    ForEach(bots.approvals.filter { $0.call.botID == bot.id }) {
+                        BotApprovalCard(approval: $0)
+                    }
                 }
                 view()
             }
-            .padding(24)
-            .frame(maxWidth: 900, alignment: .leading)
-            .frame(maxWidth: .infinity)
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+
+    private func toggle(_ tab: BotPanelTab) {
+        withAnimation(.snappy(duration: 0.24)) { panel = panel == tab ? nil : tab }
+    }
+
+    private func openInBrowser(_ url: URL) {
+        let current = browser ?? BotBrowser()
+        browser = current
+        current.open(url)
+        panel = .browser
     }
 
     // MARK: Actions
@@ -254,12 +272,6 @@ struct BotConversationView: View {
         await attempt { try await bots.send(text, to: bot.id, using: appState.api) }
     }
 
-    private func share(_ message: String) async -> Bool {
-        let sent = await send(message)
-        if sent { section = .chat }
-        return sent
-    }
-
     private func runNow() {
         Task {
             await appState.performBotAction { try await $0.runBot(id: bot.id) }
@@ -285,33 +297,26 @@ struct BotConversationView: View {
         }
     }
 
-    private func toggleBrowser() {
-        if showsBrowser { showsBrowser = false } else { _ = showBrowser() }
-    }
-
-    /// Created on first use, so conversations without browsing never start WebKit.
-    private func showBrowser() -> BotBrowser {
-        showsBrowser = true
-        return bots.browsers.browser(for: bot.id)
-    }
-
 #if DEBUG
     private func openUITestScreen() {
         switch UITestBotFixture.screen {
-        case "runs": section = .runs
-        case "notes": section = .notes
-        case "about": section = .about
-        case "browser-empty": _ = showBrowser()
-        case "browser", "share": showBrowser().open(address: "example.com/import-retries")
+        case "runs": panel = .runs
+        case "notes": panel = .notes
+        case "about": panel = .about
+        case "browser-empty": panel = .browser
+        case "browser", "share":
+            if let url = BotBrowserAddress.url(from: "example.com/import-retries") { openInBrowser(url) }
         default: break
         }
     }
 #endif
 }
 
-/// The messages and composer, in the same visual language as a regular chat.
+/// The messages and the message box.
 private struct BotChatView: View {
     private static let bottomAnchor = "bot-chat-bottom"
+    /// Room for the header that floats above the first message.
+    private static let headerHeight: CGFloat = 56
 
     @Environment(AppState.self) private var appState
     @State private var draft = ""
@@ -325,6 +330,7 @@ private struct BotChatView: View {
     let stop: (BotRun) -> Void
     let change: ((inout BotDraft) -> Void) -> Void
     let edit: () -> Void
+    let openModels: () -> Void
 
     private var bots: BotsModel { appState.bots }
     private var messages: [BotMessage]? { bots.messages[bot.id] }
@@ -372,7 +378,8 @@ private struct BotChatView: View {
                     }
                     Color.clear.frame(height: 1).id(Self.bottomAnchor)
                 }
-                .padding(.vertical, 10)
+                .padding(.top, Self.headerHeight)
+                .padding(.bottom, 10)
             }
             .defaultScrollAnchor(messages?.isEmpty == false ? .bottom : .top)
             .task(id: scrollSignal) {
@@ -387,13 +394,16 @@ private struct BotChatView: View {
     }
 
     private func timeline(_ messages: [BotMessage]) -> some View {
-        ForEach(BotTimelineItem.items(messages: messages, runs: bots.runs[bot.id] ?? [])) { item in
-            switch item {
+        ForEach(BotTimelineEntry.entries(BotTimelineItem.items(messages: messages, runs: bots.runs[bot.id] ?? []))) { entry in
+            if let day = entry.opensDay { BotDayLabel(date: day) }
+            switch entry.item {
             case let .message(message):
                 BotMessageRow(
                     bot: bot,
                     message: message,
                     recipient: BotTimelineItem.recipient(of: message, in: messages),
+                    joinsAbove: entry.joinsAbove,
+                    joinsBelow: entry.joinsBelow,
                     openLink: openLink
                 )
             case let .activity(run):
@@ -419,41 +429,30 @@ private struct BotChatView: View {
     private var liveText: String { activeRun.map { bots.liveText(runID: $0.id) } ?? "" }
 
     private var empty: some View {
-        VStack(spacing: 18) {
-            BotAvatar(bot: bot, size: 60)
-            VStack(spacing: 8) {
+        VStack(spacing: 16) {
+            BotFace(name: bot.name, size: 84)
+            VStack(spacing: 6) {
                 Text("Talk to \(bot.name)")
-                    .font(AppStyle.display(26))
-                    .kerning(-0.6)
+                    .font(.system(size: 22, weight: .semibold))
+                    .kerning(-0.4)
                     .foregroundStyle(AppStyle.ink)
                     .multilineTextAlignment(.center)
                 Text(bot.instructions)
                     .font(.system(size: 13))
                     .foregroundStyle(AppStyle.inkMuted)
                     .multilineTextAlignment(.center)
-                    .lineLimit(3)
-                    .frame(maxWidth: 440)
+                    .lineLimit(2)
+                    .frame(maxWidth: 400)
             }
-            AppFlowLayout {
+            HStack(spacing: 8) {
                 // Without a schedule, a bot is for talking to and its task means little.
                 if bot.schedule.kind != .manual { Button("Run its task now", action: runNow) }
-                Button("Ask what it can do") {
-                    draft = "What can you help me with?"
-                    composerIsFocused = true
-                }
+                Button("What can you do?") { Task { _ = await send("What can you help me with?") } }
             }
-            .fixedSize()
-            Text(
-                bot.schedule.kind == .manual
-                    ? "It remembers this conversation."
-                    : "It remembers this conversation, and its replies to scheduled runs appear here too."
-            )
-                .font(.system(size: 12))
-                .foregroundStyle(AppStyle.inkMuted)
-                .multilineTextAlignment(.center)
         }
         .padding(28)
-        .frame(maxWidth: .infinity, minHeight: 320)
+        .frame(maxWidth: .infinity)
+        .containerRelativeFrame(.vertical) { height, _ in max(320, height - Self.headerHeight - 40) }
     }
 
     /// Shown before the first message only, so that it does not nag.
@@ -489,24 +488,26 @@ private struct BotChatView: View {
 
     private var composer: some View {
         BotComposer(
-            placeholder: "Message \(bot.name)",
+            placeholder: isBusy ? "Add a message. It answers after this." : "Message \(bot.name)",
             text: $draft,
             isFocused: $composerIsFocused,
             canSend: canSend,
             submit: submit
         ) {
             BotAccessMenu(
-                summary: isBusy ? "You can write now. It answers after this run." : BotFormat.access(bot),
-                isRisky: isRisky,
                 fileRoot: bot.fileRoot,
                 web: bot.web ?? .off,
+                tools: bot.grants.count,
+                teammates: bot.teammates?.count ?? 0,
+                isRisky: isRisky,
                 setFileRoot: { root in change { $0.fileRoot = root } },
                 setWeb: { web in change { $0.web = web } }
             ) {
                 Divider()
-                Button("Schedule, teammates, and more…", action: edit)
+                Button("Schedule, tools, and teammates…", action: edit)
             }
         } trailing: {
+            BotModelButton(selection: bot.model, select: { model in change { $0.model = model } }, openModels: openModels)
             if let activeRun {
                 BotRoundButton(title: "Stop \(bot.name)", symbol: "stop.fill", filled: false) { stop(activeRun) }
                     .keyboardShortcut(.escape, modifiers: [])

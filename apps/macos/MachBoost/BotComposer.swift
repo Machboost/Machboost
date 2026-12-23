@@ -1,14 +1,16 @@
 import MachBoostDaemonClient
 import SwiftUI
 
-/// The message box for bots, with room for what a bot can use and for its actions.
-struct BotComposer<Accessory: View, Trailing: View>: View {
+/// The message box for bots. What a bot can use sits on the left, how it thinks on the right.
+struct BotComposer<Leading: View, Trailing: View>: View {
+    private static var corner: CGFloat { 22 }
+
     let placeholder: String
     @Binding var text: String
     var isFocused: FocusState<Bool>.Binding
     let canSend: Bool
     let submit: () -> Void
-    @ViewBuilder let accessory: Accessory
+    @ViewBuilder let leading: Leading
     @ViewBuilder let trailing: Trailing
 
     var body: some View {
@@ -16,55 +18,34 @@ struct BotComposer<Accessory: View, Trailing: View>: View {
             TextField(placeholder, text: $text, axis: .vertical)
                 .focused(isFocused)
                 .textFieldStyle(.plain)
-                .font(AppStyle.prose)
-                .lineLimit(1 ... 8)
-                .padding(.horizontal, 16)
-                .padding(.top, 14)
-                .padding(.bottom, 10)
+                .font(.system(size: 14.5))
+                .lineLimit(1 ... 10)
+                .padding(.horizontal, 18)
+                .padding(.top, 16)
+                .padding(.bottom, 12)
                 .onSubmit(submit)
                 .accessibilityIdentifier("bot-composer")
-            HStack(spacing: 14) {
-                accessory
-                Spacer(minLength: 0)
-                HStack(spacing: 8) {
-                    trailing
-                    BotRoundButton(title: "Send message", symbol: "arrow.up", filled: true, action: submit)
-                        .opacity(canSend ? 1 : 0.3)
-                        .disabled(!canSend)
-                        .keyboardShortcut(.return, modifiers: .command)
-                }
+            HStack(spacing: 6) {
+                leading
+                Spacer(minLength: 4)
+                trailing
+                BotRoundButton(title: "Send message", symbol: "arrow.up", filled: true, action: submit)
+                    .opacity(canSend ? 1 : 0.35)
+                    .disabled(!canSend)
+                    .keyboardShortcut(.return, modifiers: .command)
             }
-            .padding(.leading, 16)
-            .padding(.trailing, 10)
+            .padding(.horizontal, 10)
             .padding(.bottom, 10)
         }
-        .background(AppStyle.surface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .background(AppStyle.surface, in: RoundedRectangle(cornerRadius: Self.corner, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .strokeBorder(isFocused.wrappedValue ? AppStyle.inkFaint : AppStyle.line, lineWidth: 1)
+            RoundedRectangle(cornerRadius: Self.corner, style: .continuous)
+                .strokeBorder(isFocused.wrappedValue ? AppStyle.brand.opacity(0.4) : AppStyle.line, lineWidth: 1)
         }
-        .shadow(color: .black.opacity(0.06), radius: 18, x: 0, y: 6)
-        .padding(.horizontal, 22)
-        .padding(.top, 10)
-        .padding(.bottom, 18)
-        .frame(maxWidth: 900)
-        .frame(maxWidth: .infinity)
-    }
-}
-
-extension BotComposer where Trailing == EmptyView {
-    init(
-        placeholder: String,
-        text: Binding<String>,
-        isFocused: FocusState<Bool>.Binding,
-        canSend: Bool,
-        submit: @escaping () -> Void,
-        @ViewBuilder accessory: () -> Accessory
-    ) {
-        self.init(
-            placeholder: placeholder, text: text, isFocused: isFocused,
-            canSend: canSend, submit: submit, accessory: accessory, trailing: { EmptyView() }
-        )
+        .shadow(color: .black.opacity(0.07), radius: 20, x: 0, y: 8)
+        .modifier(BotColumn())
+        .padding(.top, 8)
+        .padding(.bottom, 16)
     }
 }
 
@@ -78,10 +59,9 @@ struct BotRoundButton: View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: filled ? 13 : 11, weight: .bold))
-                .foregroundStyle(filled ? AppStyle.onGraphite : AppStyle.ink)
+                .foregroundStyle(filled ? AppStyle.onBrand : AppStyle.ink)
                 .frame(width: 32, height: 32)
-                .background(filled ? AppStyle.graphite : AppStyle.inset, in: Circle())
-                .overlay(Circle().strokeBorder(filled ? .clear : AppStyle.line, lineWidth: 1))
+                .background(filled ? AppStyle.brand : AppStyle.inset, in: Circle())
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
@@ -90,45 +70,76 @@ struct BotRoundButton: View {
     }
 }
 
-/// A quiet control in the message box.
-struct BotComposerLabel: View {
-    let text: String
+/// A small control in the message box.
+struct BotComposerPill: View {
+    @State private var isHovered = false
+    var text = ""
     let symbol: String
-    let isWarning: Bool
-
-    init(_ text: String, symbol: String, isWarning: Bool = false) {
-        self.text = text
-        self.symbol = symbol
-        self.isWarning = isWarning
-    }
+    var isWarning = false
+    var showsArrow = false
 
     var body: some View {
         HStack(spacing: 5) {
             Image(systemName: symbol)
+                .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(isWarning ? AppStyle.amber : AppStyle.inkMuted)
-            Text(text)
-                .foregroundStyle(AppStyle.inkMuted)
-                .lineLimit(1)
-            Image(systemName: "chevron.down")
-                .font(.system(size: 7, weight: .bold))
-                .foregroundStyle(AppStyle.inkFaint)
+            if !text.isEmpty { Text(text).lineLimit(1) }
+            if showsArrow {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 7, weight: .bold))
+                    .foregroundStyle(AppStyle.inkFaint)
+            }
         }
-        .font(.system(size: 11.5))
-        .contentShape(Rectangle())
+        .font(.system(size: 12, weight: .medium))
+        .foregroundStyle(AppStyle.ink)
+        .padding(.horizontal, text.isEmpty ? 0 : 11)
+        .frame(minWidth: 32, minHeight: 32)
+        .background(isHovered ? AppStyle.hover : AppStyle.inset, in: Capsule())
+        .contentShape(Capsule())
+        .onHover { isHovered = $0 }
     }
 }
 
 /// Gives a bot a folder or web pages without leaving the conversation.
 struct BotAccessMenu<More: View>: View {
-    let summary: String
-    let isRisky: Bool
     let fileRoot: String?
     let web: BotWebAccess
+    var tools = 0
+    var teammates = 0
+    var isRisky = false
     let setFileRoot: (String?) -> Void
     let setWeb: (BotWebAccess) -> Void
     @ViewBuilder let more: More
 
     var body: some View {
+        menu { BotComposerPill(symbol: "plus") }
+            .accessibilityLabel("What this bot can use")
+            .accessibilityValue(summary)
+            .accessibilityIdentifier("bot-access")
+            .help("Choose what this bot can use")
+        ForEach(chips, id: \.text) { chip in
+            menu { BotComposerPill(text: chip.text, symbol: chip.symbol, isWarning: isRisky) }
+                .accessibilityHidden(true)
+                .help(isRisky ? "\(chip.help). This access has a risk." : chip.help)
+        }
+    }
+
+    private var summary: String {
+        BotFormat.access(fileRoot: fileRoot, web: web, tools: tools, teammates: teammates)
+    }
+
+    private var chips: [(text: String, symbol: String, help: String)] {
+        var chips: [(String, String, String)] = []
+        if let fileRoot {
+            chips.append((URL(fileURLWithPath: fileRoot).lastPathComponent, "folder", "Can read \(fileRoot)"))
+        }
+        if web != .off { chips.append(("Web", "globe", BotFormat.web(web))) }
+        if tools > 0 { chips.append(("\(tools)", "puzzlepiece.extension", BotFormat.count(tools, "connected tool"))) }
+        if teammates > 0 { chips.append(("\(teammates) ", "person.2", BotFormat.count(teammates, "teammate"))) }
+        return chips
+    }
+
+    private func menu(@ViewBuilder label: () -> some View) -> some View {
         Menu {
             Section("Folder it can read") {
                 if let fileRoot {
@@ -151,21 +162,114 @@ struct BotAccessMenu<More: View>: View {
             }
             more
         } label: {
-            BotComposerLabel(
-                summary, symbol: isRisky ? "exclamationmark.shield.fill" : "lock.shield", isWarning: isRisky
-            )
+            label()
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
-        .accessibilityLabel("What this bot can use")
-        .accessibilityValue(summary)
-        .accessibilityIdentifier("bot-access")
-        .help(isRisky ? "This access has a risk" : "Choose what this bot can use")
+        .fixedSize()
     }
 
     private func choose() {
         if let folder = BotFolderPanel.choose() { setFileRoot(folder) }
+    }
+}
+
+/// Picks the model a bot runs on, with enough about each to choose well.
+struct BotModelButton: View {
+    @Environment(AppState.self) private var appState
+    @State private var isOpen = false
+    let selection: String
+    let select: (String) -> Void
+    var openModels: (() -> Void)?
+
+    var body: some View {
+        Button { isOpen.toggle() } label: {
+            BotComposerPill(text: current?.displayName ?? (selection.isEmpty ? "No model" : selection), symbol: "cpu", showsArrow: true)
+        }
+        .buttonStyle(.plain)
+        .frame(maxWidth: 200)
+        .fixedSize()
+        .accessibilityLabel("Model")
+        .accessibilityValue(current?.displayName ?? selection)
+        .accessibilityIdentifier("bot-model")
+        .popover(isPresented: $isOpen, arrowEdge: .top) { list }
+    }
+
+    private var current: CatalogModel? { appState.botModels.first { $0.name == selection } }
+
+    private var list: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("On this Mac")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(AppStyle.inkMuted)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+            if appState.botModels.isEmpty {
+                Text("Bots need a downloaded model.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(AppStyle.inkMuted)
+                    .padding(10)
+            }
+            ScrollView {
+                VStack(spacing: 2) {
+                    ForEach(appState.botModels) { model in row(model) }
+                }
+            }
+            .frame(maxHeight: 320)
+            .fixedSize(horizontal: false, vertical: true)
+            if let openModels {
+                Divider().padding(.vertical, 4)
+                Button("Get more models") {
+                    isOpen = false
+                    openModels()
+                }
+                .buttonStyle(.appGhost)
+                .controlSize(.small)
+            }
+        }
+        .padding(8)
+        .frame(width: 290)
+        .background(AppStyle.surface)
+    }
+
+    private func row(_ model: CatalogModel) -> some View {
+        Button {
+            select(model.name)
+            isOpen = false
+        } label: {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(model.displayName)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(AppStyle.ink)
+                        .lineLimit(1)
+                    Text(detail(model))
+                        .font(.system(size: 11))
+                        .foregroundStyle(AppStyle.inkMuted)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                if model.name == selection {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(AppStyle.accent)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(AppRowButtonStyle(selected: model.name == selection))
+        .accessibilityAddTraits(model.name == selection ? .isSelected : [])
+    }
+
+    private func detail(_ model: CatalogModel) -> String {
+        var parts: [String] = []
+        if let size = model.diskSizeGB { parts.append(size.formatted(.number.precision(.fractionLength(0 ... 1))) + " GB") }
+        parts.append(model.toolWarning == nil ? "Good with tools" : "Best for talking")
+        if model.supportsVision { parts.append("Sees images") }
+        return parts.joined(separator: " · ")
     }
 }
 
@@ -174,10 +278,8 @@ struct BotComposerNotice: ViewModifier {
     func body(content: Content) -> some View {
         content
             .padding(.horizontal, 14)
-            .padding(.vertical, 9)
-            .background(AppStyle.inset, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .padding(.horizontal, 22)
-            .frame(maxWidth: 900)
-            .frame(maxWidth: .infinity)
+            .padding(.vertical, 10)
+            .background(AppStyle.inset, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .modifier(BotColumn())
     }
 }

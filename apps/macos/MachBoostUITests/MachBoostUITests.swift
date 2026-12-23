@@ -642,9 +642,9 @@ final class MachBoostUITests: XCTestCase {
 
         // A new bot opens straight into its conversation.
         XCTAssertTrue(app.staticTexts["Talk to Daily practice question"].waitForExistence(timeout: 5))
-        app.buttons["About"].click()
+        openPanel("About", in: app)
         XCTAssertTrue(app.staticTexts["No file access"].waitForExistence(timeout: 5))
-        app.buttons["All bots"].click()
+        app.buttons["manage-bots"].click()
         XCTAssertTrue(app.buttons["bot-Daily practice question"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.staticTexts["Start with an example"].exists)
     }
@@ -668,8 +668,7 @@ final class MachBoostUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Resume bots"].waitForExistence(timeout: 5))
 
         app.buttons["bot-Morning project brief"].click()
-        XCTAssertTrue(app.buttons["All bots"].waitForExistence(timeout: 5))
-        app.buttons["Runs"].click()
+        openPanel("Runs", in: app)
         let run = app.buttons["bot-run_brief"]
         XCTAssertTrue(run.waitForExistence(timeout: 5))
         run.click()
@@ -868,7 +867,7 @@ final class MachBoostUITests: XCTestCase {
         app.buttons["start-bot"].click()
         XCTAssertTrue(app.buttons["save-bot"].waitForExistence(timeout: 5))
         app.buttons["Cancel"].click()
-        XCTAssertFalse(app.buttons["toggle-browser"].exists)
+        XCTAssertFalse(app.buttons["Browser"].exists)
     }
 
     @MainActor
@@ -918,6 +917,8 @@ final class MachBoostUITests: XCTestCase {
             "-machboost.chat.summaryThreshold", "90",
             "-machboost.chat.routeMode", "localOnly",
             "-machboost.inference.mode.v1", "local",
+            "-machboost.sidebar.workspaceCollapsed", "NO",
+            "-machboost.bots.panelShare", "0.46",
         ]
         app.launchEnvironment["MACHBOOST_UI_TESTING"] = "1"
         app.launchEnvironment["MACHBOOST_SOURCE_ROOT"] = repositoryRoot()
@@ -946,6 +947,15 @@ final class MachBoostUITests: XCTestCase {
     @MainActor
     private func focus(_ element: XCUIElement) {
         element.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+    }
+
+    @MainActor
+    private func openPanel(_ tab: String, in app: XCUIApplication) {
+        let toggle = app.buttons["toggle-panel"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        if !app.buttons[tab].exists { toggle.click() }
+        XCTAssertTrue(app.buttons[tab].waitForExistence(timeout: 5))
+        app.buttons[tab].click()
     }
 
     @MainActor

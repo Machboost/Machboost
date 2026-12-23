@@ -362,7 +362,7 @@ enum BotFormat {
         return parts.isEmpty ? "Add a folder or web access" : parts.joined(separator: " · ")
     }
 
-    private static func count(_ value: Int, _ noun: String) -> String {
+    static func count(_ value: Int, _ noun: String) -> String {
         "\(value) \(noun)\(value == 1 ? "" : "s")"
     }
 

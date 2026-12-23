@@ -17,7 +17,7 @@ struct RootView: View {
     @State private var mode = SidebarMode.chats
     /// Where each list was left, so that switching between them loses nothing.
     @State private var lastDestination: [SidebarMode: SidebarDestination] = [:]
-    @AppStorage("machboost.sidebar.workspaceCollapsed") private var isWorkspaceCollapsed = false
+    @AppStorage("machboost.sidebar.workspaceCollapsed") private var isWorkspaceCollapsed = true
     @State private var editingBot: BotEditing?
     @State private var deletingBot: BotSummary?
 
@@ -31,9 +31,9 @@ struct RootView: View {
         } detail: {
             detail
                 .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
-                .background(AppStyle.canvas)
+                .background(AppStyle.canvas.ignoresSafeArea())
                 .appControlStyles()
-                .toolbarBackground(AppStyle.canvas, for: .windowToolbar)
+                .toolbarBackground(.hidden, for: .windowToolbar)
                 .modifier(HiddenWindowTitle())
         }
         .tint(AppStyle.accent)
@@ -112,60 +112,31 @@ struct RootView: View {
         GeometryReader { geometry in
             sidebarContent(isShort: geometry.size.height < Self.shortSidebarHeight)
         }
-        .background(AppStyle.canvas)
+        .background(AppStyle.sidebar.ignoresSafeArea())
     }
 
     private func sidebarContent(isShort: Bool) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 Image(nsImage: NSImage(named: NSImage.applicationIconName) ?? NSImage())
                     .resizable()
                     .scaledToFit()
-                    .frame(width: 30, height: 30)
+                    .frame(width: 24, height: 24)
                     .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("MachBoost")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(AppStyle.ink)
-                    Text("Local AI workspace")
-                        .font(.system(size: 11))
-                        .foregroundStyle(AppStyle.inkMuted)
-                }
+                Text("MachBoost")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(AppStyle.ink)
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 6)
-            .padding(.top, 4)
             .padding(.bottom, 14)
 
             modePicker
-            startButton
-
-            HStack(spacing: 7) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(AppStyle.inkFaint)
-                TextField(mode == .chats ? "Search chats" : "Search bots", text: $search)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 12))
-                if !search.isEmpty {
-                    Button {
-                        search = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(AppStyle.inkFaint)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Clear search")
-                }
-            }
-            .padding(.horizontal, 10)
-            .frame(height: 30)
-            .background(AppStyle.inset, in: RoundedRectangle(cornerRadius: AppStyle.controlRadius, style: .continuous))
-            .padding(.top, 10)
-            .padding(.bottom, 6)
+            searchField
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 2) {
+                    if search.isEmpty { startButton }
                     switch mode {
                     case .chats: chatList
                     case .bots: botList
@@ -179,10 +150,7 @@ struct RootView: View {
                 if isShort || isWorkspaceCollapsed { compactWorkspace(canExpand: !isShort) } else { workspace }
             }
             .padding(.top, 4)
-            .padding(.bottom, 10)
-            .overlay(alignment: .top) {
-                Rectangle().fill(AppStyle.line).frame(height: 1)
-            }
+            .padding(.bottom, 8)
 
             Button {
                 selection = .connections
@@ -206,22 +174,17 @@ struct RootView: View {
                         .font(.system(size: 9, weight: .semibold))
                         .foregroundStyle(AppStyle.inkFaint)
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 11)
-                .background(AppStyle.inset, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 9)
+                .background(AppStyle.inset, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .help("Open connections")
         }
-        .padding(12)
-        .background(AppStyle.sidebar, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(AppStyle.line, lineWidth: 1)
-        }
-        .padding(.horizontal, 8)
-        .padding(.bottom, 8)
+        .padding(.horizontal, 12)
+        .padding(.bottom, 12)
+        .padding(.top, 2)
     }
 
     private var modePicker: some View {
@@ -236,17 +199,51 @@ struct RootView: View {
         .padding(.bottom, 10)
     }
 
+    private var searchField: some View {
+        HStack(spacing: 7) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(AppStyle.inkFaint)
+            TextField(mode == .chats ? "Search chats" : "Search bots", text: $search)
+                .textFieldStyle(.plain)
+                .font(.system(size: 12.5))
+            if !search.isEmpty {
+                Button { search = "" } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(AppStyle.inkFaint)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear search")
+            }
+        }
+        .padding(.horizontal, 8)
+        .frame(height: 28)
+        .padding(.bottom, 4)
+    }
+
+    /// Leads the list, where the thing it makes will appear.
     private var startButton: some View {
         Button {
             if mode == .chats { newConversation() } else { newBot() }
         } label: {
-            Label(mode == .chats ? "New chat" : "New bot", systemImage: "plus")
-                .frame(maxWidth: .infinity)
+            HStack(spacing: 10) {
+                Image(systemName: "plus")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(AppStyle.onBrand)
+                    .frame(width: mode == .bots ? 34 : 24, height: mode == .bots ? 34 : 24)
+                    .background(AppStyle.brand, in: Circle())
+                Text(mode == .chats ? "New chat" : "New bot")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(AppStyle.ink)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, mode == .bots ? 7 : 6)
+            .contentShape(Rectangle())
         }
-        .buttonStyle(.appPrimary)
-        .controlSize(.large)
+        .buttonStyle(AppRowButtonStyle(selected: selection == .newBot && mode == .bots))
         .keyboardShortcut("n", modifiers: .command)
         .disabled(mode == .bots && appState.bots.overview == nil)
+        .accessibilityLabel(mode == .chats ? "New chat" : "New bot")
         .accessibilityIdentifier(mode == .chats ? "new-chat" : "start-bot")
     }
 
@@ -375,9 +372,7 @@ struct RootView: View {
                     Button("Delete…", role: .destructive) { deletingBot = bot }
                 }
             }
-            if filteredBots.isEmpty {
-                sidebarNote(search.isEmpty ? "No bots yet. Press New bot and just start typing." : "No matching bots")
-            }
+            if filteredBots.isEmpty { sidebarNote(search.isEmpty ? "No bots yet" : "No matching bots") }
         }
     }
 
@@ -460,7 +455,8 @@ struct RootView: View {
                     bot: bot,
                     showAll: { selection = .bots },
                     edit: { editingBot = BotEditing(draft: bot.draft) },
-                    delete: { deletingBot = bot }
+                    delete: { deletingBot = bot },
+                    openModels: { selection = .models }
                 )
                 .id(id)
             } else {
@@ -639,6 +635,21 @@ struct RootView: View {
         }
     }
 
+    private static let uiTestReply = """
+    The redirect fails because the session cookie is set **after** the response is sent. Two things to change:
+
+    1. Set the cookie before calling `redirect()`.
+    2. Keep `next` in the query, so people land where they started.
+
+    ```python
+    response = redirect(next_url or "/")
+    response.set_cookie("session", token, httponly=True, samesite="Lax")
+    return response
+    ```
+
+    That also fixes the loop you saw in Safari.
+    """
+
     /// A long history, to check how the sidebar holds up.
     private func seedUITestChats() {
         let environment = ProcessInfo.processInfo.environment
@@ -651,6 +662,11 @@ struct RootView: View {
             chat.updatedAt = .now.addingTimeInterval(-Double(index * index) * 5_400)
             modelContext.insert(chat)
             chat.messages.append(ChatMessage(role: .user, content: chat.title, conversation: chat))
+            if index == 0 {
+                chat.messages.append(ChatMessage(role: .assistant, content: Self.uiTestReply, conversation: chat))
+                chat.messages.append(ChatMessage(role: .user, content: "Can you write the test too?", conversation: chat))
+                if environment["MACHBOOST_UI_TEST_DESTINATION"] == "chat" { selection = .conversation(chat.id) }
+            }
         }
     }
 
@@ -773,7 +789,7 @@ private struct SidebarRow: View {
         .padding(.horizontal, 8)
         .padding(.vertical, showsTile ? 5 : 7)
         .background(
-            selected ? AppStyle.inset : isHovered ? AppStyle.hover.opacity(0.6) : Color.clear,
+            selected ? AppStyle.hover : isHovered ? AppStyle.hover.opacity(0.5) : Color.clear,
             in: RoundedRectangle(cornerRadius: 10, style: .continuous)
         )
         .contentShape(Rectangle())

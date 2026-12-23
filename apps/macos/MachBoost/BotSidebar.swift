@@ -14,7 +14,7 @@ struct BotSidebarRow: View {
     var body: some View {
         Button(action: open) {
             HStack(spacing: 10) {
-                BotAvatar(bot: bot, size: 30, status: status.color)
+                BotAvatar(bot: bot, size: 34, mood: BotMood(status), status: status.dot)
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         Text(bot.name)
@@ -35,11 +35,6 @@ struct BotSidebarRow: View {
                             .foregroundStyle(status.needsAnswer ? AppStyle.amber : AppStyle.inkMuted)
                             .lineLimit(1)
                         Spacer(minLength: 0)
-                        if status.needsAnswer {
-                            Image(systemName: "hand.raised.fill")
-                                .font(.system(size: 10))
-                                .foregroundStyle(AppStyle.amber)
-                        }
                         if isUnread {
                             Circle().fill(AppStyle.coral).frame(width: 7, height: 7)
                         }
@@ -47,10 +42,10 @@ struct BotSidebarRow: View {
                 }
             }
             .padding(.horizontal, 8)
-            .padding(.vertical, 6)
+            .padding(.vertical, 8)
             .background(
-                isSelected ? AppStyle.inset : isHovered ? AppStyle.hover.opacity(0.6) : Color.clear,
-                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                isSelected ? AppStyle.hover : isHovered ? AppStyle.hover.opacity(0.5) : Color.clear,
+                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
             )
             .contentShape(Rectangle())
         }
@@ -109,6 +104,9 @@ enum BotPresence: Equatable {
         case .paused: AppStyle.inkFaint
         }
     }
+
+    /// Shown only when there is news, so that a quiet list stays quiet.
+    var dot: Color? { self == .ready || self == .paused ? nil : color }
 
     var needsAnswer: Bool { self == .needsAnswer }
 }

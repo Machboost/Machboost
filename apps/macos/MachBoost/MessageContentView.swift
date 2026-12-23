@@ -1,7 +1,13 @@
 import AppKit
 import SwiftUI
 
+extension EnvironmentValues {
+    /// Whether message text spans its column, or only takes the width it needs, as in a bubble.
+    @Entry var messageFillsWidth = true
+}
+
 struct MessageContentView: View {
+    @Environment(\.messageFillsWidth) private var fillsWidth
     let content: String
 
     var body: some View {
@@ -15,7 +21,7 @@ struct MessageContentView: View {
                         .font(headingFont(level))
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .frame(maxWidth: fillsWidth ? .infinity : nil, alignment: .leading)
                         .padding(.top, 6)
                 case let .bullet(text):
                     HStack(alignment: .firstTextBaseline, spacing: 9) {
@@ -35,7 +41,7 @@ struct MessageContentView: View {
                 case let .quote(text):
                     HStack(alignment: .top, spacing: 10) {
                         Rectangle()
-                            .fill(Color.teal.opacity(0.5))
+                            .fill(AppStyle.brand.opacity(0.5))
                             .frame(width: 2)
                         prose(text)
                             .foregroundStyle(.secondary)
@@ -45,7 +51,7 @@ struct MessageContentView: View {
                 }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: fillsWidth ? .infinity : nil, alignment: .leading)
     }
 
     private var markdownBlocks: [MarkdownBlock] {
@@ -54,11 +60,11 @@ struct MessageContentView: View {
 
     private func prose(_ text: String) -> some View {
         Text(markdown: text)
-            .font(AppStyle.prose)
+            .font(fillsWidth ? AppStyle.prose : AppStyle.bubble)
             .textSelection(.enabled)
-            .lineSpacing(5)
+            .lineSpacing(fillsWidth ? 5 : 3.5)
             .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: fillsWidth ? .infinity : nil, alignment: .leading)
     }
 
     private func headingFont(_ level: Int) -> Font {

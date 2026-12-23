@@ -9,7 +9,12 @@ from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest.mock import ANY, patch
 
-from machboost.adapters.mlx_vlm import MLXVLMAccelerator, _resolution_scoped_images
+from machboost.adapters.mlx_vlm import (
+    PROMPT_CACHE_IDLE_SECONDS,
+    MLXVLMAccelerator,
+    _resolution_scoped_images,
+    prune_prompt_caches,
+)
 from machboost.vision_auto import VisionImageSignals
 from machboost.vision_policy import ColdVisionDecision
 
@@ -1260,6 +1265,27 @@ class MLXVLMAcceleratorTests(unittest.TestCase):
             self.accelerator.generate(
                 "Describe the image.", images=[str(self.image)], max_tokens=8
             )
+
+
+class PromptCacheLimitTests(unittest.TestCase):
+    def test_all_models_share_one_limit_and_the_oldest_go_first(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            now = 10_000_000.0
+            for name, days in (("oldest", 40), ("older", 20), ("today", 0), ("mine", 50)):
+                block = root / name / "block.safetensors"
+                block.parent.mkdir()
+                block.write_bytes(b"x" * 100)
+                used = now - days * PROMPT_CACHE_IDLE_SECONDS
+                os.utime(block, (used, used))
+            (root / "notes.txt").write_text("kept")
+
+            self.assertEqual(prune_prompt_caches(root, keep="mine", max_bytes=300, now=now), ["oldest"])
+            self.assertEqual(prune_prompt_caches(root, keep="mine", max_bytes=1, now=now), ["older"])
+            self.assertEqual(
+                sorted(item.name for item in root.iterdir()), ["mine", "notes.txt", "today"]
+            )
+            self.assertEqual(prune_prompt_caches(root / "missing", keep="mine", max_bytes=1), [])
 
 
 if __name__ == "__main__":

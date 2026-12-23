@@ -55,6 +55,54 @@ enum BotTimelineItem: Identifiable, Equatable {
     }
 }
 
+/// Where an entry stands among its neighbors, so messages in a row read as one.
+struct BotTimelineEntry: Identifiable {
+    /// A pause this long starts a new block, even from the same sender.
+    private static let blockGap: TimeInterval = 300
+
+    let item: BotTimelineItem
+    let opensDay: Date?
+    let joinsAbove: Bool
+    let joinsBelow: Bool
+    var id: String { item.id }
+
+    static func entries(_ items: [BotTimelineItem], calendar: Calendar = .current) -> [BotTimelineEntry] {
+        var lastDay: Date?
+        return items.indices.map { index in
+            var opensDay: Date?
+            // Steps belong to the reply after them, so the day opens above both.
+            if let date = messageDate(at: index, in: items) {
+                if lastDay.map({ !calendar.isDate($0, inSameDayAs: date) }) ?? true { opensDay = date }
+                lastDay = date
+            }
+            return BotTimelineEntry(
+                item: items[index],
+                opensDay: opensDay,
+                joinsAbove: index > 0 && joins(items[index - 1], items[index], calendar),
+                joinsBelow: index < items.count - 1 && joins(items[index], items[index + 1], calendar)
+            )
+        }
+    }
+
+    private static func messageDate(at index: Int, in items: [BotTimelineItem]) -> Date? {
+        switch items[index] {
+        case let .message(message): return Date(timeIntervalSince1970: message.createdAt)
+        case .activity where index < items.count - 1: return messageDate(at: index + 1, in: items)
+        case .activity, .problem: return nil
+        }
+    }
+
+    private static func joins(_ first: BotTimelineItem, _ second: BotTimelineItem, _ calendar: Calendar) -> Bool {
+        guard case let .message(first) = first, case let .message(second) = second,
+              first.role == second.role, first.sender == second.sender,
+              second.createdAt - first.createdAt < blockGap
+        else { return false }
+        return calendar.isDate(
+            Date(timeIntervalSince1970: first.createdAt), inSameDayAs: Date(timeIntervalSince1970: second.createdAt)
+        )
+    }
+}
+
 /// One tool call in words, with its exact arguments and result kept for inspection.
 struct BotActivity: Identifiable, Equatable {
     enum State {
