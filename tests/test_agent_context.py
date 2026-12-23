@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from machboost import cli
+from machboost.coding_turns import MAX_NUDGES
 from machboost.agent_context import AgentContext, is_context_overflow, shorten_tool_output
 from machboost.client import MachBoostAPIError
 
@@ -217,6 +218,34 @@ class CodingAgentTests(unittest.TestCase):
         client, _, errors = self.run_agent(lambda *_: "Ok.", "hi")
         self.assertIn("Always run make lint.", client.requests[0][0][0]["content"])
         self.assertIn("project instructions: AGENTS.md", errors)
+
+    def test_a_promise_without_a_tool_call_is_followed_up(self):
+        def reply(number, _messages, _options):
+            return {1: "I will create the file now.", 2: command("touch made")}.get(number, "Created it.")
+
+        client, output, _ = self.run_agent(reply, "make a file")
+        self.assertTrue((self.root / "made").exists())
+        self.assertIn("called no tool", client.requests[1][0][-1]["content"])
+        self.assertIn("Created it.", output)
+
+    def test_promises_are_followed_up_only_a_few_times(self):
+        client, _, _ = self.run_agent(lambda *_: "I will do it.", "make a file")
+        self.assertEqual(len(client.requests), 1 + MAX_NUDGES)
+
+    def test_a_reply_that_repeats_itself_is_stopped(self):
+        loop = "Wait, the subtotal is 230 and not 210.\n" * 100
+
+        def reply(number, _messages, _options):
+            return loop if number == 1 else "Done."
+
+        client, output, _ = self.run_agent(reply, "why?")
+        self.assertIn("repeating itself", output)
+        self.assertIn("Done.", output)
+        # One message from the user in a row, as some chat templates require.
+        self.assertEqual([row["role"] for row in client.requests[1][0]], ["system", "user"])
+
+        client, output, _ = self.run_agent(lambda *_: loop, "why?")
+        self.assertEqual(len(client.requests), 3)
 
     def test_compact_command_summarizes_on_request(self):
         def reply(_number, _messages, options):
