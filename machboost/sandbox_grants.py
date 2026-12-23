@@ -19,6 +19,19 @@ def state_home() -> Path:
     return Path(os.environ.get("MACHBOOST_HOME", "~/.machboost")).expanduser()
 
 
+class NoGrants:
+    """For whoever must not benefit from what was allowed for someone else."""
+
+    def list(self, project: str) -> list[Access]:
+        return []
+
+    def add(self, project: str, access: Access) -> None:
+        raise ValueError("nothing can be allowed for good here")
+
+    def clear(self, project: str) -> None:
+        return None
+
+
 class FileGrants:
     """Grants in one file of MachBoost's own folder, which no sandboxed command can reach."""
 
