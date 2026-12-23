@@ -108,7 +108,7 @@ class CodingHost:
                 {"effect": tool.effect, "repeatable": tool.repeatable, "definition": tool.definition()}
                 for tool in TOOLS
             ],
-            "prompt": coding_prompt(self.workspace.root, "{policy}", guidance),
+            "prompt": coding_prompt("{policy}", guidance),
             "guidance": sources,
         }
 
