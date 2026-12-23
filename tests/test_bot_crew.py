@@ -324,7 +324,7 @@ class AccessTests(CrewTestCase):
         text = self.results(run)
         self.assertIn("inside your home", text[0])
         self.assertIn("find_issue", text[1])
-        self.assertIn("ask for a folder", text[2])
+        self.assertIn("which folder", text[2])
         self.assertEqual(run.state, "succeeded")
 
 
