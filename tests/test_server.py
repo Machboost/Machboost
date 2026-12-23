@@ -42,6 +42,11 @@ from machboost.server import (
 )
 from machboost.team import TeamStore
 from machboost.workspace import WorkspaceStore
+from tests.app_files import use_temporary_app_files
+
+
+def setUpModule() -> None:
+    use_temporary_app_files()
 
 
 class ThreadBoundAcceleratorTests(unittest.TestCase):
