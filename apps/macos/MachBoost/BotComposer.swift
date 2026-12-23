@@ -109,6 +109,9 @@ struct BotAccessMenu<More: View>: View {
     var isRisky = false
     let setFileRoot: (String?) -> Void
     let setWeb: (BotWebAccess) -> Void
+    /// Nil on servers whose bots cannot use a browser.
+    var browser: BotBrowserAccess?
+    var setBrowser: (BotBrowserAccess) -> Void = { _ in }
     @ViewBuilder let more: More
 
     var body: some View {
@@ -125,13 +128,16 @@ struct BotAccessMenu<More: View>: View {
     }
 
     private var summary: String {
-        BotFormat.access(fileRoot: fileRoot, web: web, tools: tools, teammates: teammates)
+        BotFormat.access(fileRoot: fileRoot, web: web, tools: tools, teammates: teammates, browser: browser ?? .off)
     }
 
     private var chips: [(text: String, symbol: String, help: String)] {
         var chips: [(String, String, String)] = []
         if let fileRoot {
             chips.append((URL(fileURLWithPath: fileRoot).lastPathComponent, "folder", "Can read \(fileRoot)"))
+        }
+        if let browser, browser != .off {
+            chips.append(("Browser", "macwindow", browser == .act ? "Uses its browser by itself" : "Uses its browser, and asks before it acts"))
         }
         if web != .off { chips.append(("Web", "globe", BotFormat.web(web))) }
         if tools > 0 { chips.append(("\(tools)", "puzzlepiece.extension", BotFormat.count(tools, "connected tool"))) }
@@ -148,6 +154,18 @@ struct BotAccessMenu<More: View>: View {
                     Button("Remove folder") { setFileRoot(nil) }
                 } else {
                     Button("Choose folder…", action: choose)
+                }
+            }
+            if let browser {
+                Section("Browser") {
+                    Picker("Browser", selection: Binding(get: { browser }, set: setBrowser)) {
+                        Text("Off").tag(BotBrowserAccess.off)
+                        Text("Reads freely, asks before it acts").tag(BotBrowserAccess.ask)
+                        // Riskier, so it is turned on only where the risk is explained.
+                        if browser == .act { Text("Acts by itself").tag(BotBrowserAccess.act) }
+                    }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
                 }
             }
             Section("Web pages") {
@@ -181,6 +199,9 @@ struct BotModelButton: View {
     @State private var isOpen = false
     let selection: String
     let select: (String) -> Void
+    /// Nil on servers that decide this themselves.
+    var thinking: BotThinking?
+    var setThinking: (BotThinking) -> Void = { _ in }
     var openModels: (() -> Void)?
 
     var body: some View {
@@ -218,6 +239,25 @@ struct BotModelButton: View {
             }
             .frame(maxHeight: 320)
             .fixedSize(horizontal: false, vertical: true)
+            if let thinking, current?.supportsReasoning == true {
+                Divider().padding(.vertical, 4)
+                VStack(alignment: .leading, spacing: 6) {
+                    Label("Thinking", systemImage: "lightbulb")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(AppStyle.ink)
+                    AppSegmentedPicker(
+                        "Thinking",
+                        selection: Binding(get: { thinking }, set: setThinking),
+                        options: BotThinking.allCases.map { .init(value: $0, title: $0.rawValue.capitalized) }
+                    )
+                    .controlSize(.small)
+                    Text("More thinking is slower and usually more careful.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(AppStyle.inkMuted)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+            }
             if let openModels {
                 Divider().padding(.vertical, 4)
                 Button("Get more models") {
