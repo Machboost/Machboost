@@ -5,7 +5,12 @@ import UniformTypeIdentifiers
 public enum AttachmentStore {
     public static let maximumTextFileBytes: Int64 = 2 * 1_024 * 1_024
     public static let maximumImageBytes: Int64 = 25 * 1_024 * 1_024
+    public static let maximumDocumentBytes: Int64 = 100_000_000
     public static let maximumFolderFiles = 200
+    /// What the open panel offers beside text and images.
+    public static let documentTypes = documentExtensions.sorted().compactMap {
+        UTType(filenameExtension: $0)
+    }
 
     public static func importURLs(
         _ urls: [URL],
@@ -46,13 +51,18 @@ public enum AttachmentStore {
             }
         }
 
-        let kind = try attachmentKind(for: source)
+        var kind = try attachmentKind(for: source)
         let values = try source.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
         guard values.isRegularFile == true else {
             throw AttachmentError.unsupported(source.lastPathComponent)
         }
         let byteCount = Int64(values.fileSize ?? 0)
-        let maximum = kind == .image ? maximumImageBytes : maximumTextFileBytes
+        if kind == .text, byteCount > maximumTextFileBytes, isTable(source) { kind = .document }
+        let maximum = switch kind {
+        case .image: maximumImageBytes
+        case .document: maximumDocumentBytes
+        case .text: maximumTextFileBytes
+        }
         guard byteCount <= maximum else {
             throw AttachmentError.tooLarge(
                 name: source.lastPathComponent,
@@ -62,7 +72,11 @@ public enum AttachmentStore {
 
         let data = try Data(contentsOf: source, options: .mappedIfSafe)
         if kind == .text, String(data: data, encoding: .utf8) == nil {
-            throw AttachmentError.notUTF8(source.lastPathComponent)
+            // Excel saves CSV files in older encodings, which the document reader knows.
+            guard isTable(source) else {
+                throw AttachmentError.notUTF8(source.lastPathComponent)
+            }
+            kind = .document
         }
         let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
         let extensionSuffix = source.pathExtension.isEmpty ? "" : ".\(source.pathExtension.lowercased())"
@@ -82,6 +96,9 @@ public enum AttachmentStore {
     }
 
     private static func attachmentKind(for url: URL) throws -> AttachmentKind {
+        if documentExtensions.contains(url.pathExtension.lowercased()) {
+            return .document
+        }
         let type = UTType(filenameExtension: url.pathExtension)
         if type?.conforms(to: .image) == true {
             return .image
@@ -121,7 +138,7 @@ public enum AttachmentStore {
                 continue
             }
             guard values.isRegularFile == true else { continue }
-            guard (try? attachmentKind(for: url)) == .text else { continue }
+            guard let kind = try? attachmentKind(for: url), kind != .image else { continue }
             files.append(url)
             if files.count >= maximumFolderFiles {
                 break
@@ -148,11 +165,19 @@ public enum AttachmentStore {
         return directory
     }
 
+    private static func isTable(_ url: URL) -> Bool {
+        ["csv", "tsv"].contains(url.pathExtension.lowercased())
+    }
+
+    private static let documentExtensions: Set<String> = [
+        "docm", "docx", "epub", "pdf", "pptm", "pptx", "rtf", "xlsm", "xlsx",
+    ]
+
     private static let textExtensions: Set<String> = [
         "c", "cc", "conf", "cpp", "css", "csv", "go", "h", "hpp", "html",
         "ini", "java", "js", "json", "jsx", "kt", "log", "md", "mjs", "mm",
         "php", "plist", "py", "rb", "rs", "sh", "sql", "swift", "toml", "ts",
-        "tsx", "txt", "xml", "yaml", "yml",
+        "tsv", "tsx", "txt", "xml", "yaml", "yml",
     ]
 }
 
@@ -164,7 +189,7 @@ public enum AttachmentError: LocalizedError {
     public var errorDescription: String? {
         switch self {
         case let .unsupported(name):
-            "\(name) is not a supported text, code, or image file."
+            "\(name) is not a supported text, code, document, or image file."
         case let .tooLarge(name, maximumBytes):
             "\(name) exceeds the \(ByteCountFormatter.string(fromByteCount: maximumBytes, countStyle: .file)) limit."
         case let .notUTF8(name):
