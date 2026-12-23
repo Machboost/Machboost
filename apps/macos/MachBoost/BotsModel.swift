@@ -32,6 +32,7 @@ final class BotsModel {
     var openBotID: String?
     let notifier: BotNotifier
     let browsers: BotBrowsers
+    let mac: MacControl
     private var latestReplies: [String: BotMessage] = [:]
     private var readMessages: [String: Int]
     private let store: any BotStateStore
@@ -39,9 +40,14 @@ final class BotsModel {
     init(
         notificationCenter: any BotNotificationCenter = SilentBotNotificationCenter(),
         store: any BotStateStore = InMemoryBotStateStore(),
-        browsers: BotBrowsers? = nil
+        browsers: BotBrowsers? = nil,
+        mac: MacControl? = nil
     ) {
         self.browsers = browsers ?? BotBrowsers()
+        self.mac = mac ?? MacControl(
+            driver: AccessibilityMacDriver(), permission: AccessibilityPermission(),
+            watch: SystemMacWatch(), stage: MacOverlay()
+        )
         self.store = store
         readMessages = store.readMessages
         notifier = BotNotifier(center: notificationCenter, store: store)
@@ -86,6 +92,7 @@ final class BotsModel {
             let approvals = overview.pendingApprovals == 0 ? [] : try await bots.botApprovals()
             if self.approvals != approvals { self.approvals = approvals }
             browsers.update(bots: overview.bots, approvals: approvals)
+            mac.update(bots: overview.bots, approvals: approvals)
         } catch MachBoostAPIError.server(status: 404, message: _, code: _) {
             isUnavailable = true
         }
@@ -150,6 +157,7 @@ final class BotsModel {
     }
 
     func send(_ content: String, to botID: String, using api: any MachBoostAPIProtocol) async throws {
+        mac.invite(botID)
         let receipt = try await service(api).sendBotMessage(botID: botID, content: content)
         if messages[botID]?.contains(where: { $0.id == receipt.message.id }) != true {
             messages[botID, default: []].append(receipt.message)
@@ -359,12 +367,14 @@ enum BotFormat {
     static func access(_ bot: BotSummary) -> String {
         access(
             fileRoot: bot.fileRoot, web: bot.web ?? .off,
-            tools: bot.grants.count, teammates: bot.teammates?.count ?? 0, browser: bot.browser ?? .off
+            tools: bot.grants.count, teammates: bot.teammates?.count ?? 0, browser: bot.browser ?? .off,
+            mac: bot.mac ?? .off
         )
     }
 
     static func access(
-        fileRoot: String?, web: BotWebAccess, tools: Int = 0, teammates: Int = 0, browser: BotBrowserAccess = .off
+        fileRoot: String?, web: BotWebAccess, tools: Int = 0, teammates: Int = 0, browser: BotBrowserAccess = .off,
+        mac: BotMacAccess = .off
     ) -> String {
         var parts: [String] = []
         if let fileRoot { parts.append("Reads \(URL(fileURLWithPath: fileRoot).lastPathComponent)") }
@@ -378,6 +388,7 @@ enum BotFormat {
         case .act: parts.append("Browser")
         case .off: break
         }
+        if mac != .off { parts.append(mac == .ask ? "Mac apps, asks first" : "Mac apps") }
         if tools > 0 { parts.append(count(tools, "tool")) }
         if teammates > 0 { parts.append(count(teammates, "teammate")) }
         return parts.isEmpty ? "Add a folder or web access" : parts.joined(separator: " · ")
