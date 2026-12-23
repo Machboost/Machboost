@@ -198,8 +198,8 @@ class Plan:
 _TEXT = {"type": "string"}
 _SCHEDULE = {
     "type": "string",
-    "description": "When it runs by itself: manual (default), every 2h, daily 08:30, "
-    "weekdays 08:30, or mon,thu 18:00.",
+    "description": "When it runs by itself: manual (default), every 2h, daily HH:MM, "
+    "weekdays HH:MM, or mon,thu HH:MM, in 24-hour time.",
 }
 
 
@@ -265,7 +265,8 @@ DEFINITIONS = (
     _tool(
         REQUEST_ACCESS,
         "Ask your owner to let a bot read a folder, read web pages, or use connector tools. "
-        "Only for what its job needs. Your owner sees the request and decides.",
+        "Only when your owner asks for it, or after the bot answered that something is "
+        "missing. Your owner sees the request and decides.",
         ("name", "reason"),
         name=_TEXT,
         folder={"type": "string", "description": "Full path of the folder it may read."},
@@ -503,7 +504,7 @@ class CrewTools:
         before = {key: value for key, value in bot.to_dict().items() if key in wanted}
         if not wanted or wanted == before:
             raise ValueError(
-                f"{bot.name} already has that access. Use {ASSIGN_WORK} to have it do the work"
+                f"{bot.name} already has that access. {self._reach_hint(bot)}"
                 if wanted
                 else "say which folder, web, or tools the bot needs"
             )
@@ -582,7 +583,8 @@ class CrewTools:
                 problems = "; ".join(offered["errors"].values())
                 raise ValueError(
                     f"{'several connectors offer' if found else 'no connector offers'} {name}. "
-                    f"Available: {known or 'no connector tools are set up'}"
+                    f"Available: {known or 'no connector tools are set up'}. "
+                    f"{self._reach_hint(bot)}"
                     + (f". Not reachable: {problems}" if problems else "")
                 )
             item = found[0]
@@ -598,6 +600,10 @@ class CrewTools:
             )
             labels.append(f"{item['server_name']}/{item['tool']}")
         return list(grants.values()), labels
+
+    @staticmethod
+    def _reach_hint(bot: BotConfig) -> str:
+        return f"{bot.name} {access_text(bot)}. To have it work or answer, use {ASSIGN_WORK}"
 
     # MARK: Finding things
 
