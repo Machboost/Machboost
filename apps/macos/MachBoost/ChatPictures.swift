@@ -70,8 +70,8 @@ enum ChatPictures {
         }
         let result = Result(
             picture: group,
-            note: "The picture is on screen, and the user can see it. You cannot. Say so in one short sentence, "
-                + "and do not describe details or invent a link."
+            note: "The picture is on screen now. Say in one short sentence what you made, speaking to the user as "
+                + "“you”. Do not describe details or invent a link."
         )
         return CodingToolResult(
             callID: call.id, name: toolName, content: String(decoding: try JSONEncoder().encode(result), as: UTF8.self)
