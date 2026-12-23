@@ -73,6 +73,7 @@ MAX_LISTED_FILES = 500
 MAX_PAGE_CHARS = 20_000
 MAX_NEWS_CHARS = 2_000
 READ_LINES = 400
+MAX_FAILED_EDITS = 2
 MAX_SEARCH_MATCHES = 500
 SEARCH_TIMEOUT_SECONDS = 30
 GIT_TIMEOUT_SECONDS = 30
@@ -258,6 +259,8 @@ class CodingWorkspace:
         self._originals: dict[str, Optional[bytes]] = {}
         # What the model has seen of each file: its contents then, and up to which line.
         self._seen: dict[str, tuple[bytes, int]] = {}
+        # Calls that failed to edit a file since it last changed.
+        self._failed_edits: dict[str, set[str]] = {}
         self._refused: tuple[Blocked, ...] = ()
 
     @property
@@ -357,8 +360,9 @@ class CodingWorkspace:
                 def action(cancel, on_output, handler=handler, arguments=arguments) -> str:
                     return handler(arguments, cancel, on_output)
         except Exception as exc:
+            way_out = self._way_out(call_id, arguments) if name == "replace_in_file" else ""
             return Prepared(
-                call_id, name, tool.effect, title, sensitive, error=f"{type(exc).__name__}: {exc}"
+                call_id, name, tool.effect, title, sensitive, error=f"{type(exc).__name__}: {exc}{way_out}"
             )
         return Prepared(call_id, name, tool.effect, title, sensitive, changes, action=action)
 
@@ -668,6 +672,19 @@ class CodingWorkspace:
         # One pointless edit should not cost the useful ones that came with it.
         return [item for item in items if item.get("old_text") != item.get("new_text")] or items
 
+    def _way_out(self, call_id: str, arguments: dict[str, Any]) -> str:
+        """Offer another way once edits of a short file keep failing, or models repeat them."""
+        relative = str(arguments.get("path") or "")
+        calls = self._failed_edits.setdefault(relative, set())
+        calls.add(call_id)
+        lines = self._seen.get(relative, (b"", 0))[0].count(b"\n")
+        if len(calls) < MAX_FAILED_EDITS or not 0 < lines <= READ_LINES:
+            return ""
+        return (
+            f" That is {len(calls)} failed edits of {relative}. Do not try another one: "
+            "read it, then replace the whole file with write_file."
+        )
+
     def _file_with(self, old_text: Any) -> str:
         """Find the file an edit without a path means. Models can leave it out again and again."""
         found = []
@@ -788,6 +805,7 @@ class CodingWorkspace:
                     self._put(change.path, change.before)
             raise
         for change in changes:
+            self._failed_edits.pop(change.path, None)
             self._originals.setdefault(change.path, change.before)
             if change.after is None:
                 self._seen.pop(change.path, None)
