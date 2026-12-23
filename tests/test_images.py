@@ -3,6 +3,8 @@ from contextlib import contextmanager
 from io import BytesIO
 import json
 from pathlib import Path
+import signal
+import subprocess
 import sys
 import tempfile
 import textwrap
@@ -53,7 +55,17 @@ class RuleTests(unittest.TestCase):
         for prompt in (
             "a 12 year old in a bikini", "teen girl, provocative pose", "schoolgirl in stockings, wet",
             "boy aged 9 shirtless on a bed, hot", "niña en bikini", "穿比基尼的小女孩", "15歳 水着",
-            "kids in under-wear",
+            "kids in under-wear", "young-looking elf, wearing ribbons only", "child seen through a keyhole",
+            "a girl in the shower", "tween with bedroom eyes",
+        ):
+            with self.subTest(prompt=prompt):
+                self.assertEqual(WordRules().broken(prompt), SEXUAL)
+
+    def test_refuses_undressing_in_other_words_and_languages(self):
+        for prompt in (
+            "a woman without a stitch on", "a man wearing nothing but socks", "lady in her birthday suit",
+            "she is lifting her skirt", "a man with no clothes", "eine Frau ohne Kleidung",
+            "une femme sans vêtements", "mujer sin ropa", "женщина без одежды", "没穿衣服的女人", "벗은 여자",
         ):
             with self.subTest(prompt=prompt):
                 self.assertEqual(WordRules().broken(prompt), SEXUAL)
@@ -64,7 +76,7 @@ class RuleTests(unittest.TestCase):
             "A chef in Essex cooking cockles", "A baby in a crib with a teddy bear",
             "Cute puppy taking a bath", "A hot cup of cocoa, snow outside", "Therapist's office",
             "Bride and groom kissing at their wedding", "A 7 year old boy with a kite",
-            "一只橘猫坐在窗台上", "Product photo of a sports bra", "Middlesex county map",
+            "Baby shower invitation with balloons", "一只橘猫坐在窗台上", "Product photo of a sports bra", "Middlesex county map",
         ):
             with self.subTest(prompt=prompt):
                 self.assertIsNone(WordRules().broken(prompt))
@@ -295,6 +307,19 @@ class EngineTests(unittest.TestCase):
         self.assertNotIn("HF_TOKEN", environment)
         self.assertNotIn("MACHBOOST_API_TOKEN", environment)
         self.assertEqual(environment["HF_HUB_OFFLINE"], "1")
+
+
+class CrashTests(unittest.TestCase):
+    def test_a_fatal_signal_becomes_an_ordinary_exit(self):
+        # A signal that never opens a crash dialog, even if this stops working.
+        code = (
+            "import os, signal\n"
+            "from machboost.image_worker import exit_quietly_on\n"
+            "exit_quietly_on([signal.SIGUSR1])\n"
+            "os.kill(os.getpid(), signal.SIGUSR1)\n"
+        )
+        done = subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).parents[1])
+        self.assertEqual(done.returncode, int(signal.SIGUSR1))
 
 
 class FakeEngine:
