@@ -95,6 +95,17 @@ FINAL_STEP = (
     "You have no steps left for tools. Reply to your owner now with what you found, and say "
     "briefly what is still open."
 )
+UNKEPT_PROMISE = re.compile(
+    r"\b(?:let me|i['’]ll|i will|i need to|i['’]m going to|i am going to)(?! know)\b"
+    r"[^.?!\n]{0,120}\b(?:now|begin|proceed|do that|assign|check|create|delete|find|look|open|"
+    r"read|request|search)\b",
+    re.IGNORECASE,
+)
+PROMISE_CHARS = 400
+KEEP_PROMISE = (
+    "You said what you will do but did not do it, and you stop working when you reply. If it "
+    "needs a tool, call the tool now. Otherwise give your complete answer."
+)
 # Bots can also reach the web, so files that usually hold passwords or keys stay closed.
 SECRET_FILES = (
     ".env", ".env.*", "*.env", ".netrc", ".npmrc", ".pypirc", ".pgpass", ".htpasswd",
@@ -2889,7 +2900,9 @@ class BotService:
             call = _unanswered_call(messages)
             if call is not None:
                 proceed = self._use_tool(bot, run, call, stop)
-            elif messages[-1]["role"] == "assistant":
+            elif messages[-1]["role"] == "assistant" and not (
+                definitions and _owes_action(messages) and run.steps < bot.budget.max_steps
+            ):
                 self._finish(run_id, "succeeded", result=self._closing_text(messages))
                 return
             else:
@@ -2961,7 +2974,9 @@ class BotService:
             return self._over_budget(run.id, "max_active_seconds", messages)
         if room[tightest] <= 0:
             return self._over_budget(run.id, tightest, messages)
-        if 0 < run.steps == budget.max_steps - 1:
+        if messages[-1]["role"] == "assistant":
+            messages = [*messages, {"role": "user", "content": KEEP_PROMISE}]
+        elif 0 < run.steps == budget.max_steps - 1:
             messages = [*messages, {"role": "user", "content": FINAL_STEP}]
         prompt = _fit_prompt(
             CHAT_PROMPT if run.trigger == "message" else TASK_PROMPT,
@@ -3151,6 +3166,17 @@ def _unanswered_call(messages: Sequence[dict[str, Any]]) -> Optional[dict[str, A
             if call["id"] not in answered:
                 return call
     return None
+
+
+def _owes_action(messages: Sequence[dict[str, Any]]) -> bool:
+    """Whether a reply only announces work. Small models often stop there, so they are
+    reminded once."""
+    last, before = messages[-1], messages[-2] if len(messages) > 1 else {}
+    if last.get("tool_calls") or (
+        before.get("role") == "assistant" and not before.get("tool_calls")
+    ):
+        return False
+    return UNKEPT_PROMISE.search(last["content"][-PROMISE_CHARS:]) is not None
 
 
 def _closing_text(
