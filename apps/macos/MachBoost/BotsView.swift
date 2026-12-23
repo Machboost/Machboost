@@ -493,12 +493,14 @@ struct BotApprovalCard: View {
 
     private var title: String {
         if isWeb { return "\(botName) wants to read a web page" }
+        if let summary = approval.call.summary { return "\(botName): \(BotFormat.visible(summary))" }
         return "\(botName) wants to \(request?.action ?? "use \(approval.call.tool)")"
     }
 
     private var covered: String {
         if let address { return BotFormat.visible(address) }
         return request?.details.map { "\($0.label): \($0.text)" }.joined(separator: "\n")
+            ?? (approval.call.summary == nil ? nil : BotFormat.lines(approval.call.arguments))
             ?? BotFormat.arguments(approval.call.arguments)
     }
 
@@ -509,6 +511,7 @@ struct BotApprovalCard: View {
     private var source: String {
         if isWeb { return "Public web" }
         if BotBrowserRequest.isBuiltIn(approval.call) { return "Browser" }
+        if approval.call.summary != nil { return "Your bots" }
         return appState.mcpServers.first { $0.id == approval.call.serverID }?.name ?? "Connector"
     }
 
