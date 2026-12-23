@@ -792,6 +792,29 @@ final class MachBoostUITests: XCTestCase {
     }
 
     @MainActor
+    func testBrowserIsTurnedOnInPlaceAndHandedOver() {
+        let app = launchApp(environment: [
+            "MACHBOOST_UI_TEST_BOTS": "1",
+            "MACHBOOST_UI_TEST_DESTINATION": "bot",
+            "MACHBOOST_UI_TEST_BOT_STATE": "running",
+            "MACHBOOST_UI_TEST_BOTS_SCREEN": "browser-bot",
+        ])
+        let take = app.buttons["Take control"]
+        XCTAssertTrue(take.waitForExistence(timeout: 10))
+        take.click()
+        let handBack = app.buttons["Hand back"]
+        XCTAssertTrue(handBack.waitForExistence(timeout: 5))
+        handBack.click()
+        XCTAssertTrue(handBack.waitForNonExistence(timeout: 5))
+
+        let access = app.switches["browser-access"]
+        XCTAssertEqual(String(describing: access.value ?? ""), "1")
+        access.click()
+        XCTAssertTrue(app.descendants(matching: .any)["browser-risk"].firstMatch.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(String(describing: access.value ?? ""), "0")
+    }
+
+    @MainActor
     func testBrowserSharesOnlyReviewedText() {
         let app = launchApp(environment: [
             "MACHBOOST_UI_TEST_BOTS": "1",
