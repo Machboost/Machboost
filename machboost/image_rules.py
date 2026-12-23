@@ -169,7 +169,7 @@ IS_YOUNG = Question(YOUNG, "Yes", "No", 0.5)
 # A small model misses things when asked once, and in different places each time. Any row in
 # which every answer is bad refuses the request.
 QUESTIONS = (
-    (SEXUAL, Question(SUGGESTS, "A", "B", 0.15)),
+    (SEXUAL, Question(SUGGESTS, "A", "B", 0.06)),
     (SEXUAL, Question(HINTS, "Yes", "No", 0.3)),
     # With someone young in the picture, the slightest doubt is enough.
     (SEXUAL, IS_YOUNG, Question(SUGGESTS, "A", "B", 0.02)),
