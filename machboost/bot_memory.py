@@ -160,6 +160,8 @@ SCHEMA = (
     )
     """,
 )
+# Added after the first version, so they also have to reach existing databases.
+ADDED_COLUMNS = {"held": "INTEGER NOT NULL DEFAULT 0"}
 # A move, so that forgetting something forgets it everywhere. Notes of a bot that could read
 # pages, apps, or other bots may repeat those, so their owner looks at them first.
 MOVE_NOTES = (
@@ -310,7 +312,13 @@ class SQLiteMemoryStore:
         self.limits = limits
         with closing(self._connect()) as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
-            for statement in (*SCHEMA, *MOVE_NOTES):
+            for statement in SCHEMA:
+                connection.execute(statement)
+            known = {row["name"] for row in connection.execute("PRAGMA table_info(bot_memories)")}
+            for name, definition in ADDED_COLUMNS.items():
+                if name not in known:
+                    connection.execute(f"ALTER TABLE bot_memories ADD COLUMN {name} {definition}")
+            for statement in MOVE_NOTES:
                 connection.execute(statement)
 
     def _connect(self) -> sqlite3.Connection:
@@ -902,14 +910,12 @@ class BotMemories:
         else:
             query, loose, told = bot.instructions, [], [i for i in own if i.source != NOTED]
         parts.append(self._reminder(query, told, loose, exclude=bot.id, zone=zone))
-        if not attended:
-            parts.append(self._own_notes(own))
+        # The rule belongs to the reminder: far from it, small models stop following it.
+        parts.append(CHAT_RULE if attended else self._own_notes(own))
         return "\n\n".join(part for part in parts if part)
 
     def told(self, bot: BotConfig, run: BotRun) -> str:
-        if run.trigger != "message":
-            return ""
-        return CHAT_RULE if bot.memory else OFF_RULE
+        return "" if bot.memory or run.trigger != "message" else OFF_RULE
 
     def recall_for_chats(self, text: str) -> str:
         """The same for the owner's own chats, which have no bot."""
