@@ -113,6 +113,7 @@ final class UITestBotFixture: @unchecked Sendable {
                 notify: draft.notify,
                 browser: draft.browser,
                 thinking: draft.thinking,
+                images: draft.images,
                 lead: existing?.lead
             )
             if let index = bots.firstIndex(where: { $0.id == bot.id }) {
@@ -298,6 +299,7 @@ final class UITestBotFixture: @unchecked Sendable {
                 notify: bot.notify,
                 browser: bot.browser,
                 thinking: bot.thinking,
+                images: bot.images,
                 lead: bot.lead
             )
         }
@@ -459,6 +461,7 @@ final class UITestBotFixture: @unchecked Sendable {
                 notify: true,
                 browser: bot.id == Self.botID ? .ask : .off,
                 thinking: .off,
+                images: UITestImageFixture.isActive ? bot.id == Self.botID : nil,
                 warnings: settings.web == .allow
                     ? ["This bot can read a private folder and open web pages without asking. A page could trick it into sending what it read to someone else."]
                     : []
