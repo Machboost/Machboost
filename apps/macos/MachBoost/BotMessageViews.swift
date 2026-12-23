@@ -2,36 +2,94 @@ import AppKit
 import MachBoostDaemonClient
 import SwiftUI
 
-/// A bot's initial on a tint of its own, so bots are easy to tell apart.
-struct BotAvatar: View {
-    let bot: BotSummary
-    var size: CGFloat = 28
-    var status: Color? = nil
+/// Lets a view wrap at a maximum width without stretching to it, as a frame would.
+struct WidthLimit: Layout {
+    let maximum: CGFloat
 
-    var body: some View {
-        Text(bot.name.prefix(1).uppercased())
-            .font(.system(size: size * 0.42, weight: .semibold))
-            .foregroundStyle(AppStyle.ink)
-            .frame(width: size, height: size)
-            .background(tint, in: Circle())
-            .overlay(alignment: .bottomTrailing) {
-                if let status {
-                    Circle()
-                        .fill(status)
-                        .frame(width: size * 0.3, height: size * 0.3)
-                        .padding(1.5)
-                        .background(AppStyle.sidebar, in: Circle())
-                        .offset(x: 2, y: 2)
-                }
-            }
-            .accessibilityHidden(true)
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Void) -> CGSize {
+        subviews.first?.sizeThatFits(limited(proposal)) ?? .zero
     }
 
-    private var tint: Color {
-        let tints = [AppStyle.lavender, AppStyle.foam, AppStyle.coral.opacity(0.32)]
-        // Stable across launches, unlike a hash value.
-        let sum = bot.id.unicodeScalars.reduce(0) { $0 + Int($1.value) }
-        return tints[sum % tints.count]
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Void) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+    }
+
+    private func limited(_ proposal: ProposedViewSize) -> ProposedViewSize {
+        ProposedViewSize(width: min(proposal.width ?? maximum, maximum), height: proposal.height)
+    }
+}
+
+/// Shapes one message to its words, on the side of whoever said it.
+struct MessageBubble<Content: View>: View {
+    enum Side { case owner, bot, peer }
+
+    private static var maximumWidth: CGFloat { 620 }
+    private static var corner: CGFloat { 17 }
+    private static var joinedCorner: CGFloat { 6 }
+
+    let side: Side
+    var joinsAbove = false
+    var joinsBelow = false
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        WidthLimit(maximum: Self.maximumWidth) {
+            content
+                .environment(\.messageFillsWidth, false)
+                .foregroundStyle(side == .owner ? AppStyle.onOwnBubble : AppStyle.ink)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(fill, in: shape)
+        }
+    }
+
+    private var fill: Color {
+        switch side {
+        case .owner: AppStyle.ownBubble
+        case .bot: AppStyle.inset
+        case .peer: AppStyle.inset.opacity(0.55)
+        }
+    }
+
+    /// Messages in a row from one sender read as one block.
+    private var shape: UnevenRoundedRectangle {
+        let above = joinsAbove ? Self.joinedCorner : Self.corner
+        let below = joinsBelow ? Self.joinedCorner : Self.corner
+        return side == .owner
+            ? UnevenRoundedRectangle(
+                topLeadingRadius: Self.corner, bottomLeadingRadius: Self.corner,
+                bottomTrailingRadius: below, topTrailingRadius: above, style: .continuous
+            )
+            : UnevenRoundedRectangle(
+                topLeadingRadius: above, bottomLeadingRadius: below,
+                bottomTrailingRadius: Self.corner, topTrailingRadius: Self.corner, style: .continuous
+            )
+    }
+}
+
+/// Fades controls out until someone points at what they belong to. They are never fully
+/// clear, because that would also hide them from VoiceOver and the keyboard.
+struct ShownOnHover: ViewModifier {
+    private static let restingOpacity = 0.02
+    let isHovered: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(isHovered ? 1 : Self.restingOpacity)
+            .animation(.easeOut(duration: 0.12), value: isHovered)
+    }
+}
+
+/// Keeps every entry of a conversation in one centered column.
+struct BotColumn: ViewModifier {
+    static let maximumWidth: CGFloat = 860
+    var isTrailing = false
+
+    func body(content: Content) -> some View {
+        content
+            .frame(maxWidth: Self.maximumWidth, alignment: isTrailing ? .trailing : .leading)
+            .padding(.horizontal, 20)
+            .frame(maxWidth: .infinity)
     }
 }
 
@@ -40,111 +98,92 @@ struct BotMessageRow: View {
     private static let foldedLength = 900
 
     @State private var isUnfolded = false
+    @State private var isHovered = false
     let bot: BotSummary
     let message: BotMessage
     /// The teammate a peer message was written to, if known.
     let recipient: String?
+    var joinsAbove = false
+    var joinsBelow = false
     let openLink: (URL) -> Void
 
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            icon
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 6) {
-                    Text(author)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(AppStyle.ink)
-                        .lineLimit(1)
-                    if let audience {
-                        Text(audience)
-                            .font(.system(size: 12))
-                            .foregroundStyle(AppStyle.inkMuted)
-                            .lineLimit(1)
-                    }
-                    Text(BotFormat.time(message.createdAt))
-                        .font(.system(size: 11).monospacedDigit())
-                        .foregroundStyle(AppStyle.inkMuted)
-                        .lineLimit(1)
-                    Spacer(minLength: 0)
-                    Button(action: copy) {
-                        Image(systemName: "doc.on.doc")
-                    }
-                    .buttonStyle(AppIconButtonStyle())
-                    .accessibilityLabel("Copy message")
-                    .help("Copy message")
-                }
-                content
+        HStack(alignment: .bottom, spacing: 6) {
+            if isOwn {
+                Spacer(minLength: 48)
+                details
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(message.role == .bot ? 0 : 14)
-            .background { bubble }
+            VStack(alignment: .leading, spacing: 5) {
+                if message.role == .peer, !joinsAbove { peerLabel }
+                bubble
+            }
+            if !isOwn {
+                details
+                Spacer(minLength: 48)
+            }
         }
-        .padding(.horizontal, 24)
-        .padding(.vertical, message.role == .bot ? 14 : 8)
-        .frame(maxWidth: 900, alignment: .leading)
-        .frame(maxWidth: .infinity)
+        .modifier(BotColumn(isTrailing: isOwn))
+        .padding(.top, joinsAbove ? 3 : 12)
+        .contentShape(Rectangle())
+        .onHover { isHovered = $0 }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("bot-message-\(message.role.rawValue)")
         .contextMenu { Button("Copy", action: copy) }
     }
 
-    @ViewBuilder
-    private var icon: some View {
-        switch message.role {
-        case .bot: BotAvatar(bot: bot)
-        case .user: symbol("person.fill")
-        case .peer: symbol("person.2.fill")
+    private var isOwn: Bool { message.role == .user }
+
+    /// Kept out of the way until someone points at the message.
+    private var details: some View {
+        HStack(spacing: 4) {
+            Text(BotFormat.time(message.createdAt))
+                .font(.system(size: 10.5).monospacedDigit())
+                .foregroundStyle(AppStyle.inkFaint)
+            Button(action: copy) { Image(systemName: "doc.on.doc").font(.system(size: 11)) }
+                .buttonStyle(AppIconButtonStyle())
+                .accessibilityLabel("Copy message")
+                .help("Copy message")
         }
+        .fixedSize()
+        .modifier(ShownOnHover(isHovered: isHovered))
     }
 
-    private func symbol(_ name: String) -> some View {
-        Image(systemName: name)
-            .font(.system(size: 11, weight: .semibold))
-            .foregroundStyle(AppStyle.inkMuted)
-            .frame(width: 28, height: 28)
-            .background(AppStyle.inset, in: Circle())
-            .accessibilityHidden(true)
-    }
-
-    private var author: String {
-        switch message.role {
-        case .user: "You"
-        case .bot: bot.name
-        case .peer: message.sender
+    private var peerLabel: some View {
+        HStack(spacing: 6) {
+            BotFace(name: message.sender, size: 18)
+            Text(message.sender)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(AppStyle.ink)
+            Text("to \(recipient ?? (message.sender == bot.name ? "a teammate" : bot.name))")
+                .font(.system(size: 11.5))
+                .foregroundStyle(AppStyle.inkMuted)
         }
-    }
-
-    private var audience: String? {
-        guard message.role == .peer else { return nil }
-        return "to \(recipient ?? (message.sender == bot.name ? "a teammate" : bot.name))"
+        .lineLimit(1)
     }
 
     private var isFolded: Bool {
         message.role != .bot && message.content.count > Self.foldedLength && !isUnfolded
     }
 
-    @ViewBuilder
-    private var content: some View {
-        MessageContentView(
-            content: isFolded ? message.content.prefix(Self.foldedLength) + "…" : message.content
-        )
-        .environment(\.openURL, OpenURLAction { url in
-            openLink(url)
-            return .handled
-        })
-        if isFolded {
-            Button("Show whole message") { isUnfolded = true }
-                .controlSize(.small)
-        }
-    }
-
-    @ViewBuilder
     private var bubble: some View {
-        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
-        switch message.role {
-        case .bot: EmptyView()
-        case .user: shape.fill(AppStyle.surface).overlay(shape.strokeBorder(AppStyle.line, lineWidth: 1))
-        case .peer: shape.fill(AppStyle.inset)
+        MessageBubble(
+            side: isOwn ? .owner : message.role == .peer ? .peer : .bot,
+            joinsAbove: joinsAbove, joinsBelow: joinsBelow
+        ) {
+            VStack(alignment: .leading, spacing: 8) {
+                MessageContentView(
+                    content: isFolded ? message.content.prefix(Self.foldedLength) + "…" : message.content
+                )
+                .tint(isOwn ? AppStyle.onOwnBubble : AppStyle.accent)
+                .environment(\.openURL, OpenURLAction { url in
+                    openLink(url)
+                    return .handled
+                })
+                if isFolded {
+                    Button("Show whole message") { isUnfolded = true }
+                        .controlSize(.small)
+                }
+            }
         }
     }
 
@@ -154,15 +193,32 @@ struct BotMessageRow: View {
     }
 }
 
-/// Lines conversation entries up with the text of the messages around them.
+/// Opens a new day in a conversation.
+struct BotDayLabel: View {
+    let date: Date
+
+    var body: some View {
+        Text("\(day) \(date.formatted(date: .omitted, time: .shortened))")
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(AppStyle.inkFaint)
+            .frame(maxWidth: .infinity)
+            .padding(.top, 22)
+            .padding(.bottom, 4)
+    }
+
+    private var day: String {
+        if Calendar.current.isDateInToday(date) { return "Today" }
+        if Calendar.current.isDateInYesterday(date) { return "Yesterday" }
+        return date.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day())
+    }
+}
+
+/// Lines conversation entries up with the messages around them.
 struct BotEntryInset: ViewModifier {
     func body(content: Content) -> some View {
         content
-            .padding(.leading, 64)
-            .padding(.trailing, 24)
-            .padding(.vertical, 6)
-            .frame(maxWidth: 900, alignment: .leading)
-            .frame(maxWidth: .infinity)
+            .modifier(BotColumn())
+            .padding(.top, 12)
     }
 }
 
@@ -180,9 +236,9 @@ struct BotRunActivity: View {
                     Image(systemName: "chevron.right")
                         .font(.system(size: 9, weight: .semibold))
                         .rotationEffect(.degrees(isExpanded ? 90 : 0))
-                    Text("Used tools \(run.toolCalls) \(run.toolCalls == 1 ? "time" : "times")")
+                    Text(BotFormat.count(run.toolCalls, "step"))
                 }
-                .font(.system(size: 12))
+                .font(.system(size: 11.5, weight: .medium))
                 .foregroundStyle(AppStyle.inkMuted)
                 .contentShape(Rectangle())
             }
@@ -205,6 +261,7 @@ struct BotRunActivity: View {
 }
 
 struct BotActivityList: View {
+    private static let maximumWidth: CGFloat = 620
     @State private var expandedID: Int?
     let activities: [BotActivity]
 
@@ -215,11 +272,8 @@ struct BotActivityList: View {
                 if activity.id != activities.last?.id { Divider() }
             }
         }
-        .background(AppStyle.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(AppStyle.line, lineWidth: 1)
-        }
+        .background(AppStyle.inset.opacity(0.6), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+        .frame(maxWidth: Self.maximumWidth)
     }
 
     private func row(_ activity: BotActivity) -> some View {
@@ -237,8 +291,7 @@ struct BotActivityList: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                     Spacer(minLength: 8)
-                    Text(activity.status)
-                        .foregroundStyle(isProblem(activity) ? AppStyle.amber : AppStyle.inkMuted)
+                    mark(activity)
                 }
                 .font(.system(size: 12))
                 .contentShape(Rectangle())
@@ -255,6 +308,21 @@ struct BotActivityList: View {
         .padding(.vertical, 9)
     }
 
+    @ViewBuilder
+    private func mark(_ activity: BotActivity) -> some View {
+        switch activity.state {
+        case .running:
+            ProgressView().controlSize(.mini).accessibilityLabel(activity.status)
+        case .done:
+            Image(systemName: "checkmark")
+                .font(.system(size: 9, weight: .bold))
+                .foregroundStyle(AppStyle.green)
+                .accessibilityLabel(activity.status)
+        case .denied, .failed, .unknown:
+            Text(activity.status).foregroundStyle(AppStyle.amber)
+        }
+    }
+
     private func detail(_ text: String) -> some View {
         ScrollView {
             Text(verbatim: text)
@@ -265,13 +333,6 @@ struct BotActivityList: View {
         }
         .frame(maxHeight: 160)
         .fixedSize(horizontal: false, vertical: true)
-    }
-
-    private func isProblem(_ activity: BotActivity) -> Bool {
-        switch activity.state {
-        case .denied, .failed, .unknown: true
-        case .running, .done: false
-        }
     }
 }
 
@@ -308,41 +369,31 @@ struct BotWorkingRow: View {
     let isPaused: Bool
 
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            BotAvatar(bot: bot)
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 8) {
-                    if text.isEmpty || isPaused {
-                        if isMoving { ProgressView().controlSize(.small) }
-                        Text(status)
-                            .font(.system(size: 13))
-                            .foregroundStyle(AppStyle.inkMuted)
-                    } else {
-                        Text(bot.name)
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(AppStyle.ink)
-                            .lineLimit(1)
-                    }
-                }
-                .frame(minHeight: 28)
-                .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("bot-working")
-                let activities = BotActivity.activities(in: steps)
-                if !activities.isEmpty { BotActivityList(activities: activities) }
-                if !text.isEmpty {
+        VStack(alignment: .leading, spacing: 8) {
+            let activities = BotActivity.activities(in: steps)
+            if !activities.isEmpty { BotActivityList(activities: activities) }
+            if !text.isEmpty {
+                MessageBubble(side: .bot) {
                     MessageContentView(content: text)
                         // A half-written address must not be clickable.
                         .environment(\.openURL, OpenURLAction { _ in .discarded })
-                        .accessibilityElement(children: .contain)
-                        .accessibilityIdentifier("bot-live-text")
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("bot-live-text")
+            }
+            HStack(spacing: 8) {
+                BotFace(name: bot.name, size: 22, mood: isMoving ? .thinking : isPaused ? .asleep : .asking)
+                if text.isEmpty || isPaused {
+                    Text(status)
+                        .font(.system(size: 12))
+                        .foregroundStyle(AppStyle.inkMuted)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(status)
+            .accessibilityIdentifier("bot-working")
         }
-        .padding(.horizontal, 24)
-        .padding(.vertical, 10)
-        .frame(maxWidth: 900, alignment: .leading)
-        .frame(maxWidth: .infinity)
+        .modifier(BotEntryInset())
     }
 
     private var isMoving: Bool {
