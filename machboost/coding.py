@@ -728,16 +728,23 @@ class CodingWorkspace:
             raise ValueError(f"not a file: {relative}")
         before = self._bytes(path)
         if not self._has_seen_all(relative, before):
-            raise PermissionError(
-                f"{relative} already exists. Read all of it before replacing it, "
-                "or change parts of it with replace_in_file."
-            )
+            raise PermissionError(self._unread(relative))
         if text.encode() == before:
             raise ValueError(
                 f"{relative} already has exactly this content, so saving it again changes nothing. "
                 "If a test still fails, check whether the test expects the right result."
             )
         return (FileChange(relative, before, text.encode()),), f"Replaced {relative}."
+
+    def _unread(self, relative: str) -> str:
+        """Refuse to replace a file nobody read, and show it, because models go on without it."""
+        if self._is_secret(relative):
+            return f"{relative} already exists. Read all of it before replacing it."
+        return (
+            f"{relative} already exists, so nothing was written. It holds:\n"
+            f"{self._read_file({'path': relative}, None, None)}\n"
+            "Add to it with replace_in_file, or call write_file again with everything it should hold."
+        )
 
     def _has_seen_all(self, relative: str, current: bytes) -> bool:
         seen, until = self._seen.get(relative, (None, 0))
