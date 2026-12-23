@@ -40,7 +40,14 @@ from .bots import (
     _call_parts as call_parts,
 )
 from .memory_recall import Line, MixedRanker, Ranker, period_meant, stems
-from .memory_text import about_themselves, asks_to_remember, holds_secret, only_asks, own_words
+from .memory_text import (
+    MAX_OWN_CHARS,
+    about_themselves,
+    asks_to_remember,
+    holds_secret,
+    only_asks,
+    own_words,
+)
 
 LOGGER = logging.getLogger(__name__)
 
@@ -137,6 +144,13 @@ SCHEMA = (
         model TEXT NOT NULL,
         said_at REAL NOT NULL,
         attempts INTEGER NOT NULL DEFAULT 0
+    )
+    """,
+    # Messages the owner had forgotten, which stay in the conversation.
+    """
+    CREATE TABLE IF NOT EXISTS bot_memory_forgotten (
+        message_id INTEGER PRIMARY KEY,
+        bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE
     )
     """,
 )
@@ -247,6 +261,10 @@ class MemoryStore(Protocol):
     def delete(self, memory_id: str) -> bool: ...
 
     def forget(self, bot_id: Optional[str]) -> int: ...
+
+    def leave_out(self, bot_id: str, message_id: int) -> None: ...
+
+    def left_out(self, bot_id: str) -> set[int]: ...
 
     def hear(
         self, bot_id: Optional[str], lines: Sequence[str], *, asked: bool, model: str,
@@ -413,6 +431,12 @@ class SQLiteMemoryStore:
 
     def delete(self, memory_id: str) -> bool:
         with closing(self._connect()) as connection, connection:
+            connection.execute(
+                "INSERT OR IGNORE INTO bot_memory_forgotten (message_id, bot_id) "
+                "SELECT message_id, bot_id FROM bot_memories "
+                "WHERE id = ? AND message_id IS NOT NULL AND bot_id IS NOT NULL",
+                (memory_id,),
+            )
             return bool(
                 connection.execute("DELETE FROM bot_memories WHERE id = ?", (memory_id,)).rowcount
             )
@@ -422,12 +446,32 @@ class SQLiteMemoryStore:
         with closing(self._connect()) as connection:
             with connection:
                 connection.execute("DELETE FROM bot_memory_heard WHERE bot_id IS ?", (bot_id,))
+                connection.execute(
+                    "INSERT OR IGNORE INTO bot_memory_forgotten (message_id, bot_id) "
+                    "SELECT id, bot_id FROM bot_messages WHERE bot_id = ? AND role = 'user'",
+                    (bot_id,),
+                )
                 count = connection.execute(
                     "DELETE FROM bot_memories WHERE bot_id IS ?", (bot_id,)
                 ).rowcount
             # The log would hold the old text until other changes replace it.
             connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
         return count
+
+    def leave_out(self, bot_id: str, message_id: int) -> None:
+        """Never recall this message once it is older than the conversation a bot is given."""
+        with closing(self._connect()) as connection, connection:
+            connection.execute(
+                "INSERT OR IGNORE INTO bot_memory_forgotten (message_id, bot_id) VALUES (?, ?)",
+                (message_id, bot_id),
+            )
+
+    def left_out(self, bot_id: str) -> set[int]:
+        with closing(self._connect()) as connection:
+            rows = connection.execute(
+                "SELECT message_id FROM bot_memory_forgotten WHERE bot_id = ?", (bot_id,)
+            )
+            return {row["message_id"] for row in rows}
 
     def hear(
         self,
@@ -675,6 +719,8 @@ class BotMemories:
         if bot.memory:
             self.listen(bot.id, message.content, model=bot.model, message_id=message.id,
                         now=message.created_at)
+        else:
+            self.store.leave_out(bot.id, message.id)
 
     def listen(
         self, bot_id: Optional[str], text: str, *, model: str, now: float,
@@ -725,14 +771,15 @@ class BotMemories:
         """Sort what was heard, giving way whenever someone needs the model."""
         saved = 0
         for bot_id in self.store.waiting():
-            while not self._closing.is_set():
-                lines = self.store.heard(bot_id)[: self.limits.lines_per_pass]
-                bot = self._sorted_by(bot_id, lines)
-                # Loading a model for this alone would push out one the owner is using.
-                if bot is None or not self.loaded(bot.model):
-                    break
+            while not self._closing.is_set() and self._ready(bot_id) is not None:
+                lines: list[HeardLine] = []
                 try:
                     with self.gate.slot(self._closing) as lease:
+                        # Waiting for a quiet moment can take hours, so look again.
+                        ready = self._ready(bot_id)
+                        if ready is None:
+                            break
+                        bot, lines = ready
                         kept = self.sorter.sort(bot, lines, self._known(bot_id, lines), lease)
                 except (BotCancelled, BotModelBusy):
                     return saved
@@ -748,14 +795,18 @@ class BotMemories:
         self._measure_meaning()
         return saved
 
-    def _sorted_by(
-        self, bot_id: Optional[str], lines: Sequence[HeardLine]
-    ) -> Optional[BotConfig]:
+    def _ready(self, bot_id: Optional[str]) -> Optional[tuple[BotConfig, list[HeardLine]]]:
+        """The next lines to sort and who sorts them, if that can be done now."""
+        lines = self.store.heard(bot_id)[: self.limits.lines_per_pass]
         if not lines:
             return None
-        if bot_id is not None:
-            return self.bots.get(bot_id)
-        return BotConfig(id=CHATS, name="Chats", instructions="Chats", model=lines[-1].model)
+        bot = (
+            self.bots.get(bot_id)
+            if bot_id is not None
+            else BotConfig(id=CHATS, name="Chats", instructions="Chats", model=lines[-1].model)
+        )
+        # Loading a model for this alone would push out one the owner is using.
+        return (bot, lines) if bot is not None and self.loaded(bot.model) else None
 
     def _known(self, bot_id: Optional[str], lines: Sequence[HeardLine]) -> list[Memory]:
         """The memories that new lines are most likely to change."""
@@ -818,9 +869,7 @@ class BotMemories:
             asked = self.bots.run_messages(run.id)
             query = " ".join(item.content for item in asked)
             given = {item.id for item in (*self.bots.history(run), *asked)}
-            loose = self._earlier_lines(
-                bot, own, given, period_meant(query, self.wall_clock(), zone)
-            )
+            loose = self._earlier_lines(bot, own, given, query, zone)
             told = [item for item in own if item.source != NOTED]
         else:
             query, loose, told = bot.instructions, [], [i for i in own if i.source != NOTED]
@@ -841,19 +890,26 @@ class BotMemories:
         bot: BotConfig,
         own: Sequence[Memory],
         shown: set[int],
-        period: Optional[tuple[float, float]],
+        query: str,
+        zone: Optional[tzinfo],
     ) -> list[Line]:
         """What the owner wrote before the part of the conversation the bot is given.
 
         Old questions only matter to someone who asks about the day they asked them.
         """
-        shown = shown | {item.message_id for item in own if item.message_id is not None}
+        shown = shown | self.store.left_out(bot.id)
+        shown |= {item.message_id for item in own if item.message_id is not None}
+        period, wanted = period_meant(query, self.wall_clock(), zone), set(stems(query))
         lines = []
         for message in self.bots.messages(bot.id, limit=self.bots.settings().max_messages):
-            if message.role != "user" or message.id in shown or holds_secret(message.content):
+            text = message.content
+            if message.role != "user" or message.id in shown or len(text) > MAX_OWN_CHARS:
                 continue
-            words = own_words(message.content)
             asked_then = period is not None and period[0] <= message.created_at < period[1]
+            # The careful checks take time, so only what fits the question gets that far.
+            if (wanted.isdisjoint(stems(text)) and not asked_then) or holds_secret(text):
+                continue
+            words = own_words(text)
             if words and (asked_then or not only_asks(words)):
                 lines.append(
                     Line(f"message:{message.id}", words, message.created_at, loose=True)
