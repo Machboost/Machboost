@@ -2238,6 +2238,7 @@ class MachBoostHTTPServer(ThreadingHTTPServer):
         self._reaper.join(timeout=2.0)
         self.bots.close()
         self.bots.store.close()
+        self.mcp_connectors.close()
         self.manager.close()
         if self.memory_store is not None:
             self.memory_store.close()
