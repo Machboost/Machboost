@@ -129,7 +129,7 @@ class RememberingTests(MemoryTestCase):
         self.assertEqual((old.current, old.replaced_by, old.replaced_at),
                          (False, new.id, new.said_at))
         self.tell(bot, "How much rent do I pay?")
-        self.assertIn("has changed since", self.prompt())
+        self.assertIn("changed since, at least in part", self.prompt())
 
         self.memories.edit(old.id, now=self.wall(), current=True)
         self.assertTrue(self.memories.list(bot.id)[0].current)
