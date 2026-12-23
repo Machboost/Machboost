@@ -883,7 +883,7 @@ public final class MachBoostAPI: MachBoostAPIProtocol, @unchecked Sendable {
         )
     }
 
-    private func stream<
+    func stream<
         RequestBody: Encodable & Sendable,
         Event: Decodable & Sendable
     >(
