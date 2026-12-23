@@ -462,7 +462,7 @@ def _print_memories(
         marks = "".join(
             f"  ({mark})"
             for mark, shown in (
-                (f"out of date since {_time(item['replaced_at'])}", not item["current"]),
+                (f"changed on {_time(item['replaced_at'])}", not item["current"]),
                 ("shared with every bot", item["shared"]),
             )
             if shown
