@@ -92,7 +92,8 @@ OWNER_LINES = (
     "leave them alone when they do not:"
 )
 PAST_LINES = (
-    "What your owner told you before that has changed since. Only for questions about the past:"
+    "What your owner told you before that has changed since, at least in part. Where what they "
+    "said later differs, the later line is true:"
 )
 THAT_TIME_LINES = "What your owner told you at the time they ask about:"
 SHARED_LINES = "What your owner lets every bot know:"
