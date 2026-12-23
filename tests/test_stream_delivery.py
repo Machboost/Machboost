@@ -6,7 +6,12 @@ import unittest
 from urllib.request import Request, urlopen
 
 from machboost.server import MachBoostHTTPServer, RuntimeManager
+from tests.app_files import use_temporary_app_files
 from tests.test_server import FakeAccelerator, FakeMuseStats
+
+
+def setUpModule() -> None:
+    use_temporary_app_files()
 
 
 class GatedAccelerator(FakeAccelerator):
