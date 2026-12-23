@@ -69,6 +69,22 @@ final class BotBrowserAgentTests: XCTestCase {
         XCTAssertTrue(outcome.page?.text.contains("pressed inside") == true, outcome.page?.text ?? "")
     }
 
+    /// Google wraps its search results like this.
+    func testWhatAContainerWithoutABoxHoldsIsRead() async throws {
+        let page = try await open("/boxless")
+        XCTAssertTrue(page.text.contains("First result"), page.text)
+        XCTAssertFalse(page.text.contains("Hidden result"), page.text)
+    }
+
+    func testABotIsToldThatMoreMayShowFurtherDown() async throws {
+        let top = try await open("/reveal")
+        XCTAssertFalse(top.text.contains("$39,990"), top.text)
+        XCTAssertTrue(top.text.contains("after you scroll down"), top.text)
+        let next = await browser.perform(action(.scroll, direction: "down"))
+        XCTAssertTrue(next.page?.text.contains("$39,990") == true, next.page?.text ?? "")
+        XCTAssertFalse(next.page?.text.contains("after you scroll down") == true, next.page?.text ?? "")
+    }
+
     func testAPageThatDrawsItselfLateIsWaitedFor() async throws {
         let page = try await open("/late")
         XCTAssertTrue(page.text.contains("Drawn at last"), page.text)
@@ -403,6 +419,14 @@ final class BotBrowserAgentTests: XCTestCase {
     }
 
     private static let pages: [String: String] = [
+        "/boxless": """
+        <title>Results</title><div><div role="main" style="display:contents"><p>First result</p></div></div>
+        <div style="opacity:0"><div style="display:contents"><p>Hidden result</p></div></div>
+        """,
+        "/reveal": """
+        <title>Car</title><h1>The car</h1><div style="height:1300px"></div><p id="price" style="opacity:0">From $39,990</p>
+        <script>addEventListener("scroll", () => { price.style.opacity = 1; });</script>
+        """,
         "/late": """
         <title>Late</title><script>
         setTimeout(() => { document.body.innerHTML = "<h1>Drawn at last</h1>"; }, 2500);
