@@ -564,7 +564,7 @@ final class UITestMachBoostAPI: MachBoostAPIProtocol, @unchecked Sendable {
                 cached: UITestImageFixture.hasModel || downloadedModels.contains("z-image-turbo"),
                 recommended: false,
                 size: 5.9,
-                memory: 16
+                memory: 24
             ),
         ] : [])
     }
