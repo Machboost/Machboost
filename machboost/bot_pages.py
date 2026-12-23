@@ -498,9 +498,9 @@ class PageTools:
             page_id=page_id,
         )
         return ToolResult(
-            f"Your owner can now see the {'new version of the ' if page.version > 1 else ''}page "
-            f"“{page.title}” ({page.id}). Tell them in a "
-            "sentence what it shows. Do not repeat its contents or invent a link."
+            f"The {'new version of the ' if page.version > 1 else ''}page “{page.title}” "
+            f"({page.id}) is on screen now. Say in one sentence what it shows, speaking to "
+            "your owner as “you”. Do not repeat its contents or invent a link."
         )
 
     def _open(self, page: BotPage) -> ToolResult:
