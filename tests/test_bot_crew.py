@@ -297,6 +297,14 @@ class AccessTests(CrewTestCase):
         reader = self.named("Reader")
         self.assertEqual((reader.file_root, reader.files, reader.files_ask), (str(folder), "read", True))
 
+        # Small models name the tools that come with a folder instead.
+        self.bot(name="Namer")
+        self.ask(tool_reply(REQUEST_ACCESS, {"name": "Namer", "tools": ["list_files", "read_file"], "reason": "x"}))
+        self.assertIn(str(folder), json.dumps(self.approval()[1]["arguments"]))
+        self.model.replies = [BotReply("Granted.")]
+        self.decide("approve")
+        self.assertEqual((self.named("Namer").file_root, self.named("Namer").grants), (str(folder), ()))
+
         # Other wishes do not bring the folder along.
         self.bot(name="Surfer")
         self.ask(tool_reply(REQUEST_ACCESS, {"name": "Surfer", "web": True, "reason": "x"}))
