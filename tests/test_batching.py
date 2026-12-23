@@ -1,6 +1,8 @@
+import importlib.util
 import threading
 import time
 import unittest
+from types import SimpleNamespace
 
 from machboost.batching import (
     BatchCancelled,
@@ -8,6 +10,7 @@ from machboost.batching import (
     BatchRequest,
     BatchToken,
     BatchedAccelerator,
+    MLXBatchBackend,
     PrefillPacer,
     PromptCacheSettings,
     validate_max_batch,
@@ -314,6 +317,37 @@ class BatchedAcceleratorTests(unittest.TestCase):
         accelerator = self.accelerator(unsupported)
         self.assertEqual(accelerator.concurrency, 1)
         self.assertEqual(accelerator.generate("A")[0], "exclusive")
+
+
+@unittest.skipUnless(importlib.util.find_spec("mlx_lm"), "MLX is not installed")
+class SharedBatchOptionsTests(unittest.TestCase):
+    def test_penalties_reach_requests_that_follow_plain_ones(self):
+        import mlx.core as mx
+        from mlx_lm.models.cache import KVCache
+
+        class AlwaysFive:
+            layers = (None,)
+
+            def make_cache(self):
+                return [KVCache()]
+
+            def __call__(self, inputs, cache=None):
+                values = inputs[:, None, :, None].astype(mx.float32)
+                cache[0].update_and_fetch(values, values)
+                return mx.broadcast_to(5.0 - mx.abs(mx.arange(16) - 5.0), (*inputs.shape, 16))
+
+        engine = BatchEngine(max_batch=4)
+        self.addCleanup(engine.close)
+        tokenizer = SimpleNamespace(encode=lambda text: [ord(item) % 16 for item in text])
+        service = SimpleNamespace(model=AlwaysFive(), tokenizer=tokenizer)
+        self.assertTrue(engine.enable(MLXBatchBackend, service), engine.disabled_reason)
+
+        def tokens(**options):
+            request = BatchRequest((1, 2), 4, generation_options=options)
+            return [item.token for item in engine.stream(request)]
+
+        self.assertEqual(tokens(), [5, 5, 5, 5])
+        self.assertEqual(len(set(tokens(presence_penalty=9.0))), 4)
 
 
 class ReplicaCapacityTests(unittest.TestCase):
