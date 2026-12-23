@@ -1,6 +1,14 @@
 import unittest
 
-from machboost.coding_text import Edit, EditError, FilePatch, apply_edits, parse_patch, patched_text
+from machboost.coding_text import (
+    Edit,
+    EditError,
+    FilePatch,
+    apply_edits,
+    changed_lines,
+    parse_patch,
+    patched_text,
+)
 
 
 def patch(text, body):
@@ -25,6 +33,12 @@ class EditTests(unittest.TestCase):
             apply_edits("  x = 1\n    x = 1\n", [Edit("x = 1\n\n", "x = 2")])
         with self.assertRaisesRegex(EditError, "2 matches"):
             apply_edits("x\nx\n", [Edit("x", "y")])
+
+    def test_changed_lines_are_shown_with_their_numbers(self):
+        self.assertEqual(changed_lines("a\nb\nc\n", "a\nx\ny\nc\n"), "     2  x\n     3  y")
+        self.assertEqual(changed_lines("a\nb\n", "a\n"), "")
+        self.assertEqual(changed_lines("a\na\n", "a\na\na\n"), "     3  a")
+        self.assertEqual(changed_lines("", "\n".join("abcdefghijklmnop")), "")
 
     def test_empty_and_pointless_edits_are_refused(self):
         for old, new in (("", "x"), ("x", "x")):
