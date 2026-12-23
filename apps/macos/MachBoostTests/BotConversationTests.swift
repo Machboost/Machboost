@@ -121,6 +121,21 @@ final class BotConversationTests: XCTestCase {
         XCTAssertEqual(groups.map { $0.conversations.map(\.title) }, [["0"], ["1"], ["2", "7"], ["8", "30"], ["31"]])
     }
 
+    func testMainBotApprovalsShowEverythingTheyGrant() throws {
+        let call = try JSONDecoder().decode(BotApproval.Call.self, from: Data("""
+        {"bot_id":"lead","server_id":"crew","tool":"request_access","summary":"Wants to let Reader read a folder",
+         "arguments":{"bot":"Reader","folder":"/tmp/a\\u200bb","tools":["x/y"]}}
+        """.utf8))
+
+        XCTAssertEqual(call.summary, "Wants to let Reader read a folder")
+        let lines = try XCTUnwrap(BotFormat.lines(call.arguments)).components(separatedBy: "\n")
+        XCTAssertEqual(lines[0], "bot: Reader")
+        XCTAssertEqual(lines[1], "folder: /tmp/a\\u{200b}b")
+        // A list keeps its layout, so it may take several lines.
+        XCTAssertTrue(lines[2].hasPrefix("tools: "))
+        XCTAssertTrue(lines.dropFirst(2).joined().contains("\"x"))
+    }
+
     func testSmallModelsWarnAboutTools() {
         func model(_ size: Double?, _ capabilities: [String] = ["chat", "tools"]) -> CatalogModel {
             CatalogModel(
