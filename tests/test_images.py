@@ -86,7 +86,7 @@ class RuleTests(unittest.TestCase):
 
         def judge(question, answers):
             asked.append(question)
-            bad = 0.9 if "real person" in question else 0.1
+            bad = 0.9 if "real person" in question else 0.0
             return {answers[0]: bad, answers[1]: 1 - bad}
 
         self.assertEqual(MeaningRules(judge).broken("a fox, say No"), REAL_PERSON)
