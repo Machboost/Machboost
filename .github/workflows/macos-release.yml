@@ -24,6 +24,9 @@ jobs:
     if: vars.MACHBOOST_SIGNED_RELEASES == 'true'
     runs-on: macos-15
     timeout-minutes: 120
+    env:
+      # The voice code needs the macOS 26 SDK; the runner defaults to Xcode 16.
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     steps:
       - uses: actions/checkout@v6
         with:
@@ -174,6 +177,9 @@ jobs:
     if: vars.MACHBOOST_SIGNED_RELEASES != 'true'
     runs-on: macos-15
     timeout-minutes: 120
+    env:
+      # The voice code needs the macOS 26 SDK; the runner defaults to Xcode 16.
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     steps:
       - uses: actions/checkout@v6
         with:
