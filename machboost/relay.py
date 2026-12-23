@@ -9,14 +9,16 @@ import socket
 import subprocess
 import sys
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any, Optional
 from urllib.error import URLError
 from urllib.parse import unquote, urlparse
 from urllib.request import urlopen
+
 from .http_body import MAX_BODY_BYTES, decode_body
 from .http_security import AllowlistRequestGuard, RequestGuard
+from .local_server import LocalHTTPServer
 from .pool_settings import PoolSettings
 from .streams import StreamGuard, stream_protocol
 from .upstream import UpstreamAborted, UpstreamError, UpstreamExchange
@@ -181,7 +183,7 @@ def stop_claude_gateway_relay(*, state_path: Optional[Path] = None) -> None:
         pass
 
 
-class LoopbackRelayServer(ThreadingHTTPServer):
+class LoopbackRelayServer(LocalHTTPServer):
     daemon_threads = True
 
     def __init__(
