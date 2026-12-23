@@ -34,6 +34,7 @@ from machboost.bots import (
     SQLiteBotStore,
     ToolGrant,
     interactive_activity,
+    only_reads,
 )
 from machboost.extensions import ExtensionStore
 from machboost.scheduler import RequestAdmissionError
@@ -80,6 +81,21 @@ class FakeConnectors:
         self.calls.append((name, arguments))
         self.on_call()
         return {"text": f"{name} finished", "is_error": False}
+
+
+class ReadingToolTests(unittest.TestCase):
+    def test_only_clear_cases_count_as_reading(self) -> None:
+        def reads(name, **hints):
+            return only_reads({"name": name, "annotations": hints or None})
+
+        for name in ("get_team", "listIssues", "search-code", "find_issue"):
+            self.assertTrue(reads(name), name)
+        for name in ("create_deal", "delete_goal", "update", "getaway_book", "do_get", "", "42"):
+            self.assertFalse(reads(name), name)
+        # What the connector says about a tool counts for more than its name.
+        self.assertFalse(reads("get_team", readOnlyHint=False))
+        self.assertFalse(reads("get_team", readOnlyHint=True, destructiveHint=True))
+        self.assertTrue(reads("audience", readOnlyHint=True))
 
 
 class ScriptedModel:
