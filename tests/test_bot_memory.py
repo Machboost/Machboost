@@ -252,6 +252,22 @@ class TimingTests(MemoryTestCase):
         self.memory.catch_up()
         self.assertEqual(self.sorter_model.requests, [])
 
+    def test_a_first_message_is_sorted_once_its_model_has_loaded(self) -> None:
+        self.memory.limits = MemoryLimits(retry_seconds=0.02)
+        self.memory.gate = IdleInferenceGate(
+            lambda: False, lambda: BotSettings(idle_grace_seconds=0.0)
+        )
+        bot, done = self.bot(), threading.Event()
+        self.sorter_model.replies = [lambda: done.set() or "1 | fact | sister | none"]
+        self.loaded = False
+        self.memory.start()
+        self.addCleanup(self.memory.close)
+        self.tell(bot, "My sister is Ana")
+        self.assertFalse(done.wait(0.1))
+        self.loaded = True
+
+        self.assertTrue(done.wait(10))
+
     def test_the_background_thread_sorts_and_stops(self) -> None:
         self.memory.gate = IdleInferenceGate(
             lambda: False, lambda: BotSettings(idle_grace_seconds=0.0)
