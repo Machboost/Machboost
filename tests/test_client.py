@@ -21,6 +21,11 @@ from machboost.client import (
     machboost_app_api_token,
 )
 from machboost.server import MachBoostHTTPServer, RuntimeManager
+from tests.app_files import use_temporary_app_files
+
+
+def setUpModule() -> None:
+    use_temporary_app_files()
 
 
 @dataclass
