@@ -38,7 +38,10 @@ def available_programs(shell: str) -> str:
         return ""
     names = {Path(line).name for line in found.splitlines()}
     listed = ", ".join(name for name in PROGRAMS if name in names)
-    return f"{platform.system().replace('Darwin', 'macOS')} with {Path(shell).name}. Installed: {listed}."
+    system = f"{platform.system().replace('Darwin', 'macOS')} with {Path(shell).name}. Installed: {listed}."
+    if "python3" in names and "pytest" not in names:
+        system += " There is no pytest here, so run Python tests with python3 -m unittest."
+    return system
 
 
 def project_instructions(root: Path) -> tuple[str, list[str]]:
