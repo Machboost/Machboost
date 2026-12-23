@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import time
 import unittest
 
 from machboost.memory_recall import Line, MixedRanker, period_meant, stems
@@ -129,6 +130,14 @@ class SecretTests(unittest.TestCase):
         ):
             with self.subTest(text=text):
                 self.assertTrue(holds_secret(text))
+
+    def test_odd_messages_are_checked_quickly(self) -> None:
+        started = time.perf_counter()
+        for part in ("1 ", "code ", "'", "<", "ok ", "A1b2 ", "a", "is it "):
+            text = part * (8_000 // len(part))
+            holds_secret(text), own_words(text), only_asks(text), about_themselves(text)
+
+        self.assertLess(time.perf_counter() - started, 1.0)
 
     def test_ordinary_facts_are_not_secrets(self) -> None:
         for text in (
