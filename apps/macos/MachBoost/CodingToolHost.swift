@@ -39,11 +39,13 @@ struct CodingToolbox: Decodable, Sendable {
     private static let policyMark = "{policy}"
 
     let tools: [Tool]
+    let sandbox: CodingSandboxStatus
     private let prompt: String
 
-    init(tools: [Tool], prompt: String) {
+    init(tools: [Tool], prompt: String, sandbox: CodingSandboxStatus) {
         self.tools = tools
         self.prompt = prompt
+        self.sandbox = sandbox
     }
 
     func definitions(for mode: CodingPermissionMode) -> [APIToolDefinition] {
@@ -102,12 +104,18 @@ protocol CodingToolService: Sendable {
         approving prepared: PreparedToolCall,
         onOutput: @escaping @Sendable (String) -> Void
     ) async throws -> CodingToolResult
+    /// Opens one thing the sandbox refused. Only ever called with the person's answer.
+    func allow(_ access: CodingBlockedAccess, scope: CodingSandboxScope) async throws -> CodingSandboxStatus
+    func setSandbox(active: Bool) async throws -> CodingSandboxStatus
+    func forgetSandboxAccess() async throws -> CodingSandboxStatus
 }
 
 enum CodingToolHostError: LocalizedError, Equatable {
     case couldNotStart(String)
     case stopped
     case failed(String)
+    /// A command failed, and the sandbox had refused it something.
+    case blocked(String, [CodingBlockedAccess])
 
     var errorDescription: String? {
         switch self {
@@ -115,7 +123,7 @@ enum CodingToolHostError: LocalizedError, Equatable {
             "MachBoost could not start its coding tools." + (reason.isEmpty ? "" : " \(reason)")
         case .stopped:
             "The coding tools stopped unexpectedly. MachBoost starts them again for the next step."
-        case let .failed(message):
+        case let .failed(message), let .blocked(message, _):
             message
         }
     }
@@ -145,6 +153,22 @@ actor CodingToolHost: CodingToolService {
     }
 
     private struct Target: Encodable { let target: Int }
+
+    private struct Answer: Encodable {
+        struct Access: Encodable {
+            let kind: String
+            let target: String
+        }
+
+        let access: Access
+        let scope: CodingSandboxScope
+    }
+
+    private struct SandboxChange: Encodable {
+        var active: Bool?
+        var forget: Bool?
+    }
+
     private struct Empty: Codable {}
 
     private struct Reply<Value: Decodable>: Decodable {
@@ -163,6 +187,7 @@ actor CodingToolHost: CodingToolService {
         let name: String
         let content: String
         let changes: [CodingFileChange]
+        let blocked: [CodingBlockedAccess]?
     }
 
     private struct Jobs: Decodable {
@@ -206,10 +231,26 @@ actor CodingToolHost: CodingToolService {
         let outcome: Outcome = try await request(
             "run", Call(call: call, token: prepared.token), onOutput: onOutput
         )
-        guard outcome.status == "done" else { throw CodingToolHostError.failed(outcome.content) }
+        guard outcome.status == "done" else {
+            let blocked = outcome.blocked ?? []
+            throw blocked.isEmpty
+                ? CodingToolHostError.failed(outcome.content) : .blocked(outcome.content, blocked)
+        }
         return CodingToolResult(
             callID: call.id, name: outcome.name, content: outcome.content, changes: outcome.changes
         )
+    }
+
+    func allow(_ access: CodingBlockedAccess, scope: CodingSandboxScope) async throws -> CodingSandboxStatus {
+        try await request("allow", Answer(access: .init(kind: access.kind, target: access.target), scope: scope))
+    }
+
+    func setSandbox(active: Bool) async throws -> CodingSandboxStatus {
+        try await request("sandbox", SandboxChange(active: active))
+    }
+
+    func forgetSandboxAccess() async throws -> CodingSandboxStatus {
+        try await request("sandbox", SandboxChange(forget: true))
     }
 
     /// Whether closing this host would interrupt something.
