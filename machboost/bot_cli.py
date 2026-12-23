@@ -115,6 +115,7 @@ def add_bot_commands(
     change_one.add_argument("--search", metavar="WORDS", help="Only what has all these words.")
     change_one.add_argument("--add", metavar="TEXT", help="Remember this.")
     change_one.add_argument("--edit", nargs=2, metavar=("ID", "TEXT"), help="Change the wording.")
+    change_one.add_argument("--keep", metavar="ID", help="Let the bot use a note it made.")
     change_one.add_argument("--share", metavar="ID", help="Let every bot use this one.")
     change_one.add_argument("--unshare", metavar="ID", help="Keep this one to this bot again.")
     change_one.add_argument("--delete", metavar="ID", help="Forget this one.")
@@ -432,6 +433,9 @@ def _memory(client: MachBoostClient, args: argparse.Namespace, output: TextIO) -
     elif args.edit is not None:
         client.post(path, {"memory_id": args.edit[0], "content": args.edit[1]})
         print("changed", file=output)
+    elif args.keep is not None:
+        client.post(path, {"memory_id": args.keep, "keep": True})
+        print("the bot can use it now", file=output)
     elif args.share is not None or args.unshare is not None:
         shared = args.share is not None
         client.post(path, {"memory_id": args.share or args.unshare, "shared": shared})
@@ -464,6 +468,7 @@ def _print_memories(
             for mark, shown in (
                 (f"changed on {_time(item['replaced_at'])}", not item["current"]),
                 ("shared with every bot", item["shared"]),
+                ("not used until you --keep it", item["held"]),
             )
             if shown
         )
