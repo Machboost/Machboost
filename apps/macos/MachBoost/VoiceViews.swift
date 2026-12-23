@@ -79,6 +79,11 @@ struct VoiceButton: View {
         .onDisappear {
             if isMine { voice.input.cancel() }
         }
+#if DEBUG
+        .onAppear {
+            if UITestVoice.talksByItself { perform(.start) }
+        }
+#endif
     }
 
     private func perform(_ action: VoicePress.Action?) {
