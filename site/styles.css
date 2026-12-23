@@ -615,8 +615,8 @@ h1 {
   padding-bottom: 28px;
 }
 
-.talk .bubble:not(.mine),
-.talk-card {
+.talk .bubble,
+.talk .talk-card {
   background: var(--canvas);
 }
 
@@ -671,7 +671,7 @@ h1 {
   display: flex;
   align-items: center;
   gap: 12px;
-  min-width: min(320px, 100%);
+  width: min(320px, 100%);
   padding: 10px 18px 10px 10px;
   border-radius: 20px;
   background: var(--inset);
