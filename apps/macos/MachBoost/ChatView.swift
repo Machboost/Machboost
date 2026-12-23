@@ -75,6 +75,7 @@ struct ChatView: View {
     @AppStorage("machboost.chat.temperature") private var temperature = 0.2
     @AppStorage("machboost.chat.reasoningStrength") private var reasoningStrength = "auto"
     @AppStorage("machboost.chat.extensionToolsEnabled") private var extensionToolsEnabled = false
+    @AppStorage("machboost.chat.picturesEnabled") private var picturesEnabled = false
     @AppStorage("machboost.chat.repositoryContextEnabled") private var repositoryContextEnabled = false
     @AppStorage("machboost.chat.showReasoning") private var showReasoning = true
     @AppStorage("machboost.chat.autoSummarize") private var autoSummarize = true
@@ -1103,6 +1104,9 @@ struct ChatView: View {
                     if appState.mcpServers.contains(where: \.enabled) {
                         extensionToolsButton
                     }
+                    if picturesAvailable {
+                        picturesButton
+                    }
                     if selectedWorkspace != nil, !codingSessionAvailable {
                         repositoryContextButton
                     }
@@ -1303,6 +1307,24 @@ struct ChatView: View {
         .accessibilityLabel("Connected tools")
         .accessibilityValue(extensionToolsEnabled ? "On" : "Off")
         .help("Allow this chat to search and call enabled MCP connectors")
+    }
+
+    /// Pictures are made and kept on this Mac, so only its own models are offered the tool.
+    private var picturesAvailable: Bool { appState.inferenceMode == .local && appState.canMakeImages }
+    private var makesPictures: Bool { picturesEnabled && picturesAvailable }
+
+    private var picturesButton: some View {
+        Button {
+            picturesEnabled.toggle()
+        } label: {
+            ChatControlLabel(title: "Pictures", symbol: "photo", selected: picturesEnabled, tint: .teal)
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .accessibilityLabel("Pictures")
+        .accessibilityValue(picturesEnabled ? "On" : "Off")
+        .accessibilityIdentifier("chat-pictures")
+        .help("Let this chat make pictures on this Mac")
     }
 
     private var repositoryContextButton: some View {
@@ -1942,6 +1964,7 @@ struct ChatView: View {
             && appState.mcpServers.contains { $0.enabled }
         let availableTools = (coding?.toolbox.definitions(for: permissionMode) ?? [])
             + (usesExtensionTools ? ExtensionTools.definitions : [])
+            + (makesPictures ? [ChatPictures.definition] : [])
         let toolsActive = !availableTools.isEmpty
         defer {
             turnMetrics.apply(to: assistant)
@@ -2192,7 +2215,20 @@ struct ChatView: View {
                     let permission: CodingPermissionDecision
                     let approval: ToolApproval
                     let run: () async throws -> CodingToolResult
-                    if ExtensionTools.supports(call) {
+                    if ChatPictures.supports(call), makesPictures {
+                        toolName = call.function.name
+                        permission = .allow
+                        approval = ToolApproval(connector: call)
+                        run = {
+                            try await ChatPictures.execute(
+                                call, api: appState.api, store: ChatPictures.store(for: conversation.id)
+                            ) { progress in
+                                activities[activityIndex].output = progress
+                                updateTimeline(&timeline, activity: activities[activityIndex])
+                                persist(timeline, to: assistant)
+                            }
+                        }
+                    } else if ExtensionTools.supports(call) {
                         toolName = call.function.name
                         permission = ExtensionTools.requiresApproval(call) ? .ask : .allow
                         approval = ToolApproval(connector: call)
@@ -2491,6 +2527,9 @@ struct ChatView: View {
         }
         if extensionToolsEnabled && appState.mcpServers.contains(where: \.enabled) {
             additionalBytes += (try? JSONEncoder().encode(ExtensionTools.definitions).count) ?? 0
+        }
+        if makesPictures {
+            additionalBytes += (try? JSONEncoder().encode(ChatPictures.definition).count) ?? 0
         }
         additionalBytes += Int(min(200_000, conversation.orderedAttachments
             .filter { $0.kind == .text }
@@ -3129,7 +3168,10 @@ private struct MessageRow: View {
 
     private func toolActivityList(_ activities: [CodingToolActivity]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            ForEach(activities) { activity in
+            ForEach(activities.filter { ChatPictures.supports($0.call) }) { activity in
+                ChatPictureView(activity: activity, conversationID: message.conversation?.id)
+            }
+            ForEach(activities.filter { !ChatPictures.supports($0.call) }) { activity in
                 VStack(alignment: .leading, spacing: 0) {
                     Button {
                         withAnimation(.easeInOut(duration: 0.14)) {
