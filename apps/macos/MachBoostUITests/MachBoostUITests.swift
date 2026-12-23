@@ -995,6 +995,10 @@ final class MachBoostUITests: XCTestCase {
         ]
         app.launchEnvironment["MACHBOOST_UI_TESTING"] = "1"
         app.launchEnvironment["MACHBOOST_SOURCE_ROOT"] = repositoryRoot()
+        // Whatever the app starts keeps its files here, away from those of the person.
+        let home = "/private/tmp/machboost-ui-tests"
+        app.launchEnvironment["MACHBOOST_HOME"] = home
+        app.launchEnvironment["MACHBOOST_WORKSPACE_HOME"] = home + "/workspaces"
         for (key, value) in environment {
             app.launchEnvironment[key] = value
         }
