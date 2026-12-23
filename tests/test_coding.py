@@ -3,7 +3,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from machboost.coding import (
     CodingWorkspace,
@@ -12,6 +12,7 @@ from machboost.coding import (
     project_guidance,
     project_instructions,
 )
+from machboost.coding_project import available_programs
 
 
 def call(name, arguments=None, call_id="call_1"):
@@ -89,7 +90,6 @@ class CodingWorkspaceTests(unittest.TestCase):
                 "background_command",
                 "git_diff",
                 "read_web_page",
-                "update_plan",
             ],
         )
         # Local models fumble these, so they are accepted without being offered.
@@ -658,6 +658,24 @@ class CodingWorkspaceTests(unittest.TestCase):
         self.assertIn("Never claim a file changed", prompt)
         self.assertIn("Installed: ", prompt)
         self.assertIn("python3", prompt)
+
+    def test_a_missing_test_runner_is_named_with_what_to_use_instead(self):
+        def programs(*found):
+            listing = "\n".join(f"/usr/bin/{name}" for name in found)
+            with patch("machboost.coding_project.subprocess.run", return_value=Mock(stdout=listing)):
+                return available_programs("/bin/zsh")
+
+        self.assertIn("python3 -m unittest", programs("git", "python3"))
+        self.assertNotIn("unittest", programs("python3", "pytest"))
+        self.assertNotIn("unittest", programs("git"))
+
+    def test_saving_the_same_content_again_points_at_the_test(self):
+        workspace = CodingWorkspace(self.root, permission_mode="bypass")
+        workspace.execute(call("write_file", {"path": "new.py", "content": "x = 1\n"}))
+        again = workspace.execute(call("write_file", {"path": "new.py", "content": "x = 1\n"}))
+
+        self.assertEqual(again.status, "error")
+        self.assertIn("check whether the test expects the right result", again.content)
 
 
 
