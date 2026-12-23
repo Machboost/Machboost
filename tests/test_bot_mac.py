@@ -21,6 +21,7 @@ from machboost.bot_mac import (
     TYPE,
     WAIT,
     MacBridge,
+    MacElement,
     MacPolicy,
     MacScreen,
     MacTools,
@@ -150,10 +151,11 @@ class PolicyTests(unittest.TestCase):
             "Send", "Send Later", "Reply All", "Buy Now", "Place Order", "Pay $20", "Delete…",
             "Don’t Save", "Move to Trash", "Empty Bin", "OK", "Yes", "Continue", "Confirm", "Share",
             "Checkout", "Check Out", "Erase All", "Sign Out", "Quit Mail", "Post", "Allow", "…", "→",
+            "Place Bid", "GET", "Start Free Trial", "Withdraw", "Wipe Disk", "Turn Off", "Se\u200bnd", "Ｓｅｎｄ",
         ):
             with self.subTest(label=label):
                 self.driver.screen = replace(
-                    SCREEN, elements={1: replace(SCREEN.elements[1], name=label)}
+                    SCREEN, elements={1: MacElement.from_dict(element("button", label, "button"))}
                 )
                 self.assertEqual(self.check(PRESS, "act", ref=1).verdict, "ask")
 
