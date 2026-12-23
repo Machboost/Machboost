@@ -91,7 +91,7 @@ final class UITestBotFixture: @unchecked Sendable {
                 running: true,
                 paused: paused,
                 pendingApprovals: approvals.count,
-                settings: BotSettings(inferencePolicy: policy, browserActionSeconds: isLegacy ? nil : 60)
+                settings: BotSettings(inferencePolicy: policy, browserActionSeconds: isLegacy ? nil : 60, macActionSeconds: isLegacy ? nil : 60)
             )
         }
     }
@@ -116,6 +116,8 @@ final class UITestBotFixture: @unchecked Sendable {
                 web: draft.web,
                 notify: draft.notify,
                 browser: draft.browser,
+                mac: draft.mac,
+                macApps: draft.macApps,
                 thinking: draft.thinking,
                 lead: existing?.lead
             )
@@ -303,6 +305,8 @@ final class UITestBotFixture: @unchecked Sendable {
                 web: bot.web,
                 notify: bot.notify,
                 browser: bot.browser,
+                mac: bot.mac,
+                macApps: bot.macApps,
                 thinking: bot.thinking,
                 lead: bot.lead
             )
@@ -466,6 +470,9 @@ final class UITestBotFixture: @unchecked Sendable {
                 web: settings.web,
                 notify: true,
                 browser: bot.id == Self.botID ? .ask : .off,
+                mac: bot.id == Self.botID && screen == "mac" ? .ask : .off,
+                macApps: bot.id == Self.botID && screen == "mac"
+                    ? [BotMacApp(id: "com.apple.Notes", name: "Notes"), BotMacApp(id: "com.apple.reminders", name: "Reminders")] : [],
                 thinking: .off,
                 warnings: settings.web == .allow
                     ? ["This bot can read a private folder and open web pages without asking. A page could trick it into sending what it read to someone else."]
