@@ -584,7 +584,8 @@ class CodingWorkspace:
                 items.insert(0, single)
         if not items:
             raise ValueError("missing required argument: old_text")
-        return items
+        # One pointless edit should not cost the useful ones that came with it.
+        return [item for item in items if item.get("old_text") != item.get("new_text")] or items
 
     def _plan_write_file(self, arguments: dict[str, Any]) -> tuple[tuple[FileChange, ...], str]:
         path = self._path(_required(arguments, "path"))
