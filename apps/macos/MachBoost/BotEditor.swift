@@ -9,6 +9,7 @@ struct BotEditor: View {
     @State private var interval: BotInterval
     @State private var time: Date
     @State private var tools: BotToolsResponse?
+    @State private var openConnectors: Set<String> = []
     @State private var toolError: String?
     @State private var isSaving = false
     let needsFolder: Bool
@@ -238,7 +239,20 @@ struct BotEditor: View {
                     Divider()
                     imagesRow
                 }
-                ForEach(rows) { row in
+                ForEach(connectors) { connector in
+                    Divider()
+                    BotConnectorRow(connector: connector, grants: $draft.grants, isOpen: Binding(
+                        get: { openConnectors.contains(connector.id) },
+                        set: { isOpen in
+                            if isOpen { openConnectors.insert(connector.id) } else { openConnectors.remove(connector.id) }
+                        }
+                    ))
+                    ForEach(rows.filter { shows($0, in: connector) }) { row in
+                        Divider()
+                        toolRow(row).padding(.leading, 17)
+                    }
+                }
+                ForEach(rows.filter { $0.tool == nil }) { row in
                     Divider()
                     toolRow(row)
                 }
@@ -434,12 +448,20 @@ struct BotEditor: View {
         let grant: BotToolGrant?
     }
 
+    private var connectors: [BotConnector] { BotConnector.grouped(tools?.tools ?? []) }
+
+    /// A tool that changed since it was allowed needs an answer, so it never stays hidden.
+    private func shows(_ row: ToolRow, in connector: BotConnector) -> Bool {
+        guard let tool = row.tool, tool.serverID == connector.id else { return false }
+        return openConnectors.contains(connector.id) || (row.grant.map { $0.fingerprint != tool.fingerprint } ?? false)
+    }
+
     /// Granted tools that no longer exist stay visible so they can be removed.
     private var rows: [ToolRow] {
         let listed = (tools?.tools ?? []).map { tool in
             ToolRow(
                 id: tool.id,
-                title: "\(tool.serverName): \(tool.tool)",
+                title: tool.tool,
                 detail: tool.description ?? "",
                 tool: tool,
                 grant: draft.grants.first { $0.serverID == tool.serverID && $0.tool == tool.tool }
