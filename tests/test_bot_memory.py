@@ -309,6 +309,12 @@ class TrustTests(MemoryTestCase):
         self.assertEqual(self.model.requests[-1]["bot"], "Helper")
         self.assertNotIn("Ana", self.prompt())
 
+    def test_memory_and_unwatched_web_pages_come_with_a_warning(self) -> None:
+        warned = self.service.warnings(self.bot(web="allow"))
+        self.assertIn("remembers things about you", warned[0])
+        for name, values in (("Asks", {"web": "ask"}), ("Off", {"web": "allow", "memory": False})):
+            self.assertEqual(self.service.warnings(self.bot(name=name, **values)), [])
+
     def test_secrets_are_refused_everywhere(self) -> None:
         bot = self.bot()
         secret = "Remember my password is sunflower"
