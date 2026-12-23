@@ -660,7 +660,7 @@ struct RootView: View {
         }
         let defaultModel = uiTestModel
             ?? appState.activeCatalog.first(where: { $0.cached && $0.recommended })?.name
-            ?? appState.activeCatalog.first(where: \.cached)?.name
+            ?? appState.activeCatalog.first(where: { $0.cached && !$0.makesImages })?.name
             ?? "llama3.2:3b"
         let conversation = Conversation(model: defaultModel)
         modelContext.insert(conversation)
@@ -751,6 +751,7 @@ struct RootView: View {
             if index == 0 {
                 chat.messages.append(ChatMessage(role: .assistant, content: Self.uiTestReply, conversation: chat))
                 chat.messages.append(ChatMessage(role: .user, content: "Can you write the test too?", conversation: chat))
+                UITestImageFixture.addPicture(to: chat)
                 if environment["MACHBOOST_UI_TEST_DESTINATION"] == "chat" { selection = .conversation(chat.id) }
             }
         }
@@ -804,6 +805,7 @@ struct RootView: View {
         for attachment in conversation.attachments {
             AttachmentStore.remove(attachment)
         }
+        try? ChatPictures.store(for: conversation.id).deleteAll()
         modelContext.delete(conversation)
         try? modelContext.save()
         if selection == .conversation(conversation.id) {
