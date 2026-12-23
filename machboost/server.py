@@ -21,7 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from functools import wraps
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Optional, Sequence
 from urllib.parse import parse_qs, unquote, urlparse
@@ -44,6 +44,7 @@ from .claude_desktop import (
 from .generation import ContextWindowError, context_window, output_token_limit
 from .connector_catalog import CATALOG_PATH, FileConnectorCatalog
 from .extensions import ExtensionStore, MCPConnectorManager, MCP_GATEWAY_TOOLS
+from .local_server import LocalHTTPServer
 from .memory import CacheNamespace, MemorySearch, TeamMemoryStore, exchange_memory
 from .model_store import ModelStore, StoredModel, apply_stored_model
 from .models import (
@@ -2219,7 +2220,7 @@ def ollama_model_rows(
     return [rows[name] for name in sorted(rows, key=str.lower)]
 
 
-class MachBoostHTTPServer(ThreadingHTTPServer):
+class MachBoostHTTPServer(LocalHTTPServer):
     daemon_threads = True
     # The socketserver default of 5 drops connections during ordinary bursts.
     request_queue_size = LISTEN_BACKLOG
@@ -7183,7 +7184,7 @@ def serve(
 
 
 @contextmanager
-def stop_on_terminate(server: ThreadingHTTPServer) -> Iterator[None]:
+def stop_on_terminate(server: LocalHTTPServer) -> Iterator[None]:
     """Close normally on SIGTERM, so models held by Ollama are released too."""
     if threading.current_thread() is not threading.main_thread():
         yield  # Only the main thread may install signal handlers.
