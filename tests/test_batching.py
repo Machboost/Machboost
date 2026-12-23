@@ -1,5 +1,6 @@
 import threading
 import time
+from types import SimpleNamespace
 import unittest
 
 from machboost.batching import (
@@ -318,6 +319,26 @@ class BatchedAcceleratorTests(unittest.TestCase):
         ):
             settings = batch_request_options(accelerator, options, None, messages=messages)
             self.assertEqual(settings["prompt_cache"].tail_tokens, expected)
+
+    def test_vision_models_count_a_temporary_message_with_their_processor(self):
+        def batch_info():
+            return {}
+
+        tokenizer = SimpleNamespace(encode=lambda text: [1, 2, 3])
+        messages = [{"role": "user", "content": "héllo"}]
+        usual = PromptCacheSettings().tail_tokens
+        for values, expected in (
+            ({"processor": SimpleNamespace(tokenizer=tokenizer)}, 3),
+            ({"processor": tokenizer}, 3),
+            ({}, 6),
+        ):
+            settings = batch_request_options(
+                SimpleNamespace(batch_info=batch_info, **values),
+                {"temporary_last_message": True},
+                None,
+                messages=messages,
+            )
+            self.assertEqual(settings["prompt_cache"].tail_tokens, usual + expected)
 
     def test_models_that_cannot_batch_still_serve_one_at_a_time(self):
         def unsupported(service, *, max_batch):
