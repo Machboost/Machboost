@@ -93,6 +93,10 @@ actor AccessibilityMacDriver: MacDriver {
 
     func frame(of target: MacTarget) throws -> CGRect { try element(target).element.frame ?? .zero }
 
+    func frame(ofMenu name: String, in appID: String) throws -> CGRect {
+        try item(name, in: menus(of: application(appID)), of: "The menu bar").frame ?? .zero
+    }
+
     /// Finds what a number stands for, and makes sure it still is what was agreed to.
     private func element(_ target: MacTarget) throws -> (element: AXUIElement, described: BotMacElement) {
         guard let snapshot = snapshots[target.appID], let element = snapshot.elements[target.ref],
@@ -166,14 +170,9 @@ actor AccessibilityMacDriver: MacDriver {
     func choose(_ path: [String], in appID: String, window: String?) throws -> String? {
         let app = try application(appID)
         try checkWindow(of: app, is: window)
-        guard let bar = app.element(kAXMenuBarAttribute) else { throw MacProblem("This app has no menus.") }
-        // The first menu belongs to the whole Mac.
-        var items = Array(bar.elements(kAXChildrenAttribute).dropFirst())
+        var items = try menus(of: app)
         for (index, name) in path.enumerated() {
-            guard let item = items.first(where: { Self.sameTitle($0.text(kAXTitleAttribute), name) }) else {
-                let place = index == 0 ? "The menu bar" : "“\(path[index - 1])”"
-                throw MacProblem("\(place) has no “\(name)”. It has: \(Self.listed(items)).")
-            }
+            let item = try item(name, in: items, of: index == 0 ? "The menu bar" : "“\(path[index - 1])”")
             let submenu = item.elements(kAXChildrenAttribute).first?.elements(kAXChildrenAttribute) ?? []
             if index == path.count - 1 {
                 guard submenu.isEmpty else { return "“\(name)” has: \(Self.listed(submenu))." }
@@ -185,6 +184,19 @@ actor AccessibilityMacDriver: MacDriver {
             items = submenu
         }
         return nil
+    }
+
+    private func menus(of app: AXUIElement) throws -> [AXUIElement] {
+        guard let bar = app.element(kAXMenuBarAttribute) else { throw MacProblem("This app has no menus.") }
+        // The first menu belongs to the whole Mac.
+        return Array(bar.elements(kAXChildrenAttribute).dropFirst())
+    }
+
+    private func item(_ name: String, in items: [AXUIElement], of place: String) throws -> AXUIElement {
+        guard let item = items.first(where: { Self.sameTitle($0.text(kAXTitleAttribute), name) }) else {
+            throw MacProblem("\(place) has no “\(name)”. It has: \(Self.listed(items)).")
+        }
+        return item
     }
 
     private static func sameTitle(_ first: String, _ second: String) -> Bool {
