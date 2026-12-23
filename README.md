@@ -1313,6 +1313,8 @@ The app uses the speech recognition and voices of macOS, on the Mac itself. Audi
 never kept or sent anywhere. The microphone is open only while you talk. Spoken words
 are a message like any other, so they cannot approve a request: that takes a click.
 If macOS does not have your language yet, MachBoost offers to get it from Apple.
+For names and noisy rooms, Settings also offers Parakeet, a larger model that hears each
+message again once you stop talking. It covers 25 European languages.
 
 The server has the two OpenAI speech routes. Recordings are turned into text by
 [Parakeet TDT 0.6B v3](https://huggingface.co/mlx-community/parakeet-tdt-0.6b-v3)
