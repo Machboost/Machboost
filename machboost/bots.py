@@ -72,6 +72,7 @@ UNATTENDED_TRIGGERS = ("manual", "schedule")
 TEAMMATE_TRIGGER = "teammate"
 DAY_SECONDS = 86_400.0
 FILE_TOOLS = ("list_files", "read_file")
+FILE_MODES = ("read", "edit", "run")
 # How the owner is named in a conversation.
 OWNER = "You"
 ASK_TEAMMATE = "ask_teammate"
@@ -349,7 +350,7 @@ class BotBudget:
         return asdict(self)
 
 
-# A task in the browser takes many small steps.
+# A task in the browser or in a project takes many small steps.
 BROWSER_BUDGET = BotBudget(
     max_steps=30, max_tool_calls=40, max_tokens_per_run=16_384, max_active_seconds=1_200
 )
@@ -368,6 +369,9 @@ class BotConfig:
     teammates: tuple[str, ...] = ()
     web: str = "off"
     browser: str = "off"
+    # What the bot may do in its folder, and whether each edit and command needs a yes.
+    files: str = "read"
+    files_ask: bool = True
     thinking: str = "off"
     notify: bool = True
     pages: bool = True
@@ -390,6 +394,8 @@ class BotConfig:
         object.__setattr__(self, "teammates", teammates)
         _choice(self.web, "web", WEB_MODES)
         _choice(self.browser, "browser", BROWSER_MODES)
+        _choice(self.files, "files", FILE_MODES)
+        _boolean(self.files_ask, "files_ask")
         _choice(self.thinking, "thinking", THINKING_LEVELS)
         _boolean(self.notify, "notify")
         _boolean(self.pages, "pages")
@@ -1914,6 +1920,13 @@ def validated_file_root(value: str) -> str:
     return str(path)
 
 
+def opened_workspace(root: str, **options: Any) -> CodingWorkspace:
+    # A root swapped for a symlink would silently widen the grant.
+    if str(Path(root).resolve()) != root or not Path(root).is_dir():
+        raise BotToolUnavailable(f"file_root moved or is missing: {root}")
+    return CodingWorkspace(root, **options)
+
+
 def _is_secret(root: Path, value: Any) -> bool:
     """Check the name asked for and the file it leads to, so a link hides nothing."""
     path = root / str(value or "")
@@ -2302,10 +2315,7 @@ class GrantedBotTools:
 
     @staticmethod
     def _workspace(root: str) -> CodingWorkspace:
-        # A root swapped for a symlink would silently widen the grant.
-        if str(Path(root).resolve()) != root or not Path(root).is_dir():
-            raise BotToolUnavailable(f"file_root moved or is missing: {root}")
-        return CodingWorkspace(root, permission_mode="plan")
+        return opened_workspace(root, permission_mode="plan")
 
     def _search(
         self, root: Path, arguments: dict[str, Any], cancel_event: threading.Event
@@ -2779,6 +2789,11 @@ class BotService:
         warnings = self._crew_warnings(bot) if self.store.lead() == bot.id else []
         if bot.web == "off" and bot.browser == "off":
             return warnings
+        if bot.file_root is not None and bot.files != "read" and not bot.files_ask:
+            warnings.append(
+                f"{bot.name} can open web pages and change files without asking. A malicious page "
+                "could trick it into damaging files in its folder."
+            )
         if _reads_private_data(bot):
             warnings.append(
                 f"{bot.name} can open web pages and read private data. A malicious page could "
@@ -2828,9 +2843,9 @@ class BotService:
 
     @staticmethod
     def _suitable_budget(bot: BotConfig, existing: Optional[BotConfig]) -> BotBudget:
-        """Move limits nobody has changed along with the browser."""
-        was_on = existing is not None and existing.browser != "off"
-        is_on = bot.browser != "off"
+        """Move limits nobody has changed along with the browser and work on files."""
+        was_on = existing is not None and _takes_many_steps(existing)
+        is_on = _takes_many_steps(bot)
         if is_on and not was_on and bot.budget == BotBudget():
             return BROWSER_BUDGET
         if was_on and not is_on and bot.budget == BROWSER_BUDGET:
@@ -2859,7 +2874,15 @@ class BotService:
         if bot.file_root is not None and (
             existing is None or bot.file_root != existing.file_root
         ):
-            bot = replace(bot, file_root=validated_file_root(bot.file_root))
+            # What was allowed for one folder says nothing about another.
+            bot = replace(
+                bot,
+                file_root=validated_file_root(bot.file_root),
+                files=payload.get("files", "read"),
+                files_ask=payload.get("files_ask", True),
+            )
+        if bot.file_root is None:
+            bot = replace(bot, files="read", files_ask=True)
         known = set(existing.teammates) if existing is not None else set()
         for bot_id in set(bot.teammates) - known:
             if self.store.get(bot_id) is None:
@@ -2947,6 +2970,10 @@ class BotService:
         stop = self._active.get(run_id)
         if stop is not None:
             stop.set()
+
+    def stopping(self, run_id: str) -> Optional[threading.Event]:
+        """Set once a run has to stop, for tools that take a while."""
+        return self._active.get(run_id)
 
     def decide(self, approval_id: str, call_hash: str, decision: str) -> BotApproval:
         approval = self.store.decide(approval_id, call_hash, decision, now=self.wall_clock())
@@ -3332,6 +3359,10 @@ def _closing_text(
         if message["content"].strip():
             return message["content"]
     return ""
+
+
+def _takes_many_steps(bot: BotConfig) -> bool:
+    return bot.browser != "off" or (bot.file_root is not None and bot.files != "read")
 
 
 def _reads_private_data(bot: BotConfig) -> bool:
