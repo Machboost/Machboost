@@ -103,8 +103,14 @@ struct VoiceButton: View {
 
     private func hear(_ update: VoiceInput.Update) {
         switch update {
-        case let .words(words): write(words)
+        case let .words(words):
+            if spoken.isAlone { MacVoiceCommand.holdEarly(words, on: appState.bots.mac) }
+            write(words)
         case let .finished(words):
+            if spoken.isAlone, let command = MacVoiceCommand(words), command.perform(on: appState.bots.mac) {
+                text = spoken.removed(from: text)
+                return
+            }
             guard write(words), sendsRightAway, !words.isEmpty else { return }
             submit()
         case .interrupted: break
