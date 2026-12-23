@@ -10,7 +10,7 @@ from __future__ import annotations
 from contextlib import closing
 from dataclasses import asdict, dataclass
 from functools import lru_cache
-from html import escape
+from html import escape, unescape
 from importlib import resources
 import json
 from pathlib import Path
@@ -479,9 +479,18 @@ class PageTools:
             kind, source = "dashboard", json.dumps(dashboard_spec(arguments), ensure_ascii=False)
         else:
             kind, source = "html", page_source(arguments.get("html"))
+        title = " ".join(str(arguments.get("title") or "").split()) or suggested_title(
+            kind, source
+        )
+        if page_id is None:
+            # Models forget the id of a page they were asked to change, but not its name.
+            page_id = next(
+                (made.id for made in self.pages.list(bot.id) if same_title(made.title, title)),
+                None,
+            )
         page = self.pages.save(
             bot.id,
-            title=str(arguments.get("title") or ""),
+            title=title,
             kind=kind,
             source=source,
             now=self.wall_clock(),
@@ -489,7 +498,8 @@ class PageTools:
             page_id=page_id,
         )
         return ToolResult(
-            f"Your owner can now see the page “{page.title}” ({page.id}). Tell them in a "
+            f"Your owner can now see the {'new version of the ' if page.version > 1 else ''}page "
+            f"“{page.title}” ({page.id}). Tell them in a "
             "sentence what it shows. Do not repeat its contents or invent a link."
         )
 
@@ -497,6 +507,24 @@ class PageTools:
         if len(page.source) > self.limits.max_readable_chars:
             return ToolResult("This page is too long to read back. Make a new one.", "error")
         return ToolResult(f"{page.title} ({page.kind})\n{page.source}")
+
+
+def suggested_title(kind: str, source: str) -> str:
+    if kind == "dashboard":
+        spec = json.loads(source)
+        parts = [*spec["charts"], *spec["tables"], *spec["stats"]]
+        names = [str(part.get("title") or part.get("label") or "").strip() for part in parts]
+        return next(filter(None, names), "Dashboard")
+    found = re.search(r"<(title|h1)[^>]*>(.*?)</\1>", source, re.IGNORECASE | re.DOTALL)
+    return unescape(re.sub(r"<[^>]*>", "", found[2])).strip() if found else "Page"
+
+
+def same_title(first: str, second: str) -> bool:
+    def words(title: str) -> list[str]:
+        found = re.findall(r"\w+", title.casefold())
+        return [word for word in found if word not in ("dashboard", "page", "report")] or found
+
+    return words(first) == words(second)
 
 
 def page_source(value: Any) -> str:
