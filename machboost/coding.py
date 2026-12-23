@@ -338,6 +338,8 @@ class CodingWorkspace:
         except (TypeError, ValueError) as exc:
             return Prepared(call_id, name, tool.effect, title, error=f"Invalid arguments: {exc}")
         try:
+            if name == "replace_in_file" and not arguments.get("path"):
+                arguments = {**arguments, "path": self._file_with(arguments.get("old_text"))}
             title = self._title(name, arguments)
             sensitive = self._is_sensitive(name, arguments)
             changes: tuple[FileChange, ...] = ()
@@ -665,6 +667,20 @@ class CodingWorkspace:
             raise ValueError("missing required argument: old_text")
         # One pointless edit should not cost the useful ones that came with it.
         return [item for item in items if item.get("old_text") != item.get("new_text")] or items
+
+    def _file_with(self, old_text: Any) -> str:
+        """Find the file an edit without a path means. Models can leave it out again and again."""
+        found = []
+        for relative in self._seen if isinstance(old_text, str) and old_text else ():
+            try:
+                text = _decoded((self.root / relative).read_bytes()) or ""
+            except OSError:
+                continue
+            if text.count(old_text) == 1:
+                found.append(relative)
+        if len(found) != 1:
+            raise ValueError("missing required argument: path. Name the file, such as path: src/app.py")
+        return found[0]
 
     def _plan_write_file(self, arguments: dict[str, Any]) -> tuple[tuple[FileChange, ...], str]:
         path = self._path(_required(arguments, "path"))
