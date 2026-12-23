@@ -217,6 +217,15 @@ final class CodingToolHostTests: XCTestCase {
         XCTAssertFalse(RepetitionGuard.isLooping(Array((1 ... 400).map { "let value\($0) = \($0)\n" }.joined().utf8.suffix(4_000))))
     }
 
+    func testPromisesWithoutAToolCallAreNoticed() {
+        XCTAssertTrue(CodingTurn.announcesWork("Two folders. I will now search for the cause.", acted: false))
+        XCTAssertTrue(CodingTurn.announcesWork("I’ll add it.\n```\nx\n```", acted: false))
+        XCTAssertFalse(CodingTurn.announcesWork("Done. Let me know if you want more.", acted: false))
+        XCTAssertFalse(CodingTurn.announcesWork("Use:\n```\n// let's go\n```", acted: false))
+        let report = "I will fix it. " + String(repeating: "The cart multiplies the quantity. ", count: 12)
+        XCTAssertFalse(CodingTurn.announcesWork(report, acted: true))
+    }
+
     func testARemarkJoinsTheLastUserMessage() {
         var messages = [APIChatMessage(role: "user", content: "Fix it")]
         messages.appendUserText("Go on.")
