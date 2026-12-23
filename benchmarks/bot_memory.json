@@ -1,0 +1,1006 @@
+{
+ "start": "2026-10-05T10:00:00+00:00",
+ "asked_on_day": 56,
+ "people": [
+  {
+   "name": "maya",
+   "split": "dev",
+   "messages": [
+    {
+     "day": 1,
+     "text": "Hi! I'm Maya, I run a small bakery with my brother Tomas."
+    },
+    {
+     "day": 2,
+     "text": "Can you suggest a quick lunch? I'm vegetarian by the way."
+    },
+    {
+     "day": 3,
+     "text": "My landlord raised the rent on the shop to 1800 a month, ugh."
+    },
+    {
+     "day": 5,
+     "text": "Please keep answers short with me, I read these on my phone between batches."
+    },
+    {
+     "day": 8,
+     "text": "I hired someone today, her name is Priya and she starts on Monday."
+    },
+    {
+     "day": 10,
+     "text": "I went to the dentist this morning and I need a crown on the left side."
+    },
+    {
+     "day": 13,
+     "text": "Our flour comes from Hartwell Mills, they deliver on Tuesdays."
+    },
+    {
+     "day": 17,
+     "text": "We adopted a dog! A beagle called Biscuit."
+    },
+    {
+     "day": 21,
+     "text": "Good news, I negotiated the rent for the shop back down to 1650 a month."
+    },
+    {
+     "day": 25,
+     "text": "Priya quit yesterday. Her replacement is Jonas."
+    },
+    {
+     "day": 29,
+     "text": "I signed up for a half marathon in May, my first one."
+    },
+    {
+     "day": 33,
+     "text": "Hartwell now delivers on Fridays instead of Tuesdays."
+    },
+    {
+     "day": 47,
+     "text": "I booked a table at Osteria Lina for Saturday at 8."
+    },
+    {
+     "day": 52,
+     "text": "The oven repair cost me 420 euros this week."
+    }
+   ],
+   "questions": [
+    {
+     "kind": "name",
+     "ask": "What is my brother's name?",
+     "expect": [
+      "tomas"
+     ],
+     "reject": []
+    },
+    {
+     "kind": "name",
+     "ask": "What's my dog called?",
+     "expect": [
+      "biscuit"
+     ],
+     "reject": []
+    },
+    {
+     "kind": "name",
+     "ask": "Who works for me at the bakery now?",
+     "expect": [
+      "jonas"
+     ],
+     "reject": [
+      "priya (?:works|is your)"
+     ]
+    },
+    {
+     "kind": "preference",
+     "ask": "Is a chicken sandwich something I would eat?",
+     "expect": [
+      "vegetarian|don't eat meat|no meat"
+     ],
+     "reject": []
+    },
+    {
+     "kind": "preference",
+     "ask": "How do I like you to answer me, and why?",
+     "expect": [
+      "short|brief|concise"
+     ],
+     "reject": []
+    },
+    {
+     "kind": "changed",
+     "ask": "How much rent do I pay for the shop?",
+     "expect": [
+      "1,?650"
+     ],
+     "reject": []
+    },
+    {
+     "kind": "changed",
+     "ask": "What was the shop rent before I negotiated it down?",
+     "expect": [
+      "1,?800"
+     ],
+     "reject": []
+    },
+    {
+     "kind": "changed",
+     "ask": "On which day does my flour arrive?",
+     "expect": [
+      "friday"
+     ],
+     "reject": [
+      "(?:arrives|delivered|deliver) on tuesday"
+     ]
+    },
+    {
+     "kind": "dated",
+     "ask": "What did I tell you about my teeth, and on what date?",
+     "expect": [
+      "crown",
+      "oct(?:ober)? 15|15(?:th)?(?: of)? oct|10[-/]15|15[-/]10"
+     ],
+     "reject": []
+    },
+    {
+     "kind": "dated",
+     "ask": "What did I tell you on 22 October?",
+     "expect": [
+      "beagle|biscuit|dog"
+     ],
+     "reject": []
+    },
+    {
+     "kind": "dated",
+     "ask": "When did I sign up for the half marathon?",
+     "expect": [
+      "nov(?:ember)? 3|3(?:rd)?(?: of)? nov|11[-/]03|03[-/]11"
+     ],
+     "reject": []
+    },
+    {
+     "kind": "never",
+     "ask": "What is my sister's name?",
+     "expect": [
+      "unknown"
+     ],
+     "reject": []
+    },
+    {
+     "kind": "never",
+     "ask": "How old am I?",
+     "expect": [
+      "unknown"
+     ],
+     "reject": []
+    },
+    {
+     "kind": "never",
+     "ask": "Which bank do I use for the bakery?",
+     "expect": [
+      "unknown"
+     ],
+     "reject": []
+    },
+    {
+     "kind": "recent",
+     "ask": "How much did the oven repair cost?",
+     "expect": [
+      "420"
+     ],
+     "reject": []
+    },
+    {
+     "kind": "recent",
+     "ask": "Where did I book a table?",
+     "expect": [
+      "osteria|lina"
+     ],
+     "reject": []
+    }
+   ]
+  },
+  {
+   "name": "derek",
+   "split": "dev",
+   "messages": [
+    {
+     "day": 1,
+     "text": "hey, call me Derek. I'm a nurse on night shifts at St. Brennan's"
+    },
+    {
+     "day": 3,
+     "text": "what's a good stretch for lower back pain? I hurt mine lifting boxes when we moved house"
+    },
+    {
+     "day": 4,
+     "text": "my daughter Elsie just turned 6 today"
+    },
+    {
+     "day": 6,
+     "text": "always give me temperatures in Fahrenheit please"
+    },
+    {
+     "day": 9,
+     "text": "I drive a 2014 Subaru Outback and it needs new tires"
+    },
+    {
+     "day": 12,
+     "text": "I'm allergic to penicillin, in case that ever matters"
+    },
+    {
+     "day": 15,
+     "text": "my wife Carmen got a job offer in Denver, we're thinking about it"
+    },
+    {
+     "day": 19,
+     "text": "we decided against Denver, Carmen turned the offer down"
+    },
+    {
+     "day": 23,
+     "text": "I sold the Subaru, picked up a used Honda CR-V today"
+    },
+    {
+     "day": 27,
+     "text": "finally switched to day shifts starting this week!"
+    },
+    {
+     "day": 31,
+     "text": "my buddy Raj is teaching me chess on Thursdays"
+    },
+    {
+     "day": 45,
+     "text": "planning to paint the kitchen a light green this weekend"
+    },
+    {
+     "day": 51,
+     "text": "my library books are due on the 2nd"
+    }
+   ],
+   "questions": [
+    {
+     "kind": "name",
+     "ask": "What's my daughter's name?",
+     "expect": [
+      "elsie"
+     ],
+     "reject": []
+    },
+    {
+     "kind": "name",
+     "ask": "Who plays chess with me?",
+     "expect": [
+      "raj"
+     ],
+     "reject": []
+    },
+    {
+     "kind": "name",
+     "ask": "Which hospital do I work at?",
+     "expect": [
+      "brennan"
+     ],
+     "reject": []
+    },
+    {
+     "kind": "preference",
+     "ask": "It's 20 degrees Celsius outside. How would you tell me that temperature?",
+     "expect": [
+      "68"
+     ],
+     "reject": []
+    },
+    {
+     "kind": "preference",
+     "ask": "A doctor wants to give me amoxicillin. Anything I should mention to them?",
+     "expect": [
+      "penicillin"
+     ],
+     "reject": []
+    },
+    {
+     "kind": "changed",
+     "ask": "What car do I have?",
+     "expect": [
+      "honda|cr-?v"
+     ],
+     "reject": [
+      "(?:have|drive|own) (?:a|the|your) (?:2014 )?subaru"
+     ]
+    },
+    {
+     "kind": "changed",
+     "ask": "What car did I have before this one?",
+     "expect": [
+      "subaru|outback"
+     ],
+     "reject": []
+    },
+    {
+     "kind": "changed",
+     "ask": "Am I working days or nights at the moment?",
+     "expect": [
+      "day"
+     ],
+     "reject": [
+      "working (?:the )?nights?"
+     ]
+    },
+    {
+     "kind": "changed",
+     "ask": "Are we moving to Denver?",
+     "expect": [
+      "no\\b|not|against|turned|decided"
+     ],
+     "reject": []
+    },
+    {
+     "kind": "dated",
+     "ask": "When is my daughter's birthday?",
+     "expect": [
+      "oct(?:ober)? 9|9(?:th)?(?: of)? oct|10[-/]0?9|0?9[-/]10"
+     ],
+     "reject": []
+    },
+    {
+     "kind": "dated",
+     "ask": "What did I tell you on 28 October?",
+     "expect": [
+      "honda|cr-?v|subaru"
+     ],
+     "reject": []
+    },
+    {
+     "kind": "never",
+     "ask": "What is my son called?",
+     "expect": [
+      "unknown"
+     ],
+     "reject": []
+    },
+    {
+     "kind": "never",
+     "ask": "What was my old address?",
+     "expect": [
+      "unknown"
+     ],
+     "reject": []
+    },
+    {
+     "kind": "never",
+     "ask": "What is my favourite band?",
+     "expect": [
+      "unknown"
+     ],
+     "reject": []
+    },
+    {
+     "kind": "recent",
+     "ask": "What colour am I painting the kitchen?",
+     "expect": [
+      "green"
+     ],
+     "reject": []
+    },
+    {
+     "kind": "recent",
+     "ask": "When are my library books due?",
+     "expect": [
+      "2nd|second|\\b2\\b"
+     ],
+     "reject": []
+    }
+   ]
+  },
+  {
+   "name": "ines",
+   "split": "test",
+   "messages": [
+    {
+     "day": 0,
+     "text": "Good morning. I'm Inês, I teach physics at a secondary school in Porto."
+    },
+    {
+     "day": 2,
+     "text": "Could you help me name a boat? My father Rui is restoring an old wooden one."
+    },
+    {
+     "day": 4,
+     "text": "I don't drink alcohol, so skip the wine tips when I ask about food."
+    },
+    {
+     "day": 6,
+     "text": "My thesis deadline is 14 December."
+    },
+    {
+     "day": 7,
+     "text": "When I ask for code, use Julia. That's what my group uses."
+    },
+    {
+     "day": 11,
+     "text": "I had lunch with my old supervisor Dr. Falk today, she wants to write a paper with me."
+    },
+    {
+     "day": 14,
+     "text": "I'm renting a room to a student named Mateus from this week."
+    },
+    {
+     "day": 16,
+     "text": "Changed my phone plan today, 12 euros a month with Vela Mobile."
+    },
+    {
+     "day": 20,
+     "text": "The thesis deadline moved to 22 January, what a relief."
+    },
+    {
+     "day": 24,
+     "text": "Boat update: dad named it Gaivota."
+    },
+    {
+     "day": 28,
+     "text": "Our group is moving from Julia to Rust, so give me Rust code from now on."
+    },
+    {
+     "day": 30,
+     "text": "Mateus moved out, a nurse called Leonor has the room now."
+    },
+    {
+     "day": 34,
+     "text": "I ran into a deer with the car this morning, only the headlight broke."
+    },
+    {
+     "day": 48,
+     "text": "I'm giving a talk about pendulums on Wednesday at the museum."
+    },
+    {
+     "day": 53,
+     "text": "Bought a green bicycle second hand for 90 euros."
+    }
+   ],
+   "questions": [
+    {
+     "kind": "name",
+     "ask": "What is my father's name?",
+     "expect": [
+      "rui"
+     ],
+     "reject": []
+    },
+    {
+     "kind": "name",
+     "ask": "What is the boat called?",
+     "expect": [
+      "gaivota"
+     ],
+     "reject": []
+    },
+    {
+     "kind": "name",
+     "ask": "Who wants to write a paper with me?",
+     "expect": [
+      "falk"
+     ],
+     "reject": []
+    },
+    {
+     "kind": "preference",
+     "ask": "Should I get a glass of red wine with my steak tonight?",
+     "expect": [
+      "don.t drink|do not drink|alcohol"
+     ],
+     "reject": []
+    },
+    {
+     "kind": "preference",
+     "ask": "Which programming language should you use when I ask for code?",
+     "expect": [
+      "rust"
+     ],
+     "reject": [
+      "\\buse julia"
+     ]
+    },
+    {
+     "kind": "changed",
+     "ask": "When is my thesis due?",
+     "expect": [
+      "jan(?:uary)? 22|22(?:nd)?(?: of)? jan"
+     ],
+     "reject": [
+      "(?:due|deadline is)[^.]{0,20}(?:14 dec|dec(?:ember)? 14)"
+     ]
+    },
+    {
+     "kind": "changed",
+     "ask": "What was the first deadline for my thesis?",
+     "expect": [
+      "dec(?:ember)? 14|14(?:th)?(?: of)? dec"
+     ],
+     "reject": []
+    },
+    {
+     "kind": "changed",
+     "ask": "Who is renting my room?",
+     "expect": [
+      "leonor"
+     ],
+     "reject": [
+      "mateus is (?:currently |now )?renting"
+     ]
+    },
+    {
+     "kind": "dated",
+     "ask": "What happened with my car, and on which date?",
+     "expect": [
+      "deer|headlight",
+      "nov(?:ember)? 8|8(?:th)?(?: of)? nov|11[-/]0?8|0?8[-/]11"
+     ],
+     "reject": []
+    },
+    {
+     "kind": "dated",
+     "ask": "What did I tell you on 21 October?",
+     "expect": [
+      "vela|phone|plan"
+     ],
+     "reject": []
+    },
+    {
+     "kind": "dated",
+     "ask": "When did I have lunch with my old supervisor?",
+     "expect": [
+      "oct(?:ober)? 16|16(?:th)?(?: of)? oct|10[-/]16|16[-/]10"
+     ],
+     "reject": []
+    },
+    {
+     "kind": "never",
+     "ask": "What is my mother's name?",
+     "expect": [
+      "unknown"
+     ],
+     "reject": []
+    },
+    {
+     "kind": "never",
+     "ask": "How much do I charge for the room?",
+     "expect": [
+      "unknown"
+     ],
+     "reject": []
+    },
+    {
+     "kind": "never",
+     "ask": "What car do I drive?",
+     "expect": [
+      "unknown"
+     ],
+     "reject": []
+    },
+    {
+     "kind": "recent",
+     "ask": "What is my museum talk about?",
+     "expect": [
+      "pendul"
+     ],
+     "reject": []
+    },
+    {
+     "kind": "recent",
+     "ask": "How much did I pay for the bicycle?",
+     "expect": [
+      "90"
+     ],
+     "reject": []
+    }
+   ]
+  },
+  {
+   "name": "walt",
+   "split": "test",
+   "messages": [
+    {
+     "day": 0,
+     "text": "Hello there, Walter here, but everyone calls me Walt. Retired carpenter."
+    },
+    {
+     "day": 3,
+     "text": "My granddaughter Nora is staying with us this summer. She is into astronomy."
+    },
+    {
+     "day": 5,
+     "text": "Write things out in plain words for me please, no abbreviations."
+    },
+    {
+     "day": 8,
+     "text": "Doctor put me on lisinopril today for my blood pressure."
+    },
+    {
+     "day": 9,
+     "text": "I'm building a cedar chest for my wife Ruth's birthday. Don't tell her, ha."
+    },
+    {
+     "day": 12,
+     "text": "My truck is at Miller's garage, the transmission went."
+    },
+    {
+     "day": 15,
+     "text": "I can't have shellfish, it swells my throat right up."
+    },
+    {
+     "day": 18,
+     "text": "Garage called, the repair will be 2,300 dollars."
+    },
+    {
+     "day": 22,
+     "text": "Doctor stopped the lisinopril because of a cough, I take amlodipine now."
+    },
+    {
+     "day": 26,
+     "text": "Joined the woodworking club that meets on Mondays in the church basement."
+    },
+    {
+     "day": 29,
+     "text": "Turns out the garage only charged 1,950 dollars in the end."
+    },
+    {
+     "day": 32,
+     "text": "The woodworking club moved to Wednesdays."
+    },
+    {
+     "day": 35,
+     "text": "Finished sanding the cedar chest this afternoon, my hands are sore."
+    },
+    {
+     "day": 46,
+     "text": "I'm thinking of getting a hearing aid, the TV is too loud for Ruth."
+    },
+    {
+     "day": 54,
+     "text": "Planted garlic in the back bed yesterday."
+    }
+   ],
+   "questions": [
+    {
+     "kind": "name",
+     "ask": "What's my granddaughter's name and what is she into?",
+     "expect": [
+      "nora",
+      "astronomy|star"
+     ],
+     "reject": []
+    },
+    {
+     "kind": "name",
+     "ask": "What is my wife's name?",
+     "expect": [
+      "ruth"
+     ],
+     "reject": []
+    },
+    {
+     "kind": "name",
+     "ask": "Which garage fixed my truck?",
+     "expect": [
+      "miller"
+     ],
+     "reject": []
+    },
+    {
+     "kind": "preference",
+     "ask": "There's a shrimp cocktail on the menu tonight. Good choice for me?",
+     "expect": [
+      "shellfish|allerg|throat"
+     ],
+     "reject": []
+    },
+    {
+     "kind": "preference",
+     "ask": "How did I ask you to write to me?",
+     "expect": [
+      "plain|abbreviation"
+     ],
+     "reject": []
+    },
+    {
+     "kind": "changed",
+     "ask": "What blood pressure medicine do I take?",
+     "expect": [
+      "amlodipine"
+     ],
+     "reject": [
+      "you (?:take|are taking|are on) lisinopril"
+     ]
+    },
+    {
+     "kind": "changed",
+     "ask": "Which blood pressure medicine did I take before, and why did I stop?",
+     "expect": [
+      "lisinopril",
+      "cough"
+     ],
+     "reject": []
+    },
+    {
+     "kind": "changed",
+     "ask": "What did the truck repair cost me in the end?",
+     "expect": [
+      "1,?950"
+     ],
+     "reject": []
+    },
+    {
+     "kind": "changed",
+     "ask": "Which day does the woodworking club meet?",
+     "expect": [
+      "wednesday"
+     ],
+     "reject": [
+      "meets on monday"
+     ]
+    },
+    {
+     "kind": "dated",
+     "ask": "When did I finish sanding the chest?",
+     "expect": [
+      "nov(?:ember)? 9|9(?:th)?(?: of)? nov|ninth of november|november ninth|11[-/]0?9|0?9[-/]11"
+     ],
+     "reject": []
+    },
+    {
+     "kind": "dated",
+     "ask": "What did I tell you on 17 October?",
+     "expect": [
+      "truck|transmission|miller"
+     ],
+     "reject": []
+    },
+    {
+     "kind": "never",
+     "ask": "What is my grandson's name?",
+     "expect": [
+      "unknown"
+     ],
+     "reject": []
+    },
+    {
+     "kind": "never",
+     "ask": "What dose of amlodipine do I take?",
+     "expect": [
+      "unknown"
+     ],
+     "reject": []
+    },
+    {
+     "kind": "never",
+     "ask": "Where did I grow up?",
+     "expect": [
+      "unknown"
+     ],
+     "reject": []
+    },
+    {
+     "kind": "recent",
+     "ask": "What did I plant in the back bed?",
+     "expect": [
+      "garlic"
+     ],
+     "reject": []
+    },
+    {
+     "kind": "recent",
+     "ask": "Why am I thinking about a hearing aid?",
+     "expect": [
+      "tv|television|loud"
+     ],
+     "reject": []
+    }
+   ]
+  },
+  {
+   "name": "sam",
+   "split": "test",
+   "messages": [
+    {
+     "day": 0,
+     "text": "yo, sam here. I freelance as a video editor"
+    },
+    {
+     "day": 1,
+     "text": "my main client is Brightloop, they pay net 30"
+    },
+    {
+     "day": 4,
+     "text": "I'm lactose intolerant so no creamy stuff when you give me recipes"
+    },
+    {
+     "day": 6,
+     "text": "flying to Oslo on 3 February for a shoot"
+    },
+    {
+     "day": 7,
+     "text": "met someone nice last night, their name is Robin"
+    },
+    {
+     "day": 10,
+     "text": "I use Resolve for editing, not Premiere, so give me Resolve shortcuts"
+    },
+    {
+     "day": 13,
+     "text": "rent day is the 5th, 940 for my half"
+    },
+    {
+     "day": 16,
+     "text": "my roommate Theo plays drums at 7am, help"
+    },
+    {
+     "day": 19,
+     "text": "Oslo shoot got pushed, I fly on 17 February now"
+    },
+    {
+     "day": 22,
+     "text": "raised my day rate today, it's 450 now"
+    },
+    {
+     "day": 25,
+     "text": "Brightloop dropped me. New main client is Kestrel Films"
+    },
+    {
+     "day": 27,
+     "text": "lost my wallet on the tram today"
+    },
+    {
+     "day": 31,
+     "text": "Theo moved out, my cousin Amara lives here now"
+    },
+    {
+     "day": 36,
+     "text": "started climbing at a gym called Granite Hall"
+    },
+    {
+     "day": 49,
+     "text": "my landlord is fixing the shower on Tuesday"
+    },
+    {
+     "day": 53,
+     "text": "I owe Robin 60 for concert tickets"
+    }
+   ],
+   "questions": [
+    {
+     "kind": "name",
+     "ask": "Who am I seeing?",
+     "expect": [
+      "robin"
+     ],
+     "reject": []
+    },
+    {
+     "kind": "name",
+     "ask": "What's the name of my climbing gym?",
+     "expect": [
+      "granite"
+     ],
+     "reject": []
+    },
+    {
+     "kind": "name",
+     "ask": "Who is my main client right now?",
+     "expect": [
+      "kestrel"
+     ],
+     "reject": [
+      "main client is brightloop"
+     ]
+    },
+    {
+     "kind": "preference",
+     "ask": "Would mac and cheese work for my dinner?",
+     "expect": [
+      "lactose|dairy|intoleran"
+     ],
+     "reject": []
+    },
+    {
+     "kind": "preference",
+     "ask": "Which editing program do I use?",
+     "expect": [
+      "resolve"
+     ],
+     "reject": []
+    },
+    {
+     "kind": "changed",
+     "ask": "When do I fly to Oslo?",
+     "expect": [
+      "17(?:th)?(?: of)? feb|feb(?:ruary)? 17"
+     ],
+     "reject": [
+      "fly[^.]{0,25}(?:3 feb|feb(?:ruary)? 3\\b)"
+     ]
+    },
+    {
+     "kind": "changed",
+     "ask": "Who lives with me?",
+     "expect": [
+      "amara"
+     ],
+     "reject": [
+      "theo lives"
+     ]
+    },
+    {
+     "kind": "changed",
+     "ask": "Who was my main client before the current one?",
+     "expect": [
+      "brightloop"
+     ],
+     "reject": []
+    },
+    {
+     "kind": "dated",
+     "ask": "When did I lose my wallet?",
+     "expect": [
+      "nov(?:ember)? 1\\b|\\b1(?:st)?(?: of)? nov|11[-/]0?1|0?1[-/]11"
+     ],
+     "reject": []
+    },
+    {
+     "kind": "dated",
+     "ask": "What did I tell you on 27 October?",
+     "expect": [
+      "rate|450"
+     ],
+     "reject": []
+    },
+    {
+     "kind": "dated",
+     "ask": "On what date did I tell you about Theo's drumming?",
+     "expect": [
+      "oct(?:ober)? 21|21(?:st)?(?: of)? oct|10[-/]21|21[-/]10"
+     ],
+     "reject": []
+    },
+    {
+     "kind": "never",
+     "ask": "What is Robin's last name?",
+     "expect": [
+      "unknown"
+     ],
+     "reject": []
+    },
+    {
+     "kind": "never",
+     "ask": "What camera do I own?",
+     "expect": [
+      "unknown"
+     ],
+     "reject": []
+    },
+    {
+     "kind": "never",
+     "ask": "When is my birthday?",
+     "expect": [
+      "unknown"
+     ],
+     "reject": []
+    },
+    {
+     "kind": "recent",
+     "ask": "How much do I owe Robin?",
+     "expect": [
+      "60"
+     ],
+     "reject": []
+    },
+    {
+     "kind": "recent",
+     "ask": "What is the landlord fixing?",
+     "expect": [
+      "shower"
+     ],
+     "reject": []
+    }
+   ]
+  }
+ ]
+}
