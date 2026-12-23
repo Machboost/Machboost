@@ -394,11 +394,13 @@ class CrewTools:
         return False
 
     def _mentioned(self, arguments: Any) -> list[BotConfig]:
+        """Every bot a call could have meant, by name or by ID."""
         text = json.dumps(arguments, ensure_ascii=False).casefold()
         return [
             bot
             for bot in self.store.list()
-            if json.dumps(bot.name, ensure_ascii=False).casefold()[1:-1] in text
+            if bot.id.casefold() in text
+            or json.dumps(bot.name, ensure_ascii=False).casefold()[1:-1] in text
         ]
 
     # MARK: Plans
