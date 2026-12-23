@@ -22,7 +22,9 @@ from typing import Any, Callable, Optional, Protocol, Sequence
 import uuid
 from zoneinfo import ZoneInfo
 
+from .bot_pages import SHOW_DASHBOARD, SHOW_PAGE
 from .bots import (
+    FILE_TOOLS,
     TEAMMATE_TRIGGER,
     BotCancelled,
     BotConfig,
@@ -52,6 +54,8 @@ from .memory_text import (
 LOGGER = logging.getLogger(__name__)
 
 SAVE_NOTE = "save_note"
+# Tools whose results come from the owner's own folder or from MachBoost itself.
+OWN_TOOLS = frozenset({SAVE_NOTE, "search_files", *FILE_TOOLS, SHOW_DASHBOARD, SHOW_PAGE})
 # How clients name the owner's own chats, which share one memory apart from every bot's.
 CHATS = "chats"
 # Where a memory came from: what the owner wrote in a conversation, what they typed into
@@ -128,6 +132,7 @@ SCHEMA = (
         replaced_by TEXT,
         replaced_at REAL,
         shared INTEGER NOT NULL DEFAULT 0,
+        held INTEGER NOT NULL DEFAULT 0,
         vector BLOB,
         vector_model TEXT
     )
@@ -203,6 +208,8 @@ class Memory:
     replaced_by: Optional[str]
     replaced_at: Optional[float]
     shared: bool
+    # Not used until the owner has seen it, because it may repeat a page or an app.
+    held: bool = False
     vector: Optional[bytes] = None
     vector_model: Optional[str] = None
 
@@ -250,12 +257,12 @@ class MemoryStore(Protocol):
 
     def add(
         self, bot_id: Optional[str], content: str, *, source: str, now: float,
-        run_id: Optional[str] = None, shared: bool = False,
+        run_id: Optional[str] = None, shared: bool = False, held: bool = False,
     ) -> Memory: ...
 
     def edit(
         self, memory_id: str, *, now: float, content: Optional[str] = None,
-        shared: Optional[bool] = None, current: Optional[bool] = None,
+        shared: Optional[bool] = None, current: Optional[bool] = None, keep: bool = False,
     ) -> Memory: ...
 
     def delete(self, memory_id: str) -> bool: ...
@@ -308,7 +315,7 @@ class SQLiteMemoryStore:
     def _memories(self, query: str, *values: Any) -> list[Memory]:
         with closing(self._connect()) as connection:
             return [
-                Memory(**{**dict(row), "shared": bool(row["shared"])})
+                Memory(**{**dict(row), "shared": bool(row["shared"]), "held": bool(row["held"])})
                 for row in connection.execute(query, values)
             ]
 
@@ -348,6 +355,7 @@ class SQLiteMemoryStore:
         now: float,
         run_id: Optional[str] = None,
         shared: bool = False,
+        held: bool = False,
     ) -> Memory:
         content = self._checked(content)
         with closing(self._connect()) as connection, connection:
@@ -356,7 +364,7 @@ class SQLiteMemoryStore:
                 raise BotConflict("memory is full; delete something first", reason="memory_limit")
             memory_id = self._insert(
                 connection, bot_id, content, source=source, said_at=now, now=now,
-                run_id=run_id, shared=shared,
+                run_id=run_id, shared=shared, held=held,
             )
             self._make_room(connection, bot_id)
         return self._get(memory_id)
@@ -381,15 +389,16 @@ class SQLiteMemoryStore:
         message_id: Optional[int] = None,
         run_id: Optional[str] = None,
         shared: bool = False,
+        held: bool = False,
     ) -> str:
         memory_id = f"memory_{uuid.uuid4().hex}"
         try:
             connection.execute(
                 "INSERT INTO bot_memories (id, bot_id, content, kind, words, source, message_id, "
-                "run_id, said_at, created_at, updated_at, shared) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "run_id, said_at, created_at, updated_at, shared, held) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (memory_id, bot_id, content, kind, words, source, message_id, run_id, said_at,
-                 now, now, int(shared)),
+                 now, now, int(shared), int(held)),
             )
         except sqlite3.IntegrityError as exc:
             raise BotNotFound("bot was not found") from exc
@@ -414,8 +423,12 @@ class SQLiteMemoryStore:
         content: Optional[str] = None,
         shared: Optional[bool] = None,
         current: Optional[bool] = None,
+        keep: bool = False,
     ) -> Memory:
         changes: dict[str, Any] = {"updated_at": now}
+        if keep or content is not None:
+            # Whoever changes the words has read them.
+            changes["held"] = 0
         if content is not None:
             changes.update(content=self._checked(content), vector=None, vector_model=None)
         if shared is not None:
@@ -857,7 +870,7 @@ class BotMemories:
         never stored with the run and forgetting something takes effect at once."""
         attended = run.trigger == "message"
         if not bot.memory:
-            return OFF_RULE if attended else ""
+            return ""
         zone = ZoneInfo(bot.schedule.timezone) if bot.schedule.timezone else None
         own = self.store.list(bot.id)
         parts = []
@@ -876,9 +889,12 @@ class BotMemories:
         parts.append(self._reminder(query, told, loose, exclude=bot.id, zone=zone))
         if not attended:
             parts.append(self._own_notes(own))
-        else:
-            parts.append(CHAT_RULE)
         return "\n\n".join(part for part in parts if part)
+
+    def told(self, bot: BotConfig, run: BotRun) -> str:
+        if run.trigger != "message":
+            return ""
+        return CHAT_RULE if bot.memory else OFF_RULE
 
     def recall_for_chats(self, text: str) -> str:
         """The same for the owner's own chats, which have no bot."""
@@ -974,7 +990,7 @@ class BotMemories:
     def _own_notes(self, own: Sequence[Memory]) -> str:
         room, notes = self.limits.max_note_recall_chars, []
         for item in reversed(own):
-            if item.source == NOTED and (room := room - len(item.content) - 3) >= 0:
+            if item.source == NOTED and not item.held and (room := room - len(item.content) - 3) >= 0:
                 notes.insert(0, f"- {item.content}")
         return "\n".join([NOTED_LINES, *notes]) if notes else ""
 
@@ -999,10 +1015,35 @@ class BotMemories:
     ) -> ToolResult:
         arguments = call_parts(call)[1]
         content = arguments.get("content") if isinstance(arguments, dict) else None
+        held = self._has_seen_others(bot, run)
         self.store.add(
-            bot.id, content, source=NOTED, now=self.wall_clock(), run_id=run.id
+            bot.id, content, source=NOTED, now=self.wall_clock(), run_id=run.id, held=held
         )
-        return ToolResult("Note saved.")
+        return ToolResult(
+            "Note saved. You can use it once your owner has looked at it." if held
+            else "Note saved."
+        )
+
+    def _has_seen_others(self, bot: BotConfig, run: BotRun) -> bool:
+        """Whether this run's prompt may hold text from a page, an app, a tool, or a bot,
+        read now or in an earlier run whose answer is still in the conversation."""
+        messages = (*self.bots.history(run), *self.bots.run_messages(run.id))
+        if any(message.role == "peer" for message in messages):
+            return True
+        for run_id in {run.id, *(item.run_id for item in messages if item.role == "bot")}:
+            steps = self.bots.steps(run_id) if run_id else []
+            if not steps and (bot.web, bot.browser, bot.mac) != ("off", "off", "off"):
+                # Its history is gone, so what it read is unknown.
+                return True
+            if any(
+                step.message["role"] == "tool"
+                # The call that saves this note is still going on.
+                and step.state not in {"denied", "started"}
+                and step.message.get("name") not in OWN_TOOLS
+                for step in steps
+            ):
+                return True
+        return False
 
 
 class RuntimeEmbedder:
