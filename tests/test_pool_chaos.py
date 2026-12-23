@@ -14,6 +14,7 @@ import os
 import random
 import signal
 import statistics
+import threading
 import time
 import unittest
 from urllib.error import HTTPError
@@ -95,11 +96,12 @@ class PoolChaosTests(unittest.TestCase):
         faults: Counter[str] = Counter()
         with Cluster(*peers) as cluster, ThreadPoolExecutor(CLIENTS) as clients:
             finish_at = time.monotonic() + SECONDS
+            finished = threading.Event()
 
             def client(number: int) -> list[tuple[str, float]]:
                 results = []
                 paths = list(PROTOCOLS)
-                while time.monotonic() < finish_at:
+                while not finished.is_set():
                     turn = len(results)
                     path = paths[(number + turn) % len(paths)]
                     results.append(stream(cluster, path, f"client {number} turn {turn}"))
@@ -107,20 +109,25 @@ class PoolChaosTests(unittest.TestCase):
 
             running = [clients.submit(client, number) for number in range(CLIENTS)]
             # One host stays up, so a refusal always means a missed failover.
-            while time.monotonic() < finish_at - 2:
-                host = choose.choice(peers[1:])
-                fault = choose.choice(("killed", "hung"))
-                faults[fault] += 1
-                if fault == "killed":
-                    host.kill()
-                    time.sleep(choose.uniform(0.2, 0.8))
-                    host.start()
-                else:
-                    host.signal(signal.SIGSTOP)
-                    # Shorter and longer than the time taken to give up on a host.
-                    time.sleep(choose.uniform(0.3, 3.0))
-                    host.signal(signal.SIGCONT)
-                time.sleep(choose.uniform(0.1, 0.5))
+            try:
+                # A slow machine may need longer to go through both.
+                while time.monotonic() < finish_at - 2 or len(faults) < 2:
+                    host = choose.choice(peers[1:])
+                    fault = choose.choice(("killed", "hung"))
+                    faults[fault] += 1
+                    if fault == "killed":
+                        host.kill()
+                        time.sleep(choose.uniform(0.2, 0.8))
+                        host.start()
+                    else:
+                        host.signal(signal.SIGSTOP)
+                        # Shorter and longer than the time taken to give up on a host.
+                        time.sleep(choose.uniform(0.3, 3.0))
+                        host.signal(signal.SIGCONT)
+                    time.sleep(choose.uniform(0.1, 0.5))
+                time.sleep(max(0.0, finish_at - time.monotonic()))
+            finally:
+                finished.set()
             for future in running:
                 for outcome, seconds in future.result(timeout=60):
                     outcomes[outcome] += 1
