@@ -21,7 +21,7 @@ import time
 from typing import Any, Iterator
 
 from machboost.bot_api import local_bot_service
-from machboost.bots import DAY_SECONDS
+from machboost.bots import DAY_SECONDS, BotSettings, IdleInferenceGate
 from machboost.extensions import ExtensionStore, MCPConnectorManager
 from machboost.server import RuntimeManager
 
@@ -119,9 +119,16 @@ class Conversation:
         self.service.wall_clock = self.service.tools.wall_clock = lambda: self.now
         self.memory = getattr(self.service, "memory", None)
         if mode == "today":
+            self.service.run_tools = tuple(
+                tools for tools in self.service.run_tools if tools is not self.memory
+            )
             self.service.memory = self.memory = None
-        elif self.memory is None:
-            raise SystemExit("this version has no bot memory")
+        else:
+            self.memory.wall_clock = lambda: self.now
+            # Weeks pass in minutes here, so there is no quiet moment to wait for.
+            self.memory.gate = IdleInferenceGate(
+                lambda: False, lambda: BotSettings(idle_grace_seconds=0.0)
+            )
         self.bot = self.service.configure(
             {
                 "name": "Pip",
@@ -149,16 +156,22 @@ class Conversation:
             message = next(item for item in store.messages(self.bot.id, limit=2) if item.id == number)
             self.memory.heard(self.bot, message)
 
-    def ask(self, text: str) -> tuple[str, float]:
+    def ask(self, text: str) -> tuple[str, float, str]:
         """Ask, then forget having asked."""
         store = self.service.store
         last = store.messages(self.bot.id, limit=1)[0].id
+        reminders: list[str] = []
+        if self.memory is not None:
+            recall = type(self.memory).recall
+            self.memory.recall = lambda bot, run: reminders.append(
+                recall(self.memory, bot, run)
+            ) or reminders[-1]
         answer = self.tell(text)
         with store._connection:
             store._connection.execute("DELETE FROM bot_messages WHERE id > ?", (last,))
         if self.memory is not None:
             self.memory.store.drop_heard(self.bot.id)
-        return answer
+        return (*answer, reminders[-1] if reminders else "")
 
     def close(self) -> None:
         self.service.close()
@@ -189,7 +202,7 @@ def measure(
             talk.now = start + data["asked_on_day"] * DAY_SECONDS
             answers = []
             for question in person["questions"]:
-                answer, seconds = talk.ask(question["ask"])
+                answer, seconds, reminder = talk.ask(question["ask"])
                 answers.append(
                     {
                         "kind": question["kind"],
@@ -197,6 +210,7 @@ def measure(
                         "answer": answer,
                         "correct": correct(question, answer),
                         "seconds": round(seconds, 2),
+                        "reminder": reminder,
                     }
                 )
             kept = (
