@@ -1,4 +1,5 @@
 import AppKit
+import MachBoostDaemonClient
 import SwiftData
 import SwiftUI
 import UniformTypeIdentifiers
@@ -136,7 +137,10 @@ struct RootView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 2) {
-                    if search.isEmpty { startButton }
+                    if search.isEmpty {
+                        if mode == .bots, appState.bots.supportsMainBot { mainBotRow }
+                        startButton
+                    }
                     switch mode {
                     case .chats: chatList
                     case .bots: botList
@@ -456,7 +460,8 @@ struct RootView: View {
                     showAll: { selection = .bots },
                     edit: { editingBot = BotEditing(draft: bot.draft) },
                     delete: { deletingBot = bot },
-                    openModels: { selection = .models }
+                    openModels: { selection = .models },
+                    openBot: { selection = .bot($0) }
                 )
                 .id(id)
             } else {
@@ -552,7 +557,13 @@ struct RootView: View {
         case .chats:
             if let first = conversations.first { selection = .conversation(first.id) } else { newConversation() }
         case .bots:
-            if let bot = sidebarBots.first { selection = .bot(bot.id) } else { newBot() }
+            if appState.bots.supportsMainBot {
+                openMainBot()
+            } else if let bot = sidebarBots.first {
+                selection = .bot(bot.id)
+            } else {
+                newBot()
+            }
         }
     }
 
@@ -563,6 +574,70 @@ struct RootView: View {
         // A bot that has been made since replaces the start page.
         case .newBot: sidebarBots.isEmpty
         default: true
+        }
+    }
+
+    /// Leads the bots: the one to ask when it is not clear which bot to ask.
+    @ViewBuilder
+    private var mainBotRow: some View {
+        if let bot = appState.bots.mainBot {
+            BotSidebarRow(
+                bot: bot,
+                latestReply: appState.bots.latestReply(botID: bot.id),
+                isUnread: appState.bots.isUnread(botID: bot.id),
+                isPaused: appState.bots.overview?.paused == true,
+                isSelected: selection == .bot(bot.id)
+            ) {
+                selection = .bot(bot.id)
+            }
+            .contextMenu { Button("Edit…") { editingBot = BotEditing(draft: bot.draft) } }
+        } else {
+            Button(action: openMainBot) {
+                HStack(spacing: 10) {
+                    BotFace(name: "MachBoost", size: 34, isMain: true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("MachBoost")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(AppStyle.ink)
+                        Text("Ask me anything")
+                            .font(.system(size: 11))
+                            .foregroundStyle(AppStyle.inkMuted)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(8)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(AppRowButtonStyle())
+            .accessibilityLabel("MachBoost, your main bot")
+            .accessibilityIdentifier("main-bot")
+        }
+    }
+
+    /// Opens the main bot, making it the first time. Without a model there is nothing to
+    /// run it on, so the start page explains how to get one.
+    private func openMainBot() {
+        if let bot = appState.bots.mainBot {
+            selection = .bot(bot.id)
+            return
+        }
+        guard let model = appState.defaultBotModel, let crew = appState.api as? any MachBoostBotCrewAPI else {
+            newBot()
+            return
+        }
+        Task {
+            var id: String?
+            let isMade = await appState.performBotAction { api in
+                id = try await crew.mainBot(model: model)
+                // It browses like any new bot: freely to read, and only after asking to act.
+                guard appState.botModels.first(where: { $0.name == model })?.toolWarning == nil,
+                      var draft = try await api.bots().bots.first(where: { $0.id == id })?.draft,
+                      draft.browser == .off
+                else { return }
+                draft.browser = .ask
+                try await api.saveBot(draft)
+            }
+            if isMade, let id, mode == .bots { selection = .bot(id) }
         }
     }
 
@@ -627,6 +702,17 @@ struct RootView: View {
     }
 
     private func openUITestSheet() {
+        if UITestBotFixture.screen.hasPrefix("main-bot"), appState.bots.mainBot == nil {
+            Task {
+                // After the window has settled on its first chat.
+                try? await Task.sleep(for: .seconds(1))
+                show(.bots)
+                guard UITestBotFixture.screen == "main-bot-work" else { return }
+                try? await Task.sleep(for: .seconds(1))
+                try? await appState.bots.send("Make me a research bot", to: "bot_main", using: appState.api)
+            }
+            return
+        }
         switch UITestBotFixture.screen {
         case "editor", "editor-middle", "editor-end":
             editingBot = appState.bots.bot(id: UITestBotFixture.botID).map { BotEditing(draft: $0.draft) }
