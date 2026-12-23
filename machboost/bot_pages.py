@@ -415,6 +415,10 @@ def _offering_pages(tool: dict[str, Any], listed: str) -> dict[str, Any]:
     }
 
 
+# Runs that gave up on a change leave an entry behind.
+MAX_CHANGING = 100
+
+
 class PageTools:
     """The tools a bot uses to show pages. They reach nothing but the page itself."""
 
@@ -428,6 +432,8 @@ class PageTools:
         self.pages = pages
         self.limits = limits
         self.wall_clock = wall_clock
+        # The page a run has said it is changing, until it saves something.
+        self._changing: dict[str, str] = {}
 
     def definitions(self, bot: BotConfig, run: BotRun) -> list[dict[str, Any]]:
         if not bot.pages:
@@ -468,11 +474,19 @@ class PageTools:
         if page_id is not None:
             made = self.pages.get(page_id)
             if made is None or made.bot_id != bot.id:
+                own = self.pages.list(bot.id)
+                # A made-up id still says that a page is to change. With one page, it is clear which.
+                made = own[0] if len(own) == 1 else None
+            if made is None:
                 known = ", ".join(page.id for page in self.pages.list(bot.id)[:10])
                 hint = f"Your pages: {known}." if known else "Leave page_id out for a new page."
                 return ToolResult(f"You have no page {page_id}. {hint}", "error")
+            page_id = made.id
             if name == OPEN_PAGE:
                 return self._open(made)
+            if len(self._changing) >= MAX_CHANGING:
+                self._changing.clear()
+            self._changing[run.id] = page_id
         elif name == OPEN_PAGE:
             return ToolResult("page_id is required", "error")
         if name == SHOW_DASHBOARD:
@@ -486,8 +500,10 @@ class PageTools:
             # Models forget the id of a page they were asked to change, but not its name.
             page_id = next(
                 (made.id for made in self.pages.list(bot.id) if same_title(made.title, title)),
-                None,
+                self._changing.get(run.id),
             )
+            if page_id is not None and self.pages.get(page_id) is None:
+                page_id = None
         page = self.pages.save(
             bot.id,
             title=title,
@@ -497,6 +513,7 @@ class PageTools:
             run_id=run.id,
             page_id=page_id,
         )
+        self._changing.pop(run.id, None)
         return ToolResult(
             f"The {'new version of the ' if page.version > 1 else ''}page “{page.title}” "
             f"({page.id}) is on screen now. Say in one sentence what it shows, speaking to "
