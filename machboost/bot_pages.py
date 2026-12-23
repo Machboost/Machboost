@@ -249,7 +249,7 @@ class SQLitePageStore:
         )
 
     def share(self, page_id: str, shared: bool) -> BotPage:
-        """Turn the link on or off. Turning it on again makes a new link."""
+        """Turn the link on or off. An old link stays dead once it was off."""
         page = self.get(page_id)
         if page is None:
             raise BotNotFound("page was not found")
@@ -310,7 +310,7 @@ def page_document(page: BotPage) -> str:
 _TEXT = {"type": "string"}
 _PAGE_ID = {
     "type": "string",
-    "description": "Only to replace a page you made: its id.",
+    "description": "The id of an earlier page of yours, to update it instead of making a new one.",
 }
 DASHBOARD_TOOL = function_tool(
     SHOW_DASHBOARD,
