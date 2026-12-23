@@ -28,6 +28,20 @@ from typing import Any, Callable, ContextManager, Iterator, Optional, Protocol, 
 import uuid
 from zoneinfo import ZoneInfo
 
+from .bot_browser import (
+    ASK_PERSON,
+    BROWSER_MODES,
+    BROWSER_RULES,
+    BROWSER_SERVER_ID,
+    BROWSER_TOOLS,
+    CLICK,
+    DEFINITIONS as BROWSER_DEFINITIONS,
+    FILL,
+    OPEN,
+    BrowserBridge,
+    BrowserDriver,
+    BrowserPolicy,
+)
 from .code_search import candidate_files
 from .coding import MAX_FILE_BYTES, SKIP_DIRECTORIES, CodingWorkspace, coding_tools
 from .scheduler import RequestAdmissionError
@@ -42,6 +56,11 @@ BOT_PRINCIPAL_PREFIX = "bot:"
 SCHEDULE_KINDS = ("manual", "interval", "daily")
 INFERENCE_POLICIES = ("idle", "shared")
 WEB_MODES = ("off", "ask", "allow")
+THINKING_LEVELS = ("off", "low", "medium", "high")
+# Room to think, on top of the room for the reply itself.
+THINKING_TOKENS = {"off": 0, "low": 1_024, "medium": 2_048, "high": 4_096}
+# How far back a web address counts as something the owner gave.
+OWNER_ADDRESS_MESSAGES = 20
 ACTIVE_STATES = ("queued", "running", "waiting_approval", "waiting_bot")
 TERMINAL_STATES = ("succeeded", "failed", "cancelled", "budget_exceeded", "interrupted")
 # An interrupted run counts, so a bot that takes the server down is disabled too.
@@ -314,6 +333,12 @@ class BotBudget:
         return asdict(self)
 
 
+# A task in the browser takes many small steps.
+BROWSER_BUDGET = BotBudget(
+    max_steps=30, max_tool_calls=40, max_tokens_per_run=16_384, max_active_seconds=1_200
+)
+
+
 @dataclass(frozen=True)
 class BotConfig:
     name: str
@@ -326,6 +351,8 @@ class BotConfig:
     file_root: Optional[str] = None
     teammates: tuple[str, ...] = ()
     web: str = "off"
+    browser: str = "off"
+    thinking: str = "off"
     notify: bool = True
     budget: BotBudget = field(default_factory=BotBudget)
     created_at: float = 0.0
@@ -345,6 +372,8 @@ class BotConfig:
             raise ValueError("teammates must be other bots, each listed once")
         object.__setattr__(self, "teammates", teammates)
         _choice(self.web, "web", WEB_MODES)
+        _choice(self.browser, "browser", BROWSER_MODES)
+        _choice(self.thinking, "thinking", THINKING_LEVELS)
         _boolean(self.notify, "notify")
         if len({(grant.server_id, grant.tool) for grant in self.grants}) != len(self.grants):
             raise ValueError("each tool can be granted only once")
@@ -400,6 +429,12 @@ class BotSettings:
     web_timeout_seconds: float = 20.0
     max_page_bytes: int = 1_000_000
     max_page_redirects: int = 3
+    # How long the app may take over one browser action, and to ask for the next.
+    browser_action_seconds: float = 60.0
+    browser_poll_seconds: float = 20.0
+    browser_client_seconds: float = 10.0
+    # How long a bot waits while its owner has the browser.
+    browser_hold_seconds: float = 1_800.0
 
     def __post_init__(self) -> None:
         _choice(self.inference_policy, "inference_policy", INFERENCE_POLICIES)
@@ -540,6 +575,8 @@ class ToolCheck:
 class ToolResult:
     content: str
     status: str = "done"
+    # Time spent waiting for the owner, which does not count against the bot.
+    waited: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -1551,13 +1588,13 @@ class SQLiteBotStore:
             self._connection.execute(
                 "UPDATE bot_runs SET state = 'waiting_approval' WHERE id = ?", (run_id,)
             )
-            wants = (
-                f"Wants to open {request['arguments']['url']}"
-                if request["tool"] == READ_WEB_PAGE
-                else f"Wants to use {request['tool']}"
-            )
             bot = self.get(self.run(run_id).bot_id)
-            self._insert_event("approval", bot, run_id, "needs your approval", wants, now)
+            title = (
+                "needs you in the browser"
+                if request["tool"] == ASK_PERSON
+                else "needs your approval"
+            )
+            self._insert_event("approval", bot, run_id, title, _wish(request), now)
 
     def approvals(
         self, run_id: Optional[str] = None, *, pending: bool = False
@@ -1691,6 +1728,24 @@ def _message(row: sqlite3.Row) -> BotMessage:
     return BotMessage(**dict(row))
 
 
+def _wish(request: dict[str, Any]) -> str:
+    """What a call needs from the owner, as one short sentence."""
+    tool, arguments = request["tool"], request.get("arguments", {})
+    if tool == READ_WEB_PAGE:
+        return f"Wants to open {arguments['url']}"
+    if request.get("server_id") != BROWSER_SERVER_ID:
+        return f"Wants to use {tool}"
+    if tool == ASK_PERSON:
+        return str(arguments["reason"])
+    if tool == OPEN:
+        return f"Wants to open {arguments['address']}"
+    if tool == CLICK:
+        return f"Wants to click {arguments['element']} on {arguments['site']}"
+    if tool == FILL:
+        return f"Wants to fill in {arguments['fields'][0]['field']} on {arguments['site']}"
+    return "Wants to use the browser"
+
+
 def _one_line(text: str) -> str:
     """Shorten text for a notification, without characters that could disguise it."""
     visible = "".join(character if character.isprintable() else " " for character in text)
@@ -1809,12 +1864,15 @@ class GrantedBotTools:
         connectors: Any,
         *,
         pages: Optional[PageReader] = None,
+        browser: Optional[BrowserDriver] = None,
         clock: Callable[[], float] = time.monotonic,
         wall_clock: Callable[[], float] = time.time,
     ) -> None:
         self.store = store
         self.connectors = connectors
         self.pages = pages or PublicPageReader()
+        self.browser = browser
+        self.browser_policy = BrowserPolicy(browser) if browser is not None else None
         self.clock = clock
         self.wall_clock = wall_clock
 
@@ -1855,6 +1913,8 @@ class GrantedBotTools:
             tools.append(SEARCH_TOOL)
         if bot.web != "off":
             tools.append(WEB_TOOL)
+        if bot.browser != "off" and self.browser is not None:
+            tools.extend(BROWSER_DEFINITIONS)
         if teammates := self._teammates(bot):
             tools.append(_teammate_tool(teammates))
         specs: dict[str, dict[str, dict[str, Any]]] = {}
@@ -1881,6 +1941,8 @@ class GrantedBotTools:
             return ToolCheck("allow")
         if name == READ_WEB_PAGE and bot.web != "off":
             return self._check_page(bot, call, arguments)
+        if name in BROWSER_TOOLS and bot.browser != "off" and self.browser_policy is not None:
+            return self._check_browser(bot, call, arguments)[0]
         if name == ASK_TEAMMATE and bot.teammates:
             return self._check_teammate(bot, arguments)
         grant = next((item for item in bot.grants if item.function_name == name), None)
@@ -1918,6 +1980,35 @@ class GrantedBotTools:
         }
         return ToolCheck("allow" if bot.web == "allow" else "ask", request=request)
 
+    def _check_browser(
+        self, bot: BotConfig, call: dict[str, Any], arguments: dict[str, Any]
+    ) -> tuple[ToolCheck, dict[str, Any]]:
+        """The verdict, and what the app is to do if it is allowed."""
+        name = _call_parts(call)[0]
+
+        def from_owner(url: str) -> bool:
+            recent = self.store.messages(bot.id, limit=OWNER_ADDRESS_MESSAGES)
+            return any(message.role == "user" and url in message.content for message in recent)
+
+        checked = self.browser_policy.check(
+            bot.id,
+            bot.browser,
+            name,
+            arguments,
+            reads_private_data=_reads_private_data(bot),
+            from_owner=from_owner,
+        )
+        request = {
+            "bot_id": bot.id,
+            "call_id": str(call.get("id") or ""),
+            "server_id": BROWSER_SERVER_ID,
+            "tool": name,
+            "effect": "write",
+            "fingerprint": "",
+            "arguments": checked.shown,
+        }
+        return ToolCheck(checked.verdict, checked.reason, request), checked.action
+
     def _check_teammate(self, bot: BotConfig, arguments: dict[str, Any]) -> ToolCheck:
         name, message = arguments.get("name"), arguments.get("message")
         if not isinstance(name, str) or not isinstance(message, str) or not message.strip():
@@ -1952,6 +2043,8 @@ class GrantedBotTools:
                 return ToolResult("Note saved.")
             if name == READ_WEB_PAGE:
                 return self._read_page(check.request["arguments"]["url"], cancel_event)
+            if name in BROWSER_TOOLS:
+                return self._browse(bot, call, cancel_event)
             if check.request:
                 return self._call_connector(bot, name, arguments, cancel_event)
             workspace = self._workspace(str(bot.file_root))
@@ -1981,6 +2074,19 @@ class GrantedBotTools:
         if not finished:
             return ToolResult("The page did not finish loading.", "error")
         return ToolResult(text)
+
+    def _browse(
+        self, bot: BotConfig, call: dict[str, Any], cancel_event: threading.Event
+    ) -> ToolResult:
+        name, arguments = _call_parts(call)
+        action = self._check_browser(bot, call, arguments)[1]
+        result = self.browser.perform(bot.id, action, cancel_event)
+        lines = [result.message] if result.message else []
+        if name == ASK_PERSON:
+            lines.insert(0, "Your owner says they are done.")
+        if result.page is not None:
+            lines.append(result.page.describe())
+        return ToolResult("\n".join(lines) or "Done.", result.status, result.held_seconds)
 
     def _call_connector(
         self, bot: BotConfig, name: str, arguments: dict[str, Any], cancel_event: threading.Event
@@ -2281,6 +2387,8 @@ class RuntimeBotModel:
             _tool_choice="auto",
             _tenant_key=principal,
         )
+        if bot.thinking != "off":
+            options.update(_think=True, _reasoning_strength=bot.thinking)
         keep_alive = self._keep_alive(model, options)
         stopped: threading.Event = cancel_event
         stream = ToolAwareTextStream(on_text, tools=options["_tools"])
@@ -2392,10 +2500,12 @@ class BotService:
         tools: BotTools,
         gate: InferenceGate,
         *,
+        browser: Optional[BrowserBridge] = None,
         clock: Callable[[], float] = time.monotonic,
         wall_clock: Callable[[], float] = time.time,
     ) -> None:
         self.store = store
+        self.browser = browser
         self.model = model
         self.tools = tools
         self.gate = gate
@@ -2432,6 +2542,8 @@ class BotService:
         """Park active runs so they continue next time. Close the store afterwards."""
         self._closing.set()
         self._wake.set()
+        if self.browser is not None:
+            self.browser.close()
         with self._lock:
             threads = [*self._threads.values()]
             if self._loop_thread is not None:
@@ -2524,7 +2636,7 @@ class BotService:
 
     def warnings(self, bot: BotConfig) -> list[str]:
         """Point out access that is risky in combination, including through teammates."""
-        if bot.web == "off":
+        if bot.web == "off" and bot.browser == "off":
             return []
         warnings = []
         if _reads_private_data(bot):
@@ -2550,8 +2662,22 @@ class BotService:
                 if bot_id not in seen and (teammate := self.store.get(bot_id)) is not None
             ]
             seen.update(item.id for item in level)
-            names += [item.name for item in level if _reads_private_data(item)]
+            # A browser may be signed in to private pages.
+            names += [
+                item.name for item in level if _reads_private_data(item) or item.browser != "off"
+            ]
         return sorted(set(names))
+
+    @staticmethod
+    def _suitable_budget(bot: BotConfig, existing: Optional[BotConfig]) -> BotBudget:
+        """Move limits nobody has changed along with the browser."""
+        was_on = existing is not None and existing.browser != "off"
+        is_on = bot.browser != "off"
+        if is_on and not was_on and bot.budget == BotBudget():
+            return BROWSER_BUDGET
+        if was_on and not is_on and bot.budget == BROWSER_BUDGET:
+            return BotBudget()
+        return bot.budget
 
     def configure(self, payload: dict[str, Any]) -> BotConfig:
         """Create a bot, or update the fields given when the payload has an id."""
@@ -2582,6 +2708,7 @@ class BotService:
                 raise ValueError(f"teammate was not found: {bot_id}")
         bot = replace(
             bot,
+            budget=self._suitable_budget(bot, existing),
             # A grant sent without a fingerprint accepts the tool as it is now.
             grants=tuple(
                 grant
@@ -2601,6 +2728,8 @@ class BotService:
                 self.cancel(run.id)
             if not self.store.delete(bot_id):
                 raise BotNotFound("bot was not found")
+        if self.browser is not None:
+            self.browser.forget(bot_id)
 
     def run_now(self, bot_id: str) -> BotRun:
         run = self.store.enqueue(bot_id, trigger="manual", now=self.wall_clock())
@@ -2798,7 +2927,7 @@ class BotService:
         budget = bot.budget
         used_today = self.store.tokens_since(bot.id, self.wall_clock() - DAY_SECONDS)
         room = {
-            "max_tokens_per_step": budget.max_tokens_per_step,
+            "max_tokens_per_step": budget.max_tokens_per_step + THINKING_TOKENS[bot.thinking],
             "max_tokens_per_run": budget.max_tokens_per_run - run.tokens,
             "max_tokens_per_day": budget.max_tokens_per_day - used_today,
         }
@@ -2884,7 +3013,12 @@ class BotService:
             if refused is None:
                 return True
             refusal = refused
-        asked = check.action == "ask"
+        # What a call needs can change while it waits, such as after a restart. An answer
+        # that was asked for always counts.
+        asked = check.action == "ask" or (
+            check.action == "allow"
+            and any(item.call_id == call["id"] for item in self.store.approvals(run.id))
+        )
         begun = self.store.begin_tool(
             run.id, call["id"], now=now, call_hash=_digest(check.request) if asked else None
         )
@@ -2917,7 +3051,7 @@ class BotService:
                 result = self.tools.execute(bot, call, stop, approved=asked)
             except Exception as exc:
                 result = ToolResult(f"{type(exc).__name__}: {exc}", "error")
-        self.store.add_active(run.id, self.clock() - started)
+        self.store.add_active(run.id, max(0.0, self.clock() - started - result.waited))
         self.store.finish_tool(
             run.id,
             begun.seq,
@@ -3016,6 +3150,8 @@ def _fit_prompt(
     The task and the current request are never shortened.
     """
     system = template.format(name=bot.name, instructions=bot.instructions)
+    if any(item in BROWSER_DEFINITIONS for item in definitions):
+        system += f"\n\n{BROWSER_RULES}"
     prompt = [{"role": "system", "content": system}, *(dict(message) for message in messages)]
     size = len(_canonical(prompt)) + len(_canonical(list(definitions)))
     last_reply = max(
