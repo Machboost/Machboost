@@ -442,8 +442,8 @@ class CrewTools:
             self._record(run, made, "created", {})
             return (
                 f"Created {made.name}. It runs {describe_schedule(made.schedule.to_dict())} and "
-                "has no access to files, the web, or other tools. It has not started any work; "
-                f"use {ASSIGN_WORK} for that."
+                "has no access to files, the web, or other tools. It has not started any work. If "
+                f"your owner asked for a result, call {ASSIGN_WORK} next, without asking them."
             )
 
         shown = {**payload, "schedule": describe_schedule(payload["schedule"])}
