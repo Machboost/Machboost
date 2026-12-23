@@ -46,10 +46,11 @@ enum BotBrowserScript {
       if (!node.isConnected) return false;
       const view = node.ownerDocument.defaultView;
       if (!view) return false;
-      if (node.checkVisibility && !node.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false;
       const style = view.getComputedStyle(node);
+      // It has no box of its own, only that of what it holds. WebKit calls that not visible.
+      if (style.display === "contents") return !node.parentElement || isVisible(node.parentElement);
+      if (node.checkVisibility && !node.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false;
       if (style.visibility !== "visible" || Number(style.opacity) === 0) return false;
-      if (style.display === "contents") return true;
       if (Number.parseFloat(style.fontSize) < 2) return false;
       const box = node.getBoundingClientRect();
       if (box.width <= 1 || box.height <= 1) return style.overflow === "visible" && node.childNodes.length > 0 && box.width + box.height > 0;
@@ -295,6 +296,8 @@ enum BotBrowserScript {
       const isMore = cut !== null || area.scrollTop + area.clientHeight < area.scrollHeight - 4;
       state.cut = cut;
       if (cut !== null) lines.push("(The page continues. Scroll down for more.)");
+      // Many sites hide a part, such as a price, until it has been scrolled to.
+      else if (isMore) lines.push("(You are not at the bottom yet. Some of the page may show only after you scroll down.)");
       if (above || area.scrollTop > 4) lines.unshift("(Part of the page is above. Scroll up to see it.)");
       return { text: lines.join("\n"), elements, more: isMore, next: state.next, title: document.title };
     }
