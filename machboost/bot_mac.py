@@ -60,10 +60,12 @@ MAC_RULES = (
 # Presses that reach other people, cost money, or lose something always need the owner,
 # and so do buttons whose name does not say what they do.
 CONSEQUENCES = re.compile(
-    r"\b(?:send|resend|reply|forward|post|publish|share|submit|tweet|upload|invite|join|call|"
-    r"facetime|buy|purchase|pay|order|check ?out|subscribe|unsubscribe|donate|transfer|book|"
-    r"reserve|delete|remove|erase|trash|bin|discard|don.?t save|clear|reset|empty|format|"
-    r"overwrite|replace|move|revert|merge|install|uninstall|update|run|execute|open|print|"
+    r"\b(?:send|resend|unsend|reply|forward|post|publish|share|submit|tweet|upload|invite|join|"
+    r"call|dial|facetime|rsvp|schedule|buy|purchase|pay|order|check ?out|get|bid|subscribe|"
+    r"unsubscribe|upgrade|renew|trial|donate|transfer|wire|deposit|withdraw|book|reserve|"
+    r"delete|remove|erase|wipe|destroy|trash|bin|discard|don.?t save|clear|reset|empty|format|"
+    r"cut|burn|drop|archive|overwrite|replace|move|revert|merge|apply|turn off|disable|enable|"
+    r"install|uninstall|update|run|execute|open|print|"
     r"import|export|sign|log ?in|log ?out|quit|shut|restart|eject|allow|grant|authori[sz]e|"
     r"accept|agree|confirm|approve|block|report|leave|end|ok|okay|yes|continue|proceed)\b",
     re.IGNORECASE,
