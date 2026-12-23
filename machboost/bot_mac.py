@@ -8,6 +8,7 @@ knows a window only as the app last described it.
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field, replace
+import json
 import re
 import threading
 from typing import Any, Callable, Mapping, Optional, Protocol
@@ -229,7 +230,8 @@ DEFINITIONS = (
     ),
     _tool(
         MENU,
-        "Choose from the menu bar. With only a menu's name, list what is in it.",
+        "Choose from the menu bar at the top of the screen. With only a menu's name, list what "
+        "is in it. Menu items have no numbers.",
         {
             "path": {
                 "type": "array",
@@ -467,6 +469,10 @@ class MacTools:
             lines.append(
                 _app_list(bot, result.page) if name == APPS else result.page.describe()
             )
+        if name == MENU and result.message and result.status == "done":
+            # Models take the numbers in the window for those of a menu they have just read.
+            path = json.dumps([*checked.action["path"], "…"], ensure_ascii=False)
+            lines = [*lines[1:], lines[0], f"Nothing was chosen yet. Menu items have no numbers: call {MENU} with {path}."]
         return ToolResult("\n".join(lines) or "Done.", result.status, result.held_seconds)
 
 
