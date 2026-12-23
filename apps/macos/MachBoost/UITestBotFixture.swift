@@ -39,8 +39,13 @@ final class UITestBotFixture: @unchecked Sendable {
     private var replies: [String: Date] = [:]
     private var paused = false
     private var policy = BotSettings.InferencePolicy.idle
-    private var notes = [
-        BotNote(id: "note_1", content: "Release notes drafted; import tests still failing on Friday.")
+    private var memoryOn = true
+    private var memories = [
+        BotMemory(id: "memory_1", content: "I run a small bakery with my brother Tomas.", words: "work family", saidAt: Date.now.timeIntervalSince1970 - 40 * 86_400),
+        BotMemory(id: "memory_2", content: "Please keep answers short, I read them on my phone.", words: "style", saidAt: Date.now.timeIntervalSince1970 - 30 * 86_400, shared: true),
+        BotMemory(id: "memory_3", content: "Our flour comes on Tuesdays.", words: "delivery", saidAt: Date.now.timeIntervalSince1970 - 20 * 86_400, replacedAt: Date.now.timeIntervalSince1970 - 2 * 86_400),
+        BotMemory(id: "memory_4", content: "The flour comes on Fridays now.", words: "delivery", saidAt: Date.now.timeIntervalSince1970 - 2 * 86_400),
+        BotMemory(id: "memory_5", content: "Release notes drafted; import tests still failing on Friday.", source: .noted, saidAt: Date.now.timeIntervalSince1970 - 86_400)
     ]
 
     init(mode: String = environment(environmentKey)) {
@@ -333,12 +338,16 @@ final class UITestBotFixture: @unchecked Sendable {
         setLastRun(botID: approval.call.botID, state: .running)
     }
 
-    func savedNotes() -> [BotNote] {
-        lock.withLock { notes }
+    func memory() -> BotMemoryList {
+        lock.withLock { BotMemoryList(memories: memories, waiting: memories.isEmpty ? 0 : 1, enabled: memoryOn) }
     }
 
-    func deleteNote(id: String) {
-        lock.withLock { notes.removeAll { $0.id == id } }
+    func setMemory(_ enabled: Bool) {
+        lock.withLock { memoryOn = enabled }
+    }
+
+    func editMemories(_ edit: (inout [BotMemory]) -> Void) {
+        lock.withLock { edit(&memories) }
     }
 
     func setPaused(_ value: Bool) {
@@ -736,8 +745,8 @@ extension UITestMachBoostAPI: MachBoostBotAPI {
     func resolveBotApproval(_ approval: BotApproval, approve: Bool) async throws {
         botFixture.resolve(approval)
     }
-    func botNotes(botID: String) async throws -> [BotNote] { botFixture.savedNotes() }
-    func deleteBotNote(id: String) async throws { botFixture.deleteNote(id: id) }
+    func botNotes(botID: String) async throws -> [BotNote] { [] }
+    func deleteBotNote(id: String) async throws {}
     func botTools() async throws -> BotToolsResponse { UITestBotFixture.tools }
     func setBotsPaused(_ paused: Bool) async throws { botFixture.setPaused(paused) }
     func setBotInferencePolicy(_ policy: BotSettings.InferencePolicy) async throws {
@@ -783,5 +792,39 @@ private final class UITestBotNotificationCenter: BotNotificationCenter {
     func post(_ notification: BotNotification) async {
         if UITestBotFixture.clicksNotification { onOpen?(notification.botID) }
     }
+}
+
+extension UITestMachBoostAPI: MachBoostBotMemoryAPI {
+    func botMemory(botID: String) async throws -> BotMemoryList { botFixture.memory() }
+    func addBotMemory(botID: String, content: String) async throws {
+        botFixture.editMemories {
+            $0.append(BotMemory(id: UUID().uuidString, content: content, source: .typed, saidAt: Date.now.timeIntervalSince1970))
+        }
+    }
+    func changeBotMemory(id: String, _ change: BotMemoryChange) async throws {
+        botFixture.editMemories { memories in
+            guard let index = memories.firstIndex(where: { $0.id == id }) else { return }
+            let old = memories[index]
+            var (content, shared, replacedAt) = (old.content, old.shared, old.replacedAt)
+            switch change {
+            case .content(let text): content = text
+            case .shared(let value): shared = value
+            case .current(let value): replacedAt = value ? nil : Date.now.timeIntervalSince1970
+            }
+            memories[index] = BotMemory(
+                id: id, content: content, words: old.words, source: old.source,
+                saidAt: old.saidAt, replacedAt: replacedAt, shared: shared
+            )
+        }
+    }
+    func deleteBotMemory(id: String) async throws { botFixture.editMemories { $0.removeAll { $0.id == id } } }
+    func forgetBotMemory(botID: String) async throws { botFixture.editMemories { $0.removeAll() } }
+    func setBotMemory(botID: String, enabled: Bool) async throws { botFixture.setMemory(enabled) }
+    func clearBotMessagesAndMemory(botID: String) async throws {
+        try await clearBotMessages(botID: botID)
+        try await forgetBotMemory(botID: botID)
+    }
+    func chatReminder(for text: String) async throws -> String { "" }
+    func rememberFromChat(_ text: String, model: String) async throws {}
 }
 #endif
