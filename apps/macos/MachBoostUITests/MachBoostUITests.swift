@@ -760,7 +760,8 @@ final class MachBoostUITests: XCTestCase {
             "MACHBOOST_UI_TEST_BOTS": "many",
             "MACHBOOST_UI_TEST_CHATS": "40",
         ])
-        let chat = app.buttons.containing(
+        // Which part of a row carries its text depends on the version of macOS.
+        let chat = app.descendants(matching: .any).matching(
             NSPredicate(format: "label BEGINSWITH %@ OR value BEGINSWITH %@", "Dinner ideas 2", "Dinner ideas 2")
         ).firstMatch
         let bot = app.buttons["sidebar-bot-Issue triage"]
@@ -1003,6 +1004,10 @@ final class MachBoostUITests: XCTestCase {
         app.launchEnvironment["MACHBOOST_WORKSPACE_HOME"] = home + "/workspaces"
         for (key, value) in environment {
             app.launchEnvironment[key] = value
+        }
+        // Set TEST_RUNNER_MACHBOOST_UI_TEST_WINDOW to try the size of a smaller screen.
+        if let frame = ProcessInfo.processInfo.environment["MACHBOOST_UI_TEST_WINDOW"] {
+            app.launchArguments += ["-NSWindow Frame main-AppWindow-1", frame]
         }
         addTeardownBlock {
             if app.state != .notRunning {
