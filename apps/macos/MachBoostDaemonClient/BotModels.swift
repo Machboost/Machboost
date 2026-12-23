@@ -269,6 +269,8 @@ public struct BotSummary: Decodable, Equatable, Identifiable, Sendable {
     public let notify: Bool?
     /// Risky combinations of access, in the server's words.
     public let warnings: [String]?
+    /// Whether this is the main bot, which manages the others.
+    public let lead: Bool?
 
     public init(
         id: String,
@@ -284,7 +286,8 @@ public struct BotSummary: Decodable, Equatable, Identifiable, Sendable {
         teammates: [String]? = nil,
         web: BotWebAccess? = nil,
         notify: Bool? = nil,
-        warnings: [String]? = nil
+        warnings: [String]? = nil,
+        lead: Bool? = nil
     ) {
         self.id = id
         self.name = name
@@ -300,6 +303,7 @@ public struct BotSummary: Decodable, Equatable, Identifiable, Sendable {
         self.web = web
         self.notify = notify
         self.warnings = warnings
+        self.lead = lead
     }
 
     public var draft: BotDraft {
@@ -321,7 +325,7 @@ public struct BotSummary: Decodable, Equatable, Identifiable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case id, name, instructions, model, enabled, schedule, grants, budget, status
-        case teammates, web, notify, warnings
+        case teammates, web, notify, warnings, lead
         case fileRoot = "file_root"
     }
 }
