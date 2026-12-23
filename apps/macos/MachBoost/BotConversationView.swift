@@ -413,6 +413,7 @@ private struct BotChatView: View {
                             text: liveText,
                             isPaused: isPaused
                         )
+                        BotPictures(bot: bot, runID: activeRun.id)
                     }
                     ForEach(approvals) { approval in
                         BotApprovalCard(approval: approval)
@@ -448,13 +449,17 @@ private struct BotChatView: View {
                     joinsBelow: entry.joinsBelow,
                     openLink: openLink
                 )
-                if message.role == .bot, let runID = message.runID { work(of: runID) }
+                if message.role == .bot, let runID = message.runID {
+                    work(of: runID)
+                    if runID != activeRun?.id { BotPictures(bot: bot, runID: runID) }
+                }
             case let .activity(run):
                 BotRunActivity(run: run, steps: bots.details[run.id]?.steps) {
                     try? await bots.loadDetail(runID: run.id, using: appState.api)
                 }
             case let .problem(run):
                 BotProblemRow(run: run)
+                BotPictures(bot: bot, runID: run.id)
             }
         }
     }
@@ -583,7 +588,10 @@ private struct BotChatView: View {
                 setFileRoot: { root in change { $0.fileRoot = root } },
                 setWeb: { web in change { $0.web = web } },
                 browser: bots.overview?.settings.supportsBrowser == true ? bot.browser ?? .off : nil,
-                setBrowser: { access in change { $0.browser = access } }
+                setBrowser: { access in change { $0.browser = access } },
+                images: bot.images,
+                setImages: { isOn in change { $0.images = isOn } },
+                openModels: openModels
             ) {
                 Divider()
                 Button("Schedule, tools, and teammates…", action: edit)
