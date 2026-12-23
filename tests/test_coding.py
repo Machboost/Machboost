@@ -679,6 +679,23 @@ class CodingWorkspaceTests(unittest.TestCase):
         self.assertNotIn("unittest", programs("python3", "pytest"))
         self.assertNotIn("unittest", programs("git"))
 
+    def test_an_edit_without_a_path_goes_to_the_only_file_read_that_fits(self):
+        workspace = CodingWorkspace(self.root, permission_mode="manual")
+        edit = call("replace_in_file", {"old_text": "return 'hello'", "new_text": "return 'hi'"})
+
+        unread = workspace.prepare(edit)
+        workspace.execute(call("read_file", {"path": "src/app.py"}))
+        prepared = workspace.prepare(edit)
+        (self.root / "src" / "copy.py").write_text((self.root / "src" / "app.py").read_text())
+        workspace.execute(call("read_file", {"path": "src/copy.py"}))
+        unclear = workspace.prepare(edit)
+
+        self.assertIn("missing required argument: path", unread.error)
+        self.assertEqual(prepared.error, "")
+        # Whoever approves it sees which file was chosen.
+        self.assertIn("src/app.py", prepared.title)
+        self.assertIn("missing required argument: path", unclear.error)
+
     def test_saving_the_same_content_again_points_at_the_test(self):
         workspace = CodingWorkspace(self.root, permission_mode="bypass")
         workspace.execute(call("write_file", {"path": "new.py", "content": "x = 1\n"}))
