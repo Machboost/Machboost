@@ -42,6 +42,7 @@ EDIT_TOOLS = ("replace_in_file", "write_file", "delete_file")
 RUN_TOOLS = (RUN_COMMAND, GIT_DIFF)
 # Approvals name a connector; these tools are built in.
 FILES_SERVER_ID = "files"
+FILE_CHANGE_PREFIX = "file_"
 CHANGES_KEPT_SECONDS = 30 * DAY_SECONDS
 # An approval shows the whole change, and nobody reads more than this.
 MAX_SHOWN_CHARS = 60_000
@@ -119,7 +120,7 @@ class SQLiteFileChangeLog:
 
     def record(self, bot: BotConfig, run: BotRun, change: FileChange, *, now: float) -> SavedChange:
         saved = SavedChange(
-            f"file_{uuid.uuid4().hex}", bot.id, run.id, str(bot.file_root), change.path,
+            f"{FILE_CHANGE_PREFIX}{uuid.uuid4().hex}", bot.id, run.id, str(bot.file_root), change.path,
             change.before, change.after, now,
         )
         with closing(self._connect()) as connection, connection:
