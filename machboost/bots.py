@@ -3058,10 +3058,10 @@ class BotService:
                 proceed = self._generate(bot, run, messages, definitions, stop)
 
     def _brief(self, bot: BotConfig, run: BotRun) -> dict[str, Any]:
-        started = datetime.fromtimestamp(
-            self.wall_clock(), _zone(bot.schedule.timezone or "UTC")
-        )
-        clock = f"Current time: {started.isoformat(timespec='minutes')}."
+        # Without a zone of its own, a bot shares the clock its owner sees.
+        zone = _zone(bot.schedule.timezone) if bot.schedule.timezone else None
+        started = datetime.fromtimestamp(self.wall_clock(), zone).astimezone(zone)
+        clock = f"Current time: {started:%A} {started.isoformat(timespec='minutes')}."
         received = self.store.run_messages(run.id)
         if run.trigger == "message":
             lines = [clock]
