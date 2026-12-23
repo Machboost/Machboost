@@ -429,7 +429,13 @@ class CodingWorkspaceTests(unittest.TestCase):
         result = self.workspace().execute(call("read_file", {"path": "app.py"}))
         self.assertIn("Did you mean src/app.py?", result.content)
         # The workspace taken for the root of the disk.
-        self.assertEqual(self.workspace().execute(call("read_file", {"path": "/src/app.py"})).status, "done")
+        for path in ("/src/app.py", f"/privat/mistyped/{self.root.name}/src/app.py", f"{self.root}/src/app.py"):
+            with self.subTest(path=path):
+                self.assertEqual(self.workspace().execute(call("read_file", {"path": path})).status, "done")
+        listed = self.workspace().execute(call("list_files", {"path": f"/mistyped/{self.root.name}"}))
+        self.assertIn("src/app.py", listed.content)
+        outside = self.workspace().execute(call("read_file", {"path": "/etc/hosts"}))
+        self.assertIn("relative to the workspace", outside.content)
 
     # MARK: Safety
 
@@ -600,7 +606,8 @@ class CodingWorkspaceTests(unittest.TestCase):
     def test_system_prompt_names_real_workspace_and_permission_mode(self):
         prompt = coding_system_prompt(self.root, "plan")
 
-        self.assertIn(str(self.root), prompt)
+        self.assertIn(repr(self.root.name), prompt)
+        self.assertNotIn(str(self.root), prompt)
         self.assertIn("'plan' permissions", prompt)
         self.assertIn("Never claim a file changed", prompt)
         self.assertIn("Installed: ", prompt)
