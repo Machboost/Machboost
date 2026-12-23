@@ -16,7 +16,7 @@ MAX_SKILLS = 20
 MAX_SKILL_DESCRIPTION = 240
 MAX_FRONT_MATTER_LINES = 40
 # Worth naming, because models otherwise try "python" or a package manager that is absent.
-PROGRAMS = ("git", "python3", "uv", "node", "npm", "pnpm", "bun", "go", "cargo", "swift", "make")
+PROGRAMS = ("git", "python3", "uv", "node", "npm", "pnpm", "bun", "go", "cargo", "swift", "make", "pytest")
 PROGRAM_TIMEOUT_SECONDS = 10
 
 
