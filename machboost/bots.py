@@ -45,6 +45,7 @@ from .bot_browser import (
 from .code_search import candidate_files
 from .coding import MAX_FILE_BYTES, SKIP_DIRECTORIES, CodingWorkspace, coding_tools
 from .coding_tools import normalized_arguments
+from .documents import DocumentDesk, DocumentError
 from .mac_apps import MAC_MODES, MacApp, allowed_apps
 from .scheduler import RequestAdmissionError
 from .public_fetch import FetchLimits
@@ -1955,7 +1956,8 @@ NOTE_TOOL = _function(
 )
 SEARCH_TOOL = _function(
     "search_files",
-    "Find literal text in workspace files. Regular expressions are not supported.",
+    "Find literal text in workspace files, including PDF and Office documents. Regular "
+    "expressions are not supported.",
     {
         "type": "object",
         "properties": {"query": {"type": "string"}, "path": {"type": "string"}},
@@ -2008,12 +2010,14 @@ class GrantedBotTools:
         *,
         pages: Optional[PageReader] = None,
         browser: Optional[BrowserDriver] = None,
+        documents: Optional[DocumentDesk] = None,
         clock: Callable[[], float] = time.monotonic,
         wall_clock: Callable[[], float] = time.time,
     ) -> None:
         self.store = store
         self.connectors = connectors
         self.pages = pages or PublicPageReader()
+        self.documents = documents or DocumentDesk(search_tool=SEARCH_TOOL["function"]["name"])
         self.browser = browser
         self.browser_policy = BrowserPolicy(browser) if browser is not None else None
         self.clock = clock
@@ -2313,12 +2317,11 @@ class GrantedBotTools:
             raise outcome["error"]
         return True, outcome["value"]
 
-    @staticmethod
-    def _workspace(root: str) -> CodingWorkspace:
+    def _workspace(self, root: str) -> CodingWorkspace:
         # A root swapped for a symlink would silently widen the grant.
         if str(Path(root).resolve()) != root or not Path(root).is_dir():
             raise BotToolUnavailable(f"file_root moved or is missing: {root}")
-        return CodingWorkspace(root, permission_mode="plan")
+        return CodingWorkspace(root, permission_mode="plan", documents=self.documents)
 
     def _search(
         self, root: Path, arguments: dict[str, Any], cancel_event: threading.Event
@@ -2330,6 +2333,7 @@ class GrantedBotTools:
             raise ValueError("path is outside the selected folder")
         deadline = self.clock() + self.store.settings().tool_timeout_seconds
         rows: list[str] = []
+        documents: list[Path] = []
         for path in candidate_files(base, tuple(SKIP_DIRECTORIES)):
             if cancel_event.is_set() or self.clock() >= deadline:
                 rows.append("... search stopped early")
@@ -2339,19 +2343,36 @@ class GrantedBotTools:
                     continue
                 if _is_secret(root, path):
                     continue
-                if path.stat().st_size > MAX_FILE_BYTES:
-                    continue
-                lines = path.read_text(encoding="utf-8").splitlines()
+                name = path.relative_to(root)
+                if self.documents.opens(path):
+                    rows.extend(
+                        self.documents.search(
+                            path,
+                            query,
+                            limit=MAX_SEARCH_MATCHES,
+                            name=str(name),
+                            near=False,
+                            cancel=cancel_event,
+                        )
+                    )
+                    documents.append(path)
+                elif path.stat().st_size <= MAX_FILE_BYTES:
+                    rows.extend(
+                        f"{name}:{index}:{line[:MAX_SEARCH_LINE]}"
+                        for index, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
+                        if query in line
+                    )
+            except DocumentError as exc:
+                rows.append(f"[not searched: {exc}]")
             except (OSError, UnicodeDecodeError):
                 continue
-            rows.extend(
-                f"{path.relative_to(root)}:{index}:{line[:MAX_SEARCH_LINE]}"
-                for index, line in enumerate(lines, 1)
-                if query in line
-            )
             if len(rows) >= MAX_SEARCH_MATCHES:
                 rows[MAX_SEARCH_MATCHES:] = ["... more matches omitted"]
                 break
+        # Rows in brackets only say what was not searched.
+        if documents and all(row.startswith("[") for row in rows):
+            # Models ask in their own words, which a document rarely repeats.
+            rows += self.documents.nearest(documents, query, root=root, cancel=cancel_event)
         return "\n".join(rows) or "No matches."
 
 

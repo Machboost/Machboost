@@ -83,6 +83,7 @@ Other optional backends:
 python -m pip install "machboost[hf]"
 python -m pip install "machboost[vision]"
 python -m pip install "machboost[dflash]"
+python -m pip install "machboost[documents]"  # PDF files for bots and coding
 ```
 
 Update inside the same environment:

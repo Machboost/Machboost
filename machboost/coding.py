@@ -41,6 +41,7 @@ from .coding_tools import (
     normalized_arguments,
     plan_steps,
 )
+from .documents import TEXT_SUFFIXES, DocumentDesk
 from .public_fetch import FetchLimits
 from .web_pages import PageReader, PublicPageReader, checked_url
 
@@ -220,6 +221,7 @@ class CodingWorkspace:
         permission_mode: str = "manual",
         runner: Optional[CommandRunner] = None,
         pages: Optional[PageReader] = None,
+        documents: Optional[DocumentDesk] = None,
     ) -> None:
         resolved = Path(root).expanduser().resolve()
         if not resolved.is_dir():
@@ -230,6 +232,8 @@ class CodingWorkspace:
         self.permission_mode = permission_mode
         self.runner = runner or ProcessRunner(resolved)
         self.pages = pages or PublicPageReader()
+        # Whoever edits a web page or a CSV file has to see it as it is.
+        self.documents = documents or DocumentDesk(leaves=TEXT_SUFFIXES)
         self._originals: dict[str, Optional[bytes]] = {}
         # What the model has seen of each file: its contents then, and up to which line.
         self._seen: dict[str, tuple[bytes, int]] = {}
@@ -411,6 +415,14 @@ class CodingWorkspace:
         path = self._path(_required(arguments, "path"), must_exist=True)
         if path.is_dir():
             return self._list_files({"path": str(path), "depth": 1}, cancel, on_output)
+        if self.documents.opens(path):
+            return self.documents.part(
+                path,
+                page=arguments.get("page"),
+                start_line=arguments.get("start_line"),
+                end_line=arguments.get("end_line"),
+                cancel=cancel,
+            )
         data = self._bytes(path)
         text = _decoded(data)
         if text is None:
@@ -441,9 +453,12 @@ class CodingWorkspace:
             )
         return shown
 
-    def _search_code(self, arguments: dict[str, Any], _cancel: Any, _on_output: Any) -> str:
+    def _search_code(self, arguments: dict[str, Any], cancel: Any, _on_output: Any) -> str:
         query = _required(arguments, "query")
         base = self._path(arguments.get("path") or ".", must_exist=True)
+        if self.documents.opens(base):
+            found = self.documents.search(base, query, limit=MAX_SEARCH_MATCHES, cancel=cancel)
+            return _limited("\n".join(found) or "No matches.")
         pattern = str(arguments.get("glob") or "").strip()
         note = ""
         try:
