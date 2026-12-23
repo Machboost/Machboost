@@ -249,6 +249,17 @@ class CommandTests(FileBotCase):
         self.assertIn("canary", second)
         self.assertNotIn("canary", third)
 
+    def test_an_empty_reply_after_a_tool_is_asked_about_once(self) -> None:
+        bot = self.worker(files_ask=False)
+        look = tool_reply("run_command", {"command": "echo hi"})
+        run = self.ask(bot, look, BotReply(""), tool_reply(*EDIT), BotReply("done"))
+        self.assertEqual((run.state, run.result, self.content()), ("succeeded", "done", "x = 2\n"))
+        self.assertIn("was empty", self.model.requests[2]["messages"][-1]["content"])
+        run = self.ask(bot, look, BotReply(""), BotReply(""))
+        self.assertEqual((run.state, run.error), ("failed", "the model returned an empty reply"))
+        run = self.ask(bot, BotReply(""))
+        self.assertEqual(run.state, "failed")
+
     def test_nothing_is_left_running(self) -> None:
         bot = self.worker(files_ask=False)
         run = self.ask(
