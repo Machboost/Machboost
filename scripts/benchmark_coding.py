@@ -411,6 +411,9 @@ def run_task(task: Task, args: argparse.Namespace) -> Outcome:
             "--permission-mode", "bypass", "--max-tool-rounds", str(args.max_tool_rounds),
             "--temperature", str(args.temperature), "--think", args.think,
         ]
+        if (args.source / "machboost" / "sandbox.py").exists():
+            # macOS allows no sandbox inside another, and the one below already holds it.
+            command.append("--no-sandbox")
         temporary = root.parent / "tmp"
         temporary.mkdir()
         command = ["sandbox-exec", "-D", f"FOLDER={root.parent}", "-p", SANDBOX, *command]
