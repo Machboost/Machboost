@@ -105,7 +105,9 @@ def coding_prompt(root: Path, policy: str, instructions: str = "") -> str:
     )
     return (
         "You are MachBoost Code, a coding agent. "
-        f"The workspace root is {root}. Work with the tools until the request is complete, "
+        # The full path stays out: small models misspell a long one when they repeat it.
+        f"The workspace is the folder {root.name!r}, and every path is relative to it, "
+        "such as '.' or 'src/app.py'. Work with the tools until the request is complete, "
         "then answer briefly.\n"
         "- Look at the real files before you answer or edit. Never guess their contents.\n"
         "- Keep changes focused. Make related edits in one call.\n"
@@ -114,7 +116,6 @@ def coding_prompt(root: Path, policy: str, instructions: str = "") -> str:
         "- Never claim a file changed or a check passed unless a tool result confirms it.\n"
         "- After a tool result, call the next tool or give the final answer. "
         "Never end with an empty response.\n"
-        "- Use relative paths and stay inside the workspace.\n"
         f"{_system()}{policy}{project}"
     )
 
@@ -788,12 +789,12 @@ class CodingWorkspace:
         raw = Path(text).expanduser()
         candidate = (self.root / raw).resolve()
         if raw.is_absolute() and not candidate.is_relative_to(self.root):
-            # Some models take the workspace for the root of the disk.
-            inside = (self.root / text.lstrip("/")).resolve()
-            if inside.exists() and inside.is_relative_to(self.root):
-                candidate = inside
+            candidate = self._meant(raw) or candidate
         if not candidate.is_relative_to(self.root):
-            raise PermissionError("path is outside the selected workspace")
+            raise PermissionError(
+                "path is outside the selected workspace. Give it relative to the workspace, "
+                "such as . or src/app.py"
+            )
         relative = candidate.relative_to(self.root)
         if any(part.lower() == ".git" for part in relative.parts):
             # Its config can hold credentials, and its hooks run code.
@@ -801,6 +802,22 @@ class CodingWorkspace:
         if must_exist and not candidate.exists():
             raise FileNotFoundError(self._relative(candidate) + self._similar(candidate))
         return candidate
+
+    def _meant(self, wrong: Path) -> Optional[Path]:
+        """Find the workspace file an absolute path was probably meant to name.
+
+        Models take the workspace for the root of the disk, or misspell the way to it.
+        """
+        parts = wrong.parts[1:]
+        endings = [parts[index:] for index in range(len(parts))]
+        if self.root.name in parts:
+            last = len(parts) - 1 - parts[::-1].index(self.root.name)
+            endings = [parts[last + 1 :], *endings]
+        for ending in endings:
+            path = self.root.joinpath(*ending).resolve()
+            if path.exists() and path.is_relative_to(self.root):
+                return path
+        return None
 
     def _similar(self, missing: Path) -> str:
         """Name files the model may have meant."""
