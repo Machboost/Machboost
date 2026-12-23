@@ -35,7 +35,8 @@ from .bots import (
 from .coding import CodingWorkspace, FileChange, Prepared
 from .coding_files import read_inside, remove_inside, write_inside
 from .coding_tools import COMMAND, EDIT, coding_tools
-from .sandbox import Access
+from .sandbox import Access, project_sandbox
+from .sandbox_grants import NoGrants
 
 READ_FILE, RUN_COMMAND, GIT_DIFF = "read_file", "run_command", "git_diff"
 EDIT_TOOLS = ("replace_in_file", "write_file", "delete_file")
@@ -310,7 +311,9 @@ class FileTools:
         with self._lock:
             workspace = self._workspaces.pop(run.id, None)
             if workspace is None or str(workspace.root) != root:
-                workspace = opened_workspace(root, permission_mode="bypass", own_ports=self.own_ports)
+                # What the owner allowed for their own work in this folder is not for bots.
+                sandbox = project_sandbox(Path(root), own_ports=self.own_ports, grants=NoGrants())
+                workspace = opened_workspace(root, permission_mode="bypass", sandbox=sandbox)
             self._workspaces[run.id] = workspace
             while len(self._workspaces) > MAX_OPEN_RUNS:
                 old, _ = self._workspaces.popitem(last=False)
