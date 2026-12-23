@@ -28,7 +28,15 @@ from typing import Any, Callable, Optional, Sequence
 from .coding_files import read_inside, remove_inside, write_inside
 from .coding_process import SHELL, CommandResult, CommandRunner, OutputListener, ProcessRunner, describe_running
 from .coding_project import available_programs, project_guidance, project_instructions
-from .coding_text import Edit, EditError, apply_edits, parse_patch, patched_text
+from .coding_text import (
+    AlreadyEdited,
+    Edit,
+    EditError,
+    apply_edits,
+    changed_lines,
+    parse_patch,
+    patched_text,
+)
 from .coding_tools import (
     COMMAND,
     EDIT,
@@ -360,7 +368,8 @@ class CodingWorkspace:
                 def action(cancel, on_output, handler=handler, arguments=arguments) -> str:
                     return handler(arguments, cancel, on_output)
         except Exception as exc:
-            way_out = self._way_out(call_id, arguments) if name == "replace_in_file" else ""
+            stuck = name == "replace_in_file" and not isinstance(exc, AlreadyEdited)
+            way_out = self._way_out(call_id, arguments) if stuck else ""
             return Prepared(
                 call_id, name, tool.effect, title, sensitive, error=f"{type(exc).__name__}: {exc}{way_out}"
             )
@@ -654,7 +663,9 @@ class CodingWorkspace:
         before = self._bytes(path)
         after, places = apply_edits(self._text(path, before), edits)
         where = f" in {places} places" if places > 1 else ""
-        return (FileChange(relative, before, after.encode()),), f"Updated {relative}{where}."
+        shown = changed_lines(_decoded(before) or "", after)
+        now = f" It now reads:\n{shown}" if shown else ""
+        return (FileChange(relative, before, after.encode()),), f"Updated {relative}{where}.{now}"
 
     @staticmethod
     def _edit_items(arguments: dict[str, Any]) -> list[dict[str, Any]]:
