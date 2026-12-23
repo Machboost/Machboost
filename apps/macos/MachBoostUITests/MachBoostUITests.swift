@@ -576,7 +576,7 @@ final class MachBoostUITests: XCTestCase {
 
         let regenerate = app.buttons["regenerate-response"]
         XCTAssertTrue(regenerate.waitForExistence(timeout: 2))
-        regenerate.click()
+        focus(regenerate)
         XCTAssertTrue(
             app.staticTexts["Regenerated fixture response."].waitForExistence(timeout: 8)
         )
@@ -674,7 +674,7 @@ final class MachBoostUITests: XCTestCase {
         run.click()
         XCTAssertTrue(app.staticTexts["Replied"].waitForExistence(timeout: 5))
         app.buttons["Memory"].click()
-        XCTAssertTrue(app.buttons["Change this memory"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any)["Change this memory"].firstMatch.waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["bot-memory-forget"].exists)
     }
 
@@ -760,7 +760,9 @@ final class MachBoostUITests: XCTestCase {
             "MACHBOOST_UI_TEST_BOTS": "many",
             "MACHBOOST_UI_TEST_CHATS": "40",
         ])
-        let chat = app.buttons.containing(NSPredicate(format: "label BEGINSWITH %@", "Dinner ideas 2")).firstMatch
+        let chat = app.buttons.containing(
+            NSPredicate(format: "label BEGINSWITH %@ OR value BEGINSWITH %@", "Dinner ideas 2", "Dinner ideas 2")
+        ).firstMatch
         let bot = app.buttons["sidebar-bot-Issue triage"]
         XCTAssertTrue(chat.waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["Today"].exists)
@@ -851,13 +853,13 @@ final class MachBoostUITests: XCTestCase {
         ])
         let take = app.buttons["Take control"]
         XCTAssertTrue(take.waitForExistence(timeout: 10))
-        take.click()
+        focus(take)
         let handBack = app.buttons["Hand back"]
         XCTAssertTrue(handBack.waitForExistence(timeout: 5))
-        handBack.click()
+        focus(handBack)
         XCTAssertTrue(handBack.waitForNonExistence(timeout: 5))
 
-        let access = app.switches["browser-access"]
+        let access = app.descendants(matching: .any)["browser-access"].firstMatch
         XCTAssertEqual(String(describing: access.value ?? ""), "1")
         access.click()
         XCTAssertTrue(app.descendants(matching: .any)["browser-risk"].firstMatch.waitForNonExistence(timeout: 5))
