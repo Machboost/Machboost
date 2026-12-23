@@ -2008,7 +2008,7 @@ class GrantedBotTools:
         self.store = store
         self.connectors = connectors
         self.pages = pages or PublicPageReader()
-        self.documents = documents or DocumentDesk()
+        self.documents = documents or DocumentDesk(search_tool=SEARCH_TOOL["function"]["name"])
         self.browser = browser
         self.browser_policy = BrowserPolicy(browser) if browser is not None else None
         self.clock = clock
@@ -2324,6 +2324,7 @@ class GrantedBotTools:
             raise ValueError("path is outside the selected folder")
         deadline = self.clock() + self.store.settings().tool_timeout_seconds
         rows: list[str] = []
+        documents: list[Path] = []
         for path in candidate_files(base, tuple(SKIP_DIRECTORIES)):
             if cancel_event.is_set() or self.clock() >= deadline:
                 rows.append("... search stopped early")
@@ -2341,10 +2342,11 @@ class GrantedBotTools:
                             query,
                             limit=MAX_SEARCH_MATCHES,
                             name=str(name),
-                            near=path == base,
+                            near=False,
                             cancel=cancel_event,
                         )
                     )
+                    documents.append(path)
                 elif path.stat().st_size <= MAX_FILE_BYTES:
                     rows.extend(
                         f"{name}:{index}:{line[:MAX_SEARCH_LINE]}"
@@ -2358,6 +2360,10 @@ class GrantedBotTools:
             if len(rows) >= MAX_SEARCH_MATCHES:
                 rows[MAX_SEARCH_MATCHES:] = ["... more matches omitted"]
                 break
+        # Rows in brackets only say what was not searched.
+        if documents and all(row.startswith("[") for row in rows):
+            # Models ask in their own words, which a document rarely repeats.
+            rows += self.documents.nearest(documents, query, root=root, cancel=cancel_event)
         return "\n".join(rows) or "No matches."
 
 
