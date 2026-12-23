@@ -8,7 +8,6 @@ knows a window only as the app last described it.
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field, replace
-import json
 import re
 import threading
 from typing import Any, Callable, Mapping, Optional, Protocol
@@ -230,16 +229,17 @@ DEFINITIONS = (
     ),
     _tool(
         MENU,
-        "Choose from the menu bar at the top of the screen. With only a menu's name, list what "
-        "is in it. Menu items have no numbers.",
+        "Choose an item from the menu bar at the top of the screen. Without an item, list what "
+        "is in the menu.",
         {
-            "path": {
-                "type": "array",
-                "items": {"type": "string"},
-                "description": 'Such as ["File", "New Note"].',
-            }
+            "menu": {"type": "string", "description": "The menu's name, such as Edit."},
+            "item": {
+                "type": "string",
+                "description": "The item to choose, such as Select All, or Font > Bold for one "
+                "in a submenu. Items have no numbers.",
+            },
         },
-        ("path",),
+        ("menu",),
     ),
     _tool(
         KEYS,
@@ -375,14 +375,12 @@ class MacPolicy:
 
     @staticmethod
     def _menu(screen: MacScreen, arguments: dict[str, Any]) -> BrowserCheck:
-        path = arguments.get("path")
-        if isinstance(path, str):
-            path = re.split(r"\s*(?:>|→|›|▸)\s*", path)
-        if not isinstance(path, list) or not 0 < len(path) <= MAX_MENU_DEPTH:
-            raise ValueError('path must list menu names, such as ["File", "New"]')
-        names = [_label(item) for item in path]
-        if not all(names):
-            raise ValueError("each part of path needs a name")
+        parts = [arguments.get(key) for key in ("menu", "item") if arguments.get(key)]
+        if not arguments.get("menu") or not all(isinstance(part, str) for part in parts):
+            raise ValueError("menu must be a menu's name, such as File")
+        names = [_label(name) for name in re.split(r"\s*(?:>|→|›|▸)\s*", " > ".join(parts))]
+        if not all(names) or len(names) > MAX_MENU_DEPTH:
+            raise ValueError("write a submenu as Font > Bold")
         if CLOSED_MENUS & {name.casefold() for name in names}:
             raise ValueError("the Apple and Services menus reach the whole Mac, so bots cannot use them")
         if len(names) == 1:
@@ -471,8 +469,8 @@ class MacTools:
             )
         if name == MENU and result.message and result.status == "done":
             # Models take the numbers in the window for those of a menu they have just read.
-            path = json.dumps([*checked.action["path"], "…"], ensure_ascii=False)
-            hint = f"Nothing was chosen yet. Menu items have no numbers: call {MENU} with {path}."
+            menu = checked.action["path"][0]
+            hint = f"Nothing was chosen yet. To choose, call {MENU} with menu “{menu}” and the item's name."
             lines = [*lines[1:], lines[0], hint]
         return ToolResult("\n".join(lines) or "Done.", result.status, result.held_seconds)
 
