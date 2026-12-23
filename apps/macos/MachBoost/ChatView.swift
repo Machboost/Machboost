@@ -34,6 +34,8 @@ struct ChatView: View {
     /// How often the output of a running command is shown.
     private static let outputInterval: TimeInterval = 0.2
     private static let maximumLiveOutput = 20_000
+    /// Asking again and again about one command would wear a person down.
+    private static let maximumSandboxQuestions = 5
     private static let bottomAnchor = "machboost-chat-bottom"
 
     @Environment(AppState.self) private var appState
@@ -56,6 +58,8 @@ struct ChatView: View {
     @State private var hubSearchTask: Task<Void, Never>?
     @State private var pendingModelDownload: CatalogModel?
     @StateObject private var toolApproval = ToolApprovalCoordinator()
+    @StateObject private var sandboxQuestions = SandboxQuestions()
+    @State private var sandboxStatus: CodingSandboxStatus?
     @State private var pendingPermissionMode: CodingPermissionMode?
     @State private var isCompactingContext = false
     @State private var showsContextSummary = false
@@ -121,6 +125,12 @@ struct ChatView: View {
         )) { approval in
             ToolApprovalView(approval: approval, answer: resolveToolApproval)
         }
+        .sheet(item: Binding(
+            get: { sandboxQuestions.question },
+            set: { if $0 == nil { sandboxQuestions.answer(nil) } }
+        )) { question in
+            SandboxQuestionView(question: question, answer: sandboxQuestions.answer)
+        }
         .confirmationDialog(
             "Bypass repository permissions?",
             isPresented: Binding(
@@ -136,7 +146,7 @@ struct ChatView: View {
                 pendingPermissionMode = nil
             }
         } message: {
-            Text("MachBoost will approve every tool automatically: file changes, commands, and web pages. File tools stay inside the selected repository, but a command can do anything you can do in Terminal.")
+            Text("MachBoost will approve every tool automatically: file changes, commands, and web pages. File tools and commands stay inside the selected repository, unless you turned the sandbox off. Then a command can do anything you can do in Terminal.")
         }
         .onAppear {
             migrateOptionalOutputLimit()
@@ -1096,6 +1106,7 @@ struct ChatView: View {
                     developerModeButton
                     if codingSessionAvailable {
                         permissionMenu
+                        if let sandboxStatus { sandboxMenu(sandboxStatus) }
                     }
                     if reasoningOptions.isAvailable {
                         reasoningButton
@@ -1319,6 +1330,21 @@ struct ChatView: View {
         .accessibilityLabel("Repository context")
         .accessibilityValue(repositoryContextEnabled ? "On" : "Off")
         .help("Retrieve relevant repository text for this chat")
+    }
+
+    private func sandboxMenu(_ status: CodingSandboxStatus) -> some View {
+        CodingSandboxMenu(
+            status: status,
+            setActive: { active in
+                guard let selectedWorkspace else { return }
+                CodingSandboxChoices().setConfined(active, selectedWorkspace.path)
+                Task { _ = try? await openCodingTools(selectedWorkspace) }
+            },
+            forget: {
+                guard let selectedWorkspace else { return }
+                Task { sandboxStatus = try? await openCodingTools(selectedWorkspace).service.forgetSandboxAccess() }
+            }
+        )
     }
 
     private var permissionMenu: some View {
@@ -1621,8 +1647,15 @@ struct ChatView: View {
     /// The tools for the selected repository, started if they are not running.
     private func openCodingTools(_ workspace: WorkspaceSummary) async throws -> CodingTools {
         let service = try appState.codingHosts.host(conversation: conversation.id, root: workspace.path)
-        let toolbox = try await service.open()
+        var toolbox = try await service.open()
+        let confined = CodingSandboxChoices().isConfined(workspace.path)
+        if toolbox.sandbox.available, toolbox.sandbox.active != confined {
+            _ = try await service.setSandbox(active: confined)
+            // The prompt says what commands can reach.
+            toolbox = try await service.open()
+        }
         codingToolbox = toolbox
+        sandboxStatus = toolbox.sandbox
         return (service, toolbox)
     }
 
@@ -1893,6 +1926,7 @@ struct ChatView: View {
     private func stop() {
         guard let activeRequestID else { return }
         resolveToolApproval(false)
+        sandboxQuestions.answer(nil)
         if !isCompactingContext { activeAssistant?.wasCancelled = true }
         try? modelContext.save()
         Task { @MainActor in
@@ -2303,6 +2337,18 @@ struct ChatView: View {
         defer {
             continuation.finish()
             watcher.cancel()
+        }
+        for _ in 0 ..< Self.maximumSandboxQuestions {
+            do {
+                return try await coding.service.run(call, approving: prepared) { continuation.yield($0) }
+            } catch let CodingToolHostError.blocked(message, blocked) {
+                guard blocked.contains(where: \.allowable),
+                      let scope = await sandboxQuestions.ask(.init(command: prepared.title, blocked: blocked))
+                else { throw CodingToolHostError.failed(message) }
+                for access in blocked where access.allowable {
+                    sandboxStatus = try await coding.service.allow(access, scope: scope)
+                }
+            }
         }
         return try await coding.service.run(call, approving: prepared) { continuation.yield($0) }
     }
