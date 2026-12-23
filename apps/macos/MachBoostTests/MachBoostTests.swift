@@ -929,6 +929,41 @@ final class MachBoostTests: XCTestCase {
         XCTAssertFalse(snapshot.changes.contains { $0.path == "other.txt" })
     }
 
+    func testSpeedAddonIsReadWhenOfferedAndDescribed() throws {
+        func catalog(_ extra: String) throws -> CatalogModel {
+            let json = #"""
+            {"name":"m","display_name":"M","backend":"mlx-vlm","capabilities":[],"cached":true,
+             \#(extra)"recommended":false,"tested":true,"support":"ready"}
+            """#
+            return try JSONDecoder().decode(CatalogModel.self, from: Data(json.utf8))
+        }
+        XCTAssertNil(try catalog("").speedAddon)
+        let offered = try XCTUnwrap(catalog(
+            #""speed_addon":{"repository":"a/draft","license":"MIT","download_size_gb":0.87,"cached":true},"#
+        ).speedAddon)
+        XCTAssertEqual(offered.sizeText, 0.9.formatted(.number.precision(.fractionLength(1))) + " GB")
+
+        func drafting(_ batching: String) throws -> ModelInstance.Batching.Drafting? {
+            let json = #"""
+            {"model":"m","backend":"mlx-vlm","idle_seconds":0,"keep_alive_seconds":-1,\#(batching)
+             "requests":1,"capabilities":[],
+             "scheduler":{"replicas":1,"active_requests":0,"queued_requests":0}}
+            """#
+            return try JSONDecoder().decode(ModelInstance.self, from: Data(json.utf8)).batching?.drafting
+        }
+        XCTAssertNil(try drafting(""))
+        XCTAssertNil(try drafting(#""batching":{"enabled":true,"drafting":null},"#))
+        let on = try drafting(#""batching":{"drafting":{"active":true,"reason":null,"rounds":3}},"#)
+        let off = try drafting(#""batching":{"drafting":{"active":false,"reason":"no gain"}},"#)
+        func text(_ state: ModelInstance.Batching.Drafting?, loaded: Bool = true) -> String {
+            offered.statusText(drafting: state, loaded: loaded, downloading: false)
+        }
+        XCTAssertEqual(text(on), "Speed add-on is on")
+        XCTAssertEqual(text(off), "Speed add-on is off: no gain")
+        XCTAssertEqual(text(nil), "Reload the model to use its speed add-on")
+        XCTAssertEqual(text(nil, loaded: false), "Speed add-on is ready")
+    }
+
     func testCatalogSchemaDecodesDesktopFields() throws {
         let data = Data(
             """
