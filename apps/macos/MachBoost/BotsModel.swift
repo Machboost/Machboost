@@ -28,14 +28,17 @@ final class BotsModel {
     /// The bot whose conversation is on screen.
     var openBotID: String?
     let notifier: BotNotifier
+    let browsers: BotBrowsers
     private var latestReplies: [String: BotMessage] = [:]
     private var readMessages: [String: Int]
     private let store: any BotStateStore
 
     init(
         notificationCenter: any BotNotificationCenter = SilentBotNotificationCenter(),
-        store: any BotStateStore = InMemoryBotStateStore()
+        store: any BotStateStore = InMemoryBotStateStore(),
+        browsers: BotBrowsers? = nil
     ) {
+        self.browsers = browsers ?? BotBrowsers()
         self.store = store
         readMessages = store.readMessages
         notifier = BotNotifier(center: notificationCenter, store: store)
@@ -79,6 +82,7 @@ final class BotsModel {
             isUnavailable = false
             let approvals = overview.pendingApprovals == 0 ? [] : try await bots.botApprovals()
             if self.approvals != approvals { self.approvals = approvals }
+            browsers.update(bots: overview.bots, approvals: approvals)
         } catch MachBoostAPIError.server(status: 404, message: _, code: _) {
             isUnavailable = true
         }
@@ -334,16 +338,23 @@ enum BotFormat {
     static func access(_ bot: BotSummary) -> String {
         access(
             fileRoot: bot.fileRoot, web: bot.web ?? .off,
-            tools: bot.grants.count, teammates: bot.teammates?.count ?? 0
+            tools: bot.grants.count, teammates: bot.teammates?.count ?? 0, browser: bot.browser ?? .off
         )
     }
 
-    static func access(fileRoot: String?, web: BotWebAccess, tools: Int = 0, teammates: Int = 0) -> String {
+    static func access(
+        fileRoot: String?, web: BotWebAccess, tools: Int = 0, teammates: Int = 0, browser: BotBrowserAccess = .off
+    ) -> String {
         var parts: [String] = []
         if let fileRoot { parts.append("Reads \(URL(fileURLWithPath: fileRoot).lastPathComponent)") }
         switch web {
         case .ask: parts.append("Web, asks first")
         case .allow: parts.append("Web")
+        case .off: break
+        }
+        switch browser {
+        case .ask: parts.append("Browser, asks first")
+        case .act: parts.append("Browser")
         case .off: break
         }
         if tools > 0 { parts.append(count(tools, "tool")) }
