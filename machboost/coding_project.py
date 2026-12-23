@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import platform
 from pathlib import Path
+import subprocess
 from typing import Iterator, Optional
 
 INSTRUCTION_FILES = ("AGENTS.md", "CLAUDE.md")
@@ -13,6 +15,9 @@ SKILL_FILE = "SKILL.md"
 MAX_SKILLS = 20
 MAX_SKILL_DESCRIPTION = 240
 MAX_FRONT_MATTER_LINES = 40
+# Worth naming, because models otherwise try "python" or a package manager that is absent.
+PROGRAMS = ("git", "python3", "uv", "node", "npm", "pnpm", "bun", "go", "cargo", "swift", "make")
+PROGRAM_TIMEOUT_SECONDS = 10
 
 
 @dataclass(frozen=True)
@@ -20,6 +25,20 @@ class Skill:
     name: str
     description: str
     path: str
+
+
+def available_programs(shell: str) -> str:
+    """Name the usual programs a login shell finds here."""
+    try:
+        found = subprocess.run(
+            [shell, "-lc", f"for name in {' '.join(PROGRAMS)}; do whence -p $name; done"],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=PROGRAM_TIMEOUT_SECONDS,
+        ).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    names = {Path(line).name for line in found.splitlines()}
+    listed = ", ".join(name for name in PROGRAMS if name in names)
+    return f"{platform.system().replace('Darwin', 'macOS')} with {Path(shell).name}. Installed: {listed}."
 
 
 def project_instructions(root: Path) -> tuple[str, list[str]]:
