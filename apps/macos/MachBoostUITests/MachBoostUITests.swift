@@ -889,13 +889,16 @@ final class MachBoostUITests: XCTestCase {
         question.typeText("Does this fit our case?")
         app.sheets.buttons["send-page"].click()
         XCTAssertTrue(share.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Does this fit our case?"].waitForExistence(timeout: 5))
 
         let address = app.textFields["browser-address"]
         address.doubleClick()
         address.typeKey("a", modifierFlags: .command)
         address.typeText("file:///etc/passwd\r")
         XCTAssertTrue(app.staticTexts["Enter a web address, such as example.com."].waitForExistence(timeout: 5))
+
+        // In a small window the browser lies over the conversation.
+        app.buttons["Close side panel"].firstMatch.click()
+        XCTAssertTrue(app.staticTexts["Does this fit our case?"].waitForExistence(timeout: 5))
     }
 
     @MainActor
