@@ -100,6 +100,7 @@ TOOL_ARGUMENT_ALIASES = {
     "list_files": {"glob": "pattern", "query": "pattern"},
     "apply_patch": {"input": "patch", "content": "patch"},
 }
+QUOTES = " \"'"
 CAMEL_CASE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 
 
@@ -322,7 +323,14 @@ def is_secret_name(name: str) -> bool:
 
 
 def glob_expression(pattern: str) -> str:
-    """Translate a glob to a regular expression for workspace-relative paths."""
+    """Translate globs, separated by commas, to an expression for workspace paths."""
+    outside_braces = re.split(r"[,;]\s*(?![^{]*\})", pattern.strip("[]"))
+    return "|".join(
+        f"(?:{_glob_expression(part.strip(QUOTES))})" for part in outside_braces if part.strip(QUOTES)
+    ) or ".*"
+
+
+def _glob_expression(pattern: str) -> str:
     parts: list[str] = []
     index = 0
     while index < len(pattern):
