@@ -104,7 +104,7 @@ public enum BotThinking: String, Codable, CaseIterable, Sendable {
 }
 
 /// What the editor sends. A missing budget leaves the server's limits alone.
-/// Teammates, web, notify, browser, thinking, and images stay nil for servers that would reject them.
+/// Teammates, web, notify, browser, mac, thinking, and images stay nil for servers that would reject them.
 public struct BotDraft: Encodable, Equatable, Sendable {
     public var id: String?
     public var name: String
@@ -119,6 +119,9 @@ public struct BotDraft: Encodable, Equatable, Sendable {
     public var web: BotWebAccess?
     public var notify: Bool?
     public var browser: BotBrowserAccess?
+    public var mac: BotMacAccess?
+    /// The only apps `mac` covers.
+    public var macApps: [BotMacApp]?
     public var thinking: BotThinking?
     public var images: Bool?
 
@@ -136,6 +139,8 @@ public struct BotDraft: Encodable, Equatable, Sendable {
         web: BotWebAccess? = nil,
         notify: Bool? = nil,
         browser: BotBrowserAccess? = nil,
+        mac: BotMacAccess? = nil,
+        macApps: [BotMacApp]? = nil,
         thinking: BotThinking? = nil,
         images: Bool? = nil
     ) {
@@ -152,13 +157,16 @@ public struct BotDraft: Encodable, Equatable, Sendable {
         self.web = web
         self.notify = notify
         self.browser = browser
+        self.mac = mac
+        self.macApps = macApps
         self.thinking = thinking
         self.images = images
     }
 
     enum CodingKeys: String, CodingKey {
         case id, name, instructions, model, enabled, schedule, grants, budget
-        case teammates, web, notify, browser, thinking, images
+        case teammates, web, notify, browser, mac, thinking, images
+        case macApps = "mac_apps"
         case fileRoot = "file_root"
     }
 
@@ -178,6 +186,8 @@ public struct BotDraft: Encodable, Equatable, Sendable {
         try container.encodeIfPresent(web, forKey: .web)
         try container.encodeIfPresent(notify, forKey: .notify)
         try container.encodeIfPresent(browser, forKey: .browser)
+        try container.encodeIfPresent(mac, forKey: .mac)
+        try container.encodeIfPresent(macApps, forKey: .macApps)
         try container.encodeIfPresent(thinking, forKey: .thinking)
         try container.encodeIfPresent(images, forKey: .images)
     }
@@ -286,11 +296,13 @@ public struct BotSummary: Decodable, Equatable, Identifiable, Sendable {
     public let fileRoot: String?
     public let budget: BotBudget
     public let status: BotStatus
-    /// The next six are nil when the server predates them.
+    /// The next eight are nil when the server predates them.
     public let teammates: [String]?
     public let web: BotWebAccess?
     public let notify: Bool?
     public let browser: BotBrowserAccess?
+    public let mac: BotMacAccess?
+    public let macApps: [BotMacApp]?
     public let thinking: BotThinking?
     public let images: Bool?
     /// Risky combinations of access, in the server's words.
@@ -313,6 +325,8 @@ public struct BotSummary: Decodable, Equatable, Identifiable, Sendable {
         web: BotWebAccess? = nil,
         notify: Bool? = nil,
         browser: BotBrowserAccess? = nil,
+        mac: BotMacAccess? = nil,
+        macApps: [BotMacApp]? = nil,
         thinking: BotThinking? = nil,
         images: Bool? = nil,
         warnings: [String]? = nil,
@@ -332,6 +346,8 @@ public struct BotSummary: Decodable, Equatable, Identifiable, Sendable {
         self.web = web
         self.notify = notify
         self.browser = browser
+        self.mac = mac
+        self.macApps = macApps
         self.thinking = thinking
         self.images = images
         self.warnings = warnings
@@ -353,6 +369,8 @@ public struct BotSummary: Decodable, Equatable, Identifiable, Sendable {
             web: web,
             notify: notify,
             browser: browser,
+            mac: mac,
+            macApps: macApps,
             thinking: thinking,
             images: images
         )
@@ -360,7 +378,8 @@ public struct BotSummary: Decodable, Equatable, Identifiable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case id, name, instructions, model, enabled, schedule, grants, budget, status
-        case teammates, web, notify, browser, thinking, images, warnings, lead
+        case teammates, web, notify, browser, mac, thinking, images, warnings, lead
+        case macApps = "mac_apps"
         case fileRoot = "file_root"
     }
 }
@@ -375,24 +394,31 @@ public struct BotSettings: Decodable, Equatable, Sendable {
     public let maxMessageChars: Int?
     /// Missing when the server predates bots that browse and think.
     public let browserActionSeconds: Double?
+    /// Missing when the server predates bots that use Mac apps.
+    public let macActionSeconds: Double?
 
     public init(
         inferencePolicy: InferencePolicy = .idle,
         maxMessageChars: Int? = nil,
-        browserActionSeconds: Double? = nil
+        browserActionSeconds: Double? = nil,
+        macActionSeconds: Double? = nil
     ) {
         self.inferencePolicy = inferencePolicy
         self.maxMessageChars = maxMessageChars
         self.browserActionSeconds = browserActionSeconds
+        self.macActionSeconds = macActionSeconds
     }
 
     /// Whether a new bot may be sent with `browser` and `thinking`.
     public var supportsBrowser: Bool { browserActionSeconds != nil }
+    /// Whether a new bot may be sent with `mac` and `macApps`.
+    public var supportsMac: Bool { macActionSeconds != nil }
 
     enum CodingKeys: String, CodingKey {
         case inferencePolicy = "inference_policy"
         case maxMessageChars = "max_message_chars"
         case browserActionSeconds = "browser_action_seconds"
+        case macActionSeconds = "mac_action_seconds"
     }
 }
 

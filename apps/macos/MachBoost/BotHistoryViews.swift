@@ -192,6 +192,10 @@ struct BotAboutView: View {
             if let browser = bot.browser {
                 fact("Browser", browser == .off ? "Off" : browser == .ask ? "Asks before it acts" : "Acts by itself")
             }
+            if let mac = bot.mac {
+                let apps = (bot.macApps ?? []).map(\.name).formatted(.list(type: .and))
+                fact("Mac apps", mac == .off ? "Off" : "\(apps.isEmpty ? "None chosen" : apps). \(mac == .ask ? "Asks before it acts" : "Acts by itself")")
+            }
             if let web = bot.web { fact("Web", BotFormat.web(web)) }
             fact("Tools", tools)
             if bot.teammates != nil { fact("Teammates", teammates) }

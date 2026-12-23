@@ -226,6 +226,10 @@ struct BotEditor: View {
                     Divider()
                     browserRow
                 }
+                if draft.mac != nil {
+                    Divider()
+                    BotMacRow(draft: $draft)
+                }
                 if draft.images != nil {
                     Divider()
                     imagesRow
@@ -567,6 +571,8 @@ struct BotEditor: View {
         draft.browser = draft.browser ?? .off
         draft.thinking = draft.thinking ?? .off
         if appState.imageModel != nil { draft.images = draft.images ?? false }
+        guard appState.bots.overview?.settings.supportsMac == true else { return }
+        draft.mac = draft.mac ?? .off
     }
 
     private func setGrant(_ grant: BotToolGrant?, for row: ToolRow) {

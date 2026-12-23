@@ -113,6 +113,9 @@ struct BotAccessMenu<More: View>: View {
     /// Nil on servers whose bots cannot use a browser.
     var browser: BotBrowserAccess?
     var setBrowser: (BotBrowserAccess) -> Void = { _ in }
+    /// Nil on servers whose bots cannot use Mac apps.
+    var mac: BotMacAccess?
+    var setMac: (BotMacAccess) -> Void = { _ in }
     /// Nil on servers whose bots cannot make pictures.
     var images: Bool?
     var setImages: (Bool) -> Void = { _ in }
@@ -125,17 +128,18 @@ struct BotAccessMenu<More: View>: View {
             .accessibilityValue(summary)
             .accessibilityIdentifier("bot-access")
             .help("Choose what this bot can use")
-        // Every kind of access can be on at once, which a narrow window has no room to name.
+        // Without room for words, the symbols still show what is on.
         ViewThatFits(in: .horizontal) {
-            chipRow(named: true)
-            chipRow(named: false)
+            pills(showsText: true)
+            pills(showsText: false)
         }
+        .layoutPriority(1)
     }
 
-    private func chipRow(named: Bool) -> some View {
-        HStack(spacing: 6) {
+    private func pills(showsText: Bool) -> some View {
+        HStack(spacing: showsText ? 6 : 2) {
             ForEach(chips, id: \.text) { chip in
-                menu { BotComposerPill(text: named ? chip.text : "", symbol: chip.symbol, isWarning: isRisky) }
+                menu { BotComposerPill(text: showsText ? chip.text : "", symbol: chip.symbol, isWarning: isRisky) }
                     .accessibilityHidden(true)
                     .help(isRisky ? "\(chip.help). This access has a risk." : chip.help)
             }
@@ -143,7 +147,10 @@ struct BotAccessMenu<More: View>: View {
     }
 
     private var summary: String {
-        BotFormat.access(fileRoot: fileRoot, web: web, tools: tools, teammates: teammates, browser: browser ?? .off, images: images == true)
+        BotFormat.access(
+            fileRoot: fileRoot, web: web, tools: tools, teammates: teammates,
+            browser: browser ?? .off, mac: mac ?? .off, images: images == true
+        )
     }
 
     private var chips: [(text: String, symbol: String, help: String)] {
@@ -153,6 +160,9 @@ struct BotAccessMenu<More: View>: View {
         }
         if let browser, browser != .off {
             chips.append(("Browser", "macwindow", browser == .act ? "Uses its browser by itself" : "Uses its browser, and asks before it acts"))
+        }
+        if let mac, mac != .off {
+            chips.append(("Mac", "cursorarrow.rays", mac == .act ? "Uses its Mac apps by itself" : "Uses Mac apps, and asks before it acts"))
         }
         if web != .off { chips.append(("Web", "globe", BotFormat.web(web))) }
         if images == true { chips.append(("Pictures", "photo", "Can make pictures")) }
@@ -179,6 +189,17 @@ struct BotAccessMenu<More: View>: View {
                         Text("Reads freely, asks before it acts").tag(BotBrowserAccess.ask)
                         // Riskier, so it is turned on only where the risk is explained.
                         if browser == .act { Text("Acts by itself").tag(BotBrowserAccess.act) }
+                    }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
+                }
+            }
+            if let mac {
+                Section("Mac apps") {
+                    Picker("Mac apps", selection: Binding(get: { mac }, set: { setMac($0) })) {
+                        Text("Off").tag(BotMacAccess.off)
+                        Text("Looks freely, asks before it acts").tag(BotMacAccess.ask)
+                        if mac == .act { Text("Acts by itself").tag(BotMacAccess.act) }
                     }
                     .pickerStyle(.inline)
                     .labelsHidden()

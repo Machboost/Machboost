@@ -761,6 +761,7 @@ def has_access(bot: BotConfig) -> bool:
         bot.file_root is not None
         or bot.web != "off"
         or getattr(bot, "browser", "off") != "off"
+        or getattr(bot, "mac", "off") != "off"
         or bool(bot.grants)
     )
 
@@ -775,6 +776,9 @@ def access_text(bot: BotConfig) -> str:
         parts.append("can use a browser")
     if bot.images:
         parts.append("can make pictures")
+    if getattr(bot, "mac", "off") != "off":
+        apps = ", ".join(app.name for app in bot.mac_apps)
+        parts.append(f"can use Mac apps ({apps or 'none chosen yet'})")
     if bot.grants:
         parts.append(f"can use {', '.join(grant.tool for grant in bot.grants)}")
     return " and ".join(parts) or "has no access to files, the web, or other tools"

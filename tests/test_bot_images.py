@@ -13,6 +13,7 @@ from unittest import mock
 from machboost.bot_images import MAKE_IMAGE, FileImageStore, ImageStoreLimits, ImageTools
 from machboost.bots import BotConfig, BotConflict, BotNotFound, BotReply
 from machboost.image_api import IMAGES_PATH
+from machboost.image_engine import ImageStopped
 from machboost.image_models import IMAGE_MODELS
 from machboost.image_rules import SEXUAL, ImageRefused
 from machboost.image_service import ImageProgress, ImageService, MadeImage
@@ -69,7 +70,10 @@ class ToolTests(base.BotTestCase):
         self.images = FakeImages(self.runtime)
         self.pictures = FileImageStore(self.path, limits=ImageStoreLimits(max_images_per_bot=3))
         self.tools = ImageTools(
-            self.images, self.pictures, stopping=self.service.is_stopping, wall_clock=self.wall
+            self.images,
+            self.pictures,
+            stopping=lambda run_id: self.service.stop_signal(run_id).is_set(),
+            wall_clock=self.wall,
         )
         self.service.run_tools = (self.tools,)
 
@@ -250,6 +254,14 @@ class RouteTests(api.BotAPITestCase):
         self.images.during = fail
         _status, _kind, text = self.raw("POST", IMAGES_PATH, {"prompt": "a fox", "stream": True})
         self.assertIn("event: error", text)
+
+    def test_a_stopped_stream_says_so(self) -> None:
+        def stop(_cancel_event):
+            raise ImageStopped
+
+        self.images.during = stop
+        _status, _kind, text = self.raw("POST", IMAGES_PATH, {"prompt": "a fox", "stream": True})
+        self.assertIn('"code":"request_cancelled"', text)
 
     def test_cancelling_reaches_the_picture(self) -> None:
         started, seen = threading.Event(), []
