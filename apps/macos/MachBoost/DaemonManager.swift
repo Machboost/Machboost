@@ -19,7 +19,7 @@ final class DaemonManager {
     private(set) var authenticationRequired = false
 
     private static let commandVariables: Set<String> = [
-        "HOME", "LC_ALL", "LOGNAME", "SHELL", "TMPDIR", "USER",
+        "HOME", "LC_ALL", "LOGNAME", "MACHBOOST_HOME", "SHELL", "TMPDIR", "USER",
     ]
 
     private var process: Process?

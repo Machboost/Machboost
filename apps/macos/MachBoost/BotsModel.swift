@@ -28,6 +28,7 @@ final class BotsModel {
     private(set) var images: [String: BotImageList] = [:]
     /// What the main bot did to other bots, newest first.
     private(set) var changes: [BotChange] = []
+    private(set) var fileChanges: [String: [BotFileChange]] = [:]
     private(set) var isUnavailable = false
     /// Older servers run bots but have nowhere to write to them.
     private(set) var hasConversations = true
@@ -146,9 +147,13 @@ final class BotsModel {
         self.images[botID] = images
     }
 
-    /// The pages and pictures a bot made and, for the main bot, what it changed.
+    /// The pages and pictures a bot made, files it changed and, for the main bot, what it did to others.
     func refreshWork(botID: String, using api: any MachBoostAPIProtocol) async {
         await refreshImages(botID: botID, using: api)
+        if bot(id: botID)?.files != nil, let files = api as? any MachBoostBotFilesAPI,
+           let changes = try? await files.botFileChanges(botID: botID), fileChanges[botID] != changes {
+            fileChanges[botID] = changes
+        }
         guard let crew = api as? any MachBoostBotCrewAPI else { return }
         if let pages = try? await crew.botPages(botID: botID), self.pages[botID] != pages {
             self.pages[botID] = pages
@@ -354,6 +359,7 @@ struct BotExample: Identifiable, Equatable {
 
 enum BotFormat {
     static let webTool = "read_web_page"
+    static let filesServerID = "files"
     private static let webServerID = "web"
 
     /// Built-in web reading. A connector's tool may share the name but not the source.
@@ -396,18 +402,18 @@ enum BotFormat {
         access(
             fileRoot: bot.fileRoot, web: bot.web ?? .off,
             tools: bot.grants.count, teammates: bot.teammates?.count ?? 0, browser: bot.browser ?? .off,
-            mac: bot.mac ?? .off,
-            images: bot.images == true
+            mac: bot.mac ?? .off, images: bot.images == true, files: bot.files ?? .read, filesAsk: bot.filesAsk ?? true
         )
     }
 
     static func access(
         fileRoot: String?, web: BotWebAccess, tools: Int = 0, teammates: Int = 0, browser: BotBrowserAccess = .off,
-        mac: BotMacAccess = .off,
-        images: Bool = false
+        mac: BotMacAccess = .off, images: Bool = false, files: BotFileAccess = .read, filesAsk: Bool = true
     ) -> String {
         var parts: [String] = []
-        if let fileRoot { parts.append("Reads \(URL(fileURLWithPath: fileRoot).lastPathComponent)") }
+        if let fileRoot {
+            parts.append("\(Self.files(files, asks: filesAsk)) \(URL(fileURLWithPath: fileRoot).lastPathComponent)")
+        }
         switch web {
         case .ask: parts.append("Web, asks first")
         case .allow: parts.append("Web")
@@ -423,6 +429,14 @@ enum BotFormat {
         if tools > 0 { parts.append(count(tools, "tool")) }
         if teammates > 0 { parts.append(count(teammates, "teammate")) }
         return parts.isEmpty ? "Add a folder or web access" : parts.joined(separator: " · ")
+    }
+
+    static func files(_ access: BotFileAccess, asks: Bool) -> String {
+        switch access {
+        case .read: "Reads"
+        case .edit: asks ? "Asks to edit" : "Edits"
+        case .run: asks ? "Asks to edit and run in" : "Edits and runs in"
+        }
     }
 
     static func count(_ value: Int, _ noun: String) -> String {

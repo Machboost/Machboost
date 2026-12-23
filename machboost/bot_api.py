@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, Sequence
 
 from .bot_browser import BrowserBridge
+from .bot_files import FileTools, SQLiteFileChangeLog
 from .bot_crew import CrewTools, SQLiteChangeLog, ensure_lead
 from .bot_images import FileImageStore, ImageEndpoints, ImageTools
 from .bot_mac import MacBridge, MacTools
@@ -47,7 +48,13 @@ Response = tuple[int, dict[str, Any]]
 
 
 def local_bot_service(
-    path: Path | str, *, runtime: Any, connectors: Any, models: Any, teams: Any = None,
+    path: Path | str,
+    *,
+    runtime: Any,
+    connectors: Any,
+    models: Any,
+    teams: Any = None,
+    own_ports: Sequence[int] = (),
     images: Any = None,
 ) -> BotService:
     """Build the service for a resident server. Nothing runs until start()."""
@@ -65,6 +72,9 @@ def local_bot_service(
     service.run_tools = (
         CrewTools(service, SQLiteChangeLog(store.path), pages=pages, models=installed_models),
         PageTools(pages),
+        FileTools(
+            store, SQLiteFileChangeLog(store.path), stopping=service.stop_signal, own_ports=own_ports
+        ),
         MacTools(service, MacBridge(store.settings)),
     )
     if images is not None:
@@ -151,6 +161,7 @@ class BotEndpoints:
             f"{BOT_PATH}/events": self._events,
             f"{BOT_PATH}/pages": self._pages,
             f"{BOT_PATH}/changes": self._changes,
+            f"{BOT_PATH}/file-changes": self._file_changes,
             f"{BOT_PATH}/images": self._images,
         }
         if path.startswith(IMAGE_PATH):
@@ -190,6 +201,7 @@ class BotEndpoints:
             f"{BOT_PATH}/settings": self._settings,
             f"{BOT_PATH}/lead": self._lead,
             f"{BOT_PATH}/changes/undo": self._undo,
+            f"{BOT_PATH}/file-changes/undo": self._undo_file,
             f"{BOT_PATH}/pages/delete": self._delete_page,
             f"{BOT_PATH}/pages/share": self._share_page,
             f"{BOT_PATH}/images/again": self._image_again,
@@ -426,6 +438,16 @@ class BotEndpoints:
 
     def _undo(self, payload: dict[str, Any]) -> Response:
         return _ok("bot-change", change=self._crew.undo(_text(payload, "change_id")).to_dict())
+
+    def _file_changes(self, query: dict[str, list[str]]) -> Response:
+        changes = self._part(FileTools).changes.list(
+            bot_id=query.get("bot_id", [None])[0], run_id=query.get("run_id", [None])[0]
+        )
+        return _ok("bot-file-changes", changes=[change.to_dict() for change in changes])
+
+    def _undo_file(self, payload: dict[str, Any]) -> Response:
+        change = self._part(FileTools).undo(_text(payload, "change_id"))
+        return _ok("bot-file-change", change=change.to_dict())
 
     def _pages(self, query: dict[str, list[str]]) -> Response:
         pages = self._page_store.list(query.get("bot_id", [None])[0])

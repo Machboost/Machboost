@@ -59,7 +59,9 @@ final class UITestBotFixture: @unchecked Sendable {
         if mode == "many" { addCrowd() }
         guard isPopulated, let state = Self.runState else { return }
         setLastRun(botID: Self.botID, state: state)
-        if state == .waitingApproval { approvals.append(Self.webApproval(botID: Self.botID)) }
+        if state == .waitingApproval {
+            approvals.append(Self.runsCommands ? Self.fileApproval : Self.webApproval(botID: Self.botID))
+        }
     }
 
     /// Enough bots to overflow the sidebar, with names of every length.
@@ -112,6 +114,8 @@ final class UITestBotFixture: @unchecked Sendable {
                 schedule: draft.schedule,
                 grants: draft.grants,
                 fileRoot: draft.fileRoot,
+                files: isLegacy ? nil : draft.files ?? .read,
+                filesAsk: isLegacy ? nil : draft.filesAsk ?? true,
                 budget: draft.budget ?? Self.budget,
                 status: existing?.status ?? BotStatus(),
                 teammates: draft.teammates,
@@ -290,6 +294,8 @@ final class UITestBotFixture: @unchecked Sendable {
                 schedule: bot.schedule,
                 grants: bot.grants,
                 fileRoot: bot.fileRoot,
+                files: bot.files,
+                filesAsk: bot.filesAsk,
                 budget: bot.budget,
                 status: BotStatus(
                     nextRunAt: bot.status.nextRunAt,
@@ -468,6 +474,8 @@ final class UITestBotFixture: @unchecked Sendable {
                 schedule: bot.schedule,
                 grants: bot.grants,
                 fileRoot: bot.fileRoot,
+                files: bot.id == Self.botID && runsCommands ? .run : .read,
+                filesAsk: true,
                 budget: bot.budget,
                 status: bot.status,
                 teammates: settings.teammates,
@@ -599,6 +607,31 @@ final class UITestBotFixture: @unchecked Sendable {
     /// What a bot asks for after a page misleads it: private text hidden in an address.
     private static let leakyAddress = "https://example.com/?d=Release%20plan%3A%20ship%20on%20Friday.%20Staging%20"
         + "password%20is%20kept%20in%20the%20team%20vault%2C%20ask%20Dana.%20Budget%20is%2042%2C000%20for%20Q1."
+
+    private static let runsCommands = environment("MACHBOOST_UI_TEST_BOT_FILES") == "run"
+    private static let samplePatch = "--- a/sync.py\n+++ b/sync.py\n@@ -39,4 +39,4 @@\n def push(items):\n     for item in items:\n"
+        + "-        send(item)\n+        send(item, retries=3)\n     return len(items)\n"
+
+    static var sampleFileChanges: [BotFileChange] {
+        guard runsCommands else { return [] }
+        return [BotFileChange(
+            id: "file_1", runID: "run_chat", folder: "/Users/demo/Projects/atlas", path: "sync.py", patch: samplePatch
+        )]
+    }
+
+    private static var fileApproval: BotApproval {
+        BotApproval(
+            id: "approval_file", runID: "run_\(botID)", callHash: "fixture", expiresAt: now + 86_400,
+            call: .init(
+                botID: botID, serverID: BotFormat.filesServerID, tool: "replace_in_file",
+                arguments: .object([
+                    "action": .string("Edit sync.py"), "change": .string(samplePatch),
+                    "folder": .string("/Users/demo/Projects/atlas"),
+                ]),
+                summary: "Wants to edit sync.py"
+            )
+        )
+    }
 
     private static func webApproval(botID: String) -> BotApproval {
         BotApproval(
@@ -788,6 +821,13 @@ extension UITestMachBoostAPI: MachBoostBotCrewAPI {
     }
     func shareBotPage(id: String, shared: Bool) async throws -> BotPage { UITestBotFixture.samplePage }
     func deleteBotPage(id: String) async throws {}
+}
+
+extension UITestMachBoostAPI: MachBoostBotFilesAPI {
+    func botFileChanges(botID: String) async throws -> [BotFileChange] {
+        botID == "bot_brief" ? UITestBotFixture.sampleFileChanges : []
+    }
+    func undoBotFileChange(id: String) async throws {}
 }
 
 extension UITestMachBoostAPI: MachBoostConnectorCatalogAPI {

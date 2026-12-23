@@ -13,7 +13,8 @@ import time
 from typing import Any, Callable, Optional, Sequence, TextIO
 from urllib.parse import quote, urlencode
 
-from .bots import ACTIVE_STATES, WEB_MODES, BotBudget
+from .bot_files import FILE_CHANGE_PREFIX, FILES_SERVER_ID
+from .bots import ACTIVE_STATES, FILE_MODES, WEB_MODES, BotBudget
 from .client import MachBoostAPIError, MachBoostClient, ensure_server
 from .schedule_text import UNIT_SECONDS, WEEKDAYS, describe_schedule, local_timezone
 
@@ -93,7 +94,12 @@ def add_bot_commands(
     lead.add_argument("--clear", action="store_true", help="Have no main bot.")
     changes = command("changes", _changes, "List what the main bot did to other bots.")
     changes.add_argument("--json", action="store_true")
-    command("undo", _undo, "Undo one of the main bot's changes.").add_argument("change_id")
+    edits = command("edits", _edits, "List files a bot changed, with every change.")
+    edits.add_argument("bot", help="Bot name or ID.")
+    edits.add_argument("--json", action="store_true")
+    command("undo", _undo, "Undo an edit to a file, or one of the main bot's changes.").add_argument(
+        "change_id"
+    )
 
     pages = command("pages", _pages, "List pages that bots made.")
     pages.add_argument("bot", nargs="?", help="Bot name or ID.")
@@ -179,6 +185,17 @@ def _add_access_options(parser: argparse.ArgumentParser) -> None:
         "--web",
         choices=WEB_MODES,
         help="Reading public web pages: off (default), ask each time, or allow.",
+    )
+    parser.add_argument(
+        "--files",
+        choices=FILE_MODES,
+        help="What it may do in the folder: read (default), edit, or run commands and edit. It asks "
+        "you before every edit and command.",
+    )
+    parser.add_argument(
+        "--files-without-asking",
+        action="store_true",
+        help="Let it edit and run in the folder without asking. Commands stay in the sandbox.",
     )
     parser.add_argument(
         "--notify",
@@ -337,6 +354,10 @@ def _access(client: MachBoostClient, args: argparse.Namespace) -> dict[str, Any]
         changes["teammates"] = [_find(client, reference)["id"] for reference in args.teammate]
     if args.web is not None:
         changes["web"] = args.web
+    if args.files is not None:
+        changes |= {"files": args.files, "files_ask": not args.files_without_asking}
+    elif args.files_without_asking:
+        changes["files_ask"] = False
     if args.notify is not None:
         changes["notify"] = args.notify
     if args.images is not None:
@@ -422,7 +443,8 @@ def _show(client: MachBoostClient, args: argparse.Namespace, output: TextIO) -> 
         f"model:    {bot['model']}",
         f"schedule: {describe_schedule(bot['schedule'])}",
         f"next run: {_time(bot['status']['next_run_at'])}",
-        f"folder:   {bot['file_root'] or 'none'}",
+        f"folder:   {bot['file_root'] or 'none'}"
+        + (f" ({bot['files']}{', asks' if bot['files_ask'] else ''})" if bot.get("files", "read") != "read" else ""),
         f"web:      {bot['web']}",
         f"teammates: {', '.join(names.get(item, item) for item in bot['teammates']) or 'none'}",
         *(
@@ -570,7 +592,25 @@ def _changes(client: MachBoostClient, args: argparse.Namespace, output: TextIO) 
     return 0
 
 
+def _edits(client: MachBoostClient, args: argparse.Namespace, output: TextIO) -> int:
+    query = urlencode({"bot_id": _find(client, args.bot)["id"]})
+    changes = client.get(f"/api/bots/file-changes?{query}")["changes"]
+    if args.json:
+        return _print_json(changes, output)
+    for change in changes:
+        undone = "  (undone)" if change["undone_at"] else ""
+        print(f"{_time(change['created_at'])}  {change['id']}{undone}", file=output)
+        print("\n".join(printable(line) for line in change["patch"].splitlines()) + "\n", file=output)
+    if not changes:
+        print("this bot has changed no files", file=output)
+    return 0
+
+
 def _undo(client: MachBoostClient, args: argparse.Namespace, output: TextIO) -> int:
+    if args.change_id.startswith(FILE_CHANGE_PREFIX):
+        change = client.post("/api/bots/file-changes/undo", {"change_id": args.change_id})["change"]
+        print(f"undone: {printable(change['path'])}", file=output)
+        return 0
     change = client.post("/api/bots/changes/undo", {"change_id": args.change_id})["change"]
     print(f"undone: {change['action']} {printable(change['bot_name'])}", file=output)
     return 0
@@ -774,6 +814,13 @@ def _stop(client: MachBoostClient, args: argparse.Namespace, output: TextIO) -> 
 
 def _print_approval(approval: dict[str, Any], output: TextIO) -> None:
     call = approval["call"]
+    if call["server_id"] == FILES_SERVER_ID:
+        # A change is only readable line by line.
+        shown = [f"{approval['id']}", *(f"{key}: {value}" for key, value in call["arguments"].items())]
+        for line in "\n".join(shown).splitlines():
+            print(printable(line), file=output)
+        print(f"  expires:   {_time(approval['expires_at'])}", file=output)
+        return
     print(
         printable(
             f"{approval['id']}\n  tool:      {call['tool']} on {call['server_id']}\n"

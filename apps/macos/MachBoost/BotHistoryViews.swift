@@ -188,7 +188,7 @@ struct BotAboutView: View {
                 .fixedSize(horizontal: false, vertical: true)
             Divider()
             fact("Model", bot.model)
-            fact("Folder", bot.fileRoot.map { "\($0) (read only)" } ?? "No file access")
+            fact("Folder", bot.fileRoot.map { "\($0) (\(folderAccess))" } ?? "No file access")
             if let browser = bot.browser {
                 fact("Browser", browser == .off ? "Off" : browser == .ask ? "Asks before it acts" : "Acts by itself")
             }
@@ -206,6 +206,15 @@ struct BotAboutView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .appCard()
+    }
+
+    private var folderAccess: String {
+        let asks = bot.filesAsk ?? true ? ", asks first" : ", without asking"
+        return switch bot.files ?? .read {
+        case .read: "read only"
+        case .edit: "read and edit\(asks)"
+        case .run: "edit and run commands\(asks)"
+        }
     }
 
     private var tools: String {

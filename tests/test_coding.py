@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 import tempfile
 import unittest
@@ -20,6 +21,15 @@ def call(name, arguments=None, call_id="call_1"):
         "id": call_id,
         "function": {"name": name, "arguments": arguments or {}},
     }
+
+
+def setUpModule():
+    # Commands keep their caches here instead of among the person's own.
+    folder = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(folder.cleanup)
+    home = patch.dict(os.environ, {"MACHBOOST_HOME": folder.name})
+    home.start()
+    unittest.addModuleCleanup(home.stop)
 
 
 class CodingWorkspaceTests(unittest.TestCase):

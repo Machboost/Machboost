@@ -79,7 +79,7 @@ struct BotEditor: View {
                 Text(draft.fileRoot == nil ? "Choose the folder to read" : "It will read this folder")
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(AppStyle.ink)
-                Text(draft.fileRoot ?? "This example needs one. The bot can never change your files.")
+                Text(draft.fileRoot ?? "This example needs one. The bot only reads it.")
                     .font(.system(size: 12))
                     .foregroundStyle(AppStyle.inkMuted)
                     .lineLimit(2)
@@ -203,7 +203,7 @@ struct BotEditor: View {
                         Text("Folder")
                             .font(.system(size: 13, weight: .medium))
                             .foregroundStyle(AppStyle.ink)
-                        Text(draft.fileRoot ?? "No file access. Choose a folder it can read but not change.")
+                        Text(draft.fileRoot ?? "No file access. A folder starts read only.")
                             .font(.system(size: 12))
                             .foregroundStyle(AppStyle.inkMuted)
                             .lineLimit(2)
@@ -211,13 +211,17 @@ struct BotEditor: View {
                     }
                     Spacer()
                     if draft.fileRoot != nil {
-                        Button("Remove") { draft.fileRoot = nil }
+                        Button("Remove") { setFolder(nil) }
                             .buttonStyle(.appGhost)
                     }
                     Button(draft.fileRoot == nil ? "Choose…" : "Change…", action: chooseFolder)
                         .accessibilityIdentifier("bot-folder")
                 }
                 .padding(14)
+                if draft.fileRoot != nil, supportsFileAccess {
+                    Divider()
+                    BotFileAccessRow(draft: $draft)
+                }
                 if draft.web != nil {
                     Divider()
                     webRow
@@ -251,6 +255,10 @@ struct BotEditor: View {
                 note("Add connectors in Extensions to offer more tools.")
             }
             ForEach(tools?.errors.values.sorted() ?? [], id: \.self) { note($0, warning: true) }
+            if let risk = BotRisk.files(draft) {
+                note(risk, warning: true)
+                    .accessibilityIdentifier("files-risk")
+            }
             if let risk = BotRisk.web(draft, teammates: chosenTeammates) {
                 note(risk, warning: true)
                     .accessibilityIdentifier("web-risk")
@@ -594,7 +602,20 @@ struct BotEditor: View {
     }
 
     private func chooseFolder() {
-        if let folder = BotFolderPanel.choose() { draft.fileRoot = folder }
+        if let folder = BotFolderPanel.choose() { setFolder(folder) }
+    }
+
+    private func setFolder(_ folder: String?) {
+        guard folder != draft.fileRoot else { return }
+        draft.fileRoot = folder
+        // What was allowed for one folder says nothing about another.
+        draft.files = nil
+        draft.filesAsk = nil
+    }
+
+    /// A bot that is saved already says so. For a new one, any other bot does.
+    private var supportsFileAccess: Bool {
+        appState.bots.overview?.bots.contains { $0.files != nil } == true
     }
 
     private func submit() {
@@ -639,6 +660,13 @@ enum BotRisk {
         guard isPlain != true else { return nil }
         return "This address carries extra text, and the site receives all of it. "
             + "Read it to the end, and deny it if any part could come from your files, notes, or messages."
+    }
+
+    static func files(_ draft: BotDraft) -> String? {
+        guard draft.fileRoot != nil, let files = draft.files, files != .read, draft.filesAsk == false else { return nil }
+        let act = files == .run ? "change files and run commands" : "change files"
+        return "Text it reads can contain hidden instructions, and it will \(act) in this folder without asking you. "
+            + "Use this for folders you have a copy of."
     }
 
     static func web(_ draft: BotDraft, teammates: [BotSummary] = []) -> String? {

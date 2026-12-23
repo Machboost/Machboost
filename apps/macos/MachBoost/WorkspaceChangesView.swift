@@ -166,8 +166,8 @@ enum WorkspaceChanges {
         let process = Process()
         let stdout = Pipe()
         let stderr = Pipe()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-        process.arguments = ["-C", root.path] + arguments
+        process.executableURL = ConfinedGit.executable
+        process.arguments = ConfinedGit.arguments(["-C", root.path] + arguments)
         process.standardOutput = stdout
         process.standardError = stderr
         try process.run()

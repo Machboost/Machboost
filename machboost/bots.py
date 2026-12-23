@@ -75,6 +75,7 @@ UNATTENDED_TRIGGERS = ("manual", "schedule")
 TEAMMATE_TRIGGER = "teammate"
 DAY_SECONDS = 86_400.0
 FILE_TOOLS = ("list_files", "read_file")
+FILE_MODES = ("read", "edit", "run")
 # How the owner is named in a conversation.
 OWNER = "You"
 ASK_TEAMMATE = "ask_teammate"
@@ -127,6 +128,10 @@ PROMISE_CHARS = 400
 KEEP_PROMISE = (
     "You said what you will do but did not do it, and you stop working when you reply. If it "
     "needs a tool, call the tool now. Otherwise give your complete answer."
+)
+CONTINUE = (
+    "Your last reply was empty. Continue from the tool result above: call the next tool, or give "
+    "your complete answer."
 )
 # Bots can also reach the web, so files that usually hold passwords or keys stay closed.
 SECRET_FILES = (
@@ -352,7 +357,7 @@ class BotBudget:
         return asdict(self)
 
 
-# A task in the browser or another app takes many small steps.
+# A task in the browser, another app, or a project takes many small steps.
 BROWSER_BUDGET = BotBudget(
     max_steps=30, max_tool_calls=40, max_tokens_per_run=16_384, max_active_seconds=1_200
 )
@@ -371,6 +376,9 @@ class BotConfig:
     teammates: tuple[str, ...] = ()
     web: str = "off"
     browser: str = "off"
+    # What the bot may do in its folder, and whether each edit and command needs a yes.
+    files: str = "read"
+    files_ask: bool = True
     mac: str = "off"
     # The only apps `mac` covers.
     mac_apps: tuple[MacApp, ...] = ()
@@ -399,6 +407,8 @@ class BotConfig:
         object.__setattr__(self, "teammates", teammates)
         _choice(self.web, "web", WEB_MODES)
         _choice(self.browser, "browser", BROWSER_MODES)
+        _choice(self.files, "files", FILE_MODES)
+        _boolean(self.files_ask, "files_ask")
         _choice(self.mac, "mac", MAC_MODES)
         object.__setattr__(self, "mac_apps", allowed_apps(self.mac_apps))
         _choice(self.thinking, "thinking", THINKING_LEVELS)
@@ -1965,6 +1975,13 @@ def validated_file_root(value: str) -> str:
     return str(path)
 
 
+def opened_workspace(root: str, **options: Any) -> CodingWorkspace:
+    # A root swapped for a symlink would silently widen the grant.
+    if str(Path(root).resolve()) != root or not Path(root).is_dir():
+        raise BotToolUnavailable(f"file_root moved or is missing: {root}")
+    return CodingWorkspace(root, **options)
+
+
 def _is_secret(root: Path, value: Any) -> bool:
     """Check the name asked for and the file it leads to, so a link hides nothing."""
     path = root / str(value or "")
@@ -2358,10 +2375,7 @@ class GrantedBotTools:
         return True, outcome["value"]
 
     def _workspace(self, root: str) -> CodingWorkspace:
-        # A root swapped for a symlink would silently widen the grant.
-        if str(Path(root).resolve()) != root or not Path(root).is_dir():
-            raise BotToolUnavailable(f"file_root moved or is missing: {root}")
-        return CodingWorkspace(root, permission_mode="plan", documents=self.documents)
+        return opened_workspace(root, permission_mode="plan", documents=self.documents)
 
     def _search(
         self, root: Path, arguments: dict[str, Any], cancel_event: threading.Event
@@ -2870,6 +2884,11 @@ class BotService:
         warnings = self._crew_warnings(bot) if self.store.lead() == bot.id else []
         if bot.web == "off" and bot.browser == "off":
             return warnings
+        if bot.file_root is not None and bot.files != "read" and not bot.files_ask:
+            warnings.append(
+                f"{bot.name} can open web pages and change files without asking. A malicious page "
+                "could trick it into damaging files in its folder."
+            )
         if _reads_private_data(bot):
             warnings.append(
                 f"{bot.name} can open web pages and read private data. A malicious page could "
@@ -2924,9 +2943,9 @@ class BotService:
 
     @staticmethod
     def _suitable_budget(bot: BotConfig, existing: Optional[BotConfig]) -> BotBudget:
-        """Move limits nobody has changed along with the browser and Mac apps."""
-        was_on = existing is not None and (existing.browser, existing.mac) != ("off", "off")
-        is_on = (bot.browser, bot.mac) != ("off", "off")
+        """Move limits nobody has changed along with the browser, Mac apps, and work on files."""
+        was_on = existing is not None and _takes_many_steps(existing)
+        is_on = _takes_many_steps(bot)
         if is_on and not was_on and bot.budget == BotBudget():
             return BROWSER_BUDGET
         if was_on and not is_on and bot.budget == BROWSER_BUDGET:
@@ -2955,7 +2974,18 @@ class BotService:
         if bot.file_root is not None and (
             existing is None or bot.file_root != existing.file_root
         ):
-            bot = replace(bot, file_root=validated_file_root(bot.file_root))
+            # What was allowed for one folder says nothing about another.
+            bot = replace(
+                bot,
+                file_root=validated_file_root(bot.file_root),
+                files=payload.get("files", "read"),
+                files_ask=payload.get("files_ask", True),
+            )
+        elif existing is not None and bot.files != existing.files and "files_ask" not in payload:
+            # Not having to ask before edits says nothing about commands.
+            bot = replace(bot, files_ask=True)
+        if bot.file_root is None:
+            bot = replace(bot, files="read", files_ask=True)
         known = set(existing.teammates) if existing is not None else set()
         for bot_id in set(bot.teammates) - known:
             if self.store.get(bot_id) is None:
@@ -3149,7 +3179,7 @@ class BotService:
             if call is not None:
                 proceed = self._use_tool(bot, run, call, stop)
             elif messages[-1]["role"] == "assistant" and not (
-                definitions and _owes_action(messages) and run.steps < bot.budget.max_steps
+                definitions and self._owes(messages) and run.steps < bot.budget.max_steps
             ):
                 self._finish(run_id, "succeeded", result=self._closing_text(messages))
                 return
@@ -3228,7 +3258,8 @@ class BotService:
         if room[tightest] <= 0:
             return self._over_budget(run.id, tightest, messages)
         if messages[-1]["role"] == "assistant":
-            messages = [*messages, {"role": "user", "content": KEEP_PROMISE}]
+            request = KEEP_PROMISE if messages[-1]["content"].strip() else CONTINUE
+            messages = [*messages, {"role": "user", "content": request}]
         elif 0 < run.steps == budget.max_steps - 1:
             messages = [*messages, {"role": "user", "content": FINAL_STEP}]
         if self.memory is not None and (reminder := self.memory.recall(bot, run)):
@@ -3282,7 +3313,10 @@ class BotService:
         if reply.truncated:
             # A cut-off reply may hold a partial tool call, so nothing in it is run.
             return self._over_budget(run.id, tightest, [message])
-        if not reply.tool_calls and not self._closing_text([*messages, message]):
+        asks_again = (
+            definitions and run.steps + 1 < budget.max_steps and self._owes([*messages, message])
+        )
+        if not reply.tool_calls and not self._closing_text([*messages, message]) and not asks_again:
             self._finish(run.id, "failed", error="the model returned an empty reply")
             return False
         return True
@@ -3393,6 +3427,11 @@ class BotService:
     def _closing_text(self, messages: Sequence[dict[str, Any]]) -> str:
         return _closing_text(messages, *(tools.answers for tools in self.run_tools))
 
+    def _owes(self, messages: Sequence[dict[str, Any]]) -> bool:
+        # A blank reply is fine when the answer came along with an earlier call.
+        unanswered = messages[-1]["content"].strip() or not self._closing_text(messages)
+        return bool(unanswered) and _owes_action(messages)
+
     def _over_budget(
         self, run_id: str, limit: str, messages: Sequence[dict[str, Any]] = ()
     ) -> bool:
@@ -3443,13 +3482,15 @@ def _unanswered_call(messages: Sequence[dict[str, Any]]) -> Optional[dict[str, A
 
 
 def _owes_action(messages: Sequence[dict[str, Any]]) -> bool:
-    """Whether a reply only announces work. Small models often stop there, so they are
-    reminded once."""
+    """Whether a reply only announces work, or says nothing after a tool result. Small models
+    often stop there, so they are reminded once."""
     last, before = messages[-1], messages[-2] if len(messages) > 1 else {}
     if last.get("tool_calls") or (
         before.get("role") == "assistant" and not before.get("tool_calls")
     ):
         return False
+    if not last["content"].strip():
+        return before.get("role") == "tool"
     return UNKEPT_PROMISE.search(last["content"][-PROMISE_CHARS:]) is not None
 
 
@@ -3470,6 +3511,10 @@ def _closing_text(
         if message["content"].strip():
             return message["content"]
     return ""
+
+
+def _takes_many_steps(bot: BotConfig) -> bool:
+    return bot.browser != "off" or bot.mac != "off" or (bot.file_root is not None and bot.files != "read")
 
 
 def _reads_private_data(bot: BotConfig) -> bool:
