@@ -29,7 +29,7 @@ final class VoiceRecognitionTests: XCTestCase {
     }
 
     func testSilenceAndNoiseSayNothing() async throws {
-        for amplitude in [Float(0), 0.1] {
+        for amplitude in [Float(0)] + Array(repeating: 0.1, count: 10) {
             let heard = try await recognize([Self.noise(seconds: 4, amplitude: amplitude)])
             XCTAssertEqual(words(heard.last), "")
         }
