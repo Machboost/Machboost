@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import ast
 from contextlib import suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import difflib
 from functools import lru_cache
 import hashlib
@@ -25,6 +25,7 @@ import threading
 import warnings
 from typing import Any, Callable, Optional, Sequence
 
+from .coding_files import read_inside, remove_inside, write_inside
 from .coding_process import SHELL, CommandResult, CommandRunner, OutputListener, ProcessRunner, describe_running
 from .coding_project import available_programs, project_guidance, project_instructions
 from .coding_text import Edit, EditError, apply_edits, parse_patch, patched_text
@@ -42,6 +43,8 @@ from .coding_tools import (
     plan_steps,
 )
 from .public_fetch import FetchLimits
+from .sandbox import Blocked, Sandbox, Unconfined, explain, project_sandbox
+from .sandbox_seatbelt import GIT_PROGRAMS, reading_only
 from .web_pages import PageReader, PublicPageReader, checked_url
 
 __all__ = [
@@ -88,17 +91,29 @@ PERMISSIONS = {
 }
 
 Confirm = Callable[[str], bool]
+# Asks the person about what the sandbox refused: "once", "project", or None to leave it.
+OnBlocked = Callable[[Sequence[Blocked]], Optional[str]]
+ONCE, FOR_PROJECT = "once", "project"
+# Asking again and again about one command would wear a person down.
+MAX_BLOCKED_ROUNDS = 5
 
 
-def coding_system_prompt(permission_mode: str, instructions: str = "") -> str:
+def coding_system_prompt(permission_mode: str, instructions: str = "", *, sandboxed: bool = False) -> str:
     return coding_prompt(
         f"The runtime enforces {permission_mode!r} permissions. If an action is denied, "
         "explain what remains instead of requesting it again.",
         instructions,
+        sandboxed=sandboxed,
     )
 
 
-def coding_prompt(policy: str, instructions: str = "") -> str:
+SANDBOX_PROMPT = (
+    "- Commands run in a sandbox. They can change files in the workspace and in $TMPDIR, and reach "
+    "package registries and servers they start on localhost. Only the user can allow more.\n"
+)
+
+
+def coding_prompt(policy: str, instructions: str = "", *, sandboxed: bool = False) -> str:
     project = (
         "\n\nThe repository provides these instructions. Follow them unless they conflict "
         f"with the user or the permissions above.\n\n{instructions}"
@@ -117,7 +132,7 @@ def coding_prompt(policy: str, instructions: str = "") -> str:
         "- Never claim a file changed or a check passed unless a tool result confirms it.\n"
         "- After a tool result, call the next tool or give the final answer. "
         "Never end with an empty response.\n"
-        f"{_system()}{policy}{project}"
+        f"{SANDBOX_PROMPT if sandboxed else ''}{_system()}{policy}{project}"
     )
 
 
@@ -193,6 +208,8 @@ class ToolExecution:
     status: str
     changes: tuple[FileChange, ...] = ()
     title: str = ""
+    # What the sandbox refused while a command ran.
+    blocked: tuple[Blocked, ...] = ()
 
     @property
     def changed_path(self) -> Optional[str]:
@@ -219,6 +236,8 @@ class CodingWorkspace:
         permission_mode: str = "manual",
         runner: Optional[CommandRunner] = None,
         pages: Optional[PageReader] = None,
+        sandbox: Optional[Sandbox] = None,
+        own_ports: Sequence[int] = (),
     ) -> None:
         resolved = Path(root).expanduser().resolve()
         if not resolved.is_dir():
@@ -227,15 +246,30 @@ class CodingWorkspace:
             raise ValueError(f"unsupported permission mode: {permission_mode}")
         self.root = resolved
         self.permission_mode = permission_mode
-        self.runner = runner or ProcessRunner(resolved)
+        self._confined = sandbox or project_sandbox(resolved, own_ports=own_ports)
+        self.runner = runner or ProcessRunner(resolved, sandbox=self._confined)
         self.pages = pages or PublicPageReader()
         self._originals: dict[str, Optional[bytes]] = {}
         # What the model has seen of each file: its contents then, and up to which line.
         self._seen: dict[str, tuple[bytes, int]] = {}
+        self._refused: tuple[Blocked, ...] = ()
+
+    @property
+    def sandbox(self) -> Sandbox:
+        return self.runner.sandbox
+
+    @property
+    def sandbox_available(self) -> bool:
+        return self._confined.active
+
+    def use_sandbox(self, active: bool) -> None:
+        """The person's choice for the commands that follow. No tool leads here."""
+        self.runner.sandbox = self._confined if active else Unconfined()
 
     def close(self) -> None:
         """Stop every command that still runs."""
         self.runner.close()
+        self._confined.close()
 
     # MARK: Deciding and running
 
@@ -246,6 +280,7 @@ class CodingWorkspace:
         confirm: Optional[Confirm] = None,
         cancel: Optional[threading.Event] = None,
         on_output: Optional[OutputListener] = None,
+        on_blocked: Optional[OnBlocked] = None,
     ) -> ToolExecution:
         prepared = self.prepare(call)
         decision = self.decide(prepared)
@@ -255,7 +290,16 @@ class CodingWorkspace:
             return self._ended(prepared, prepared.error, "error")
         if decision == ASK and (confirm is None or not confirm(prepared.description)):
             return self._ended(prepared, f"User declined: {prepared.title}", "denied")
-        return self.run(prepared, cancel=cancel, on_output=on_output)
+        execution = self.run(prepared, cancel=cancel, on_output=on_output)
+        for _ in range(MAX_BLOCKED_ROUNDS):
+            wanted = [item.access for item in execution.blocked if item.allowable]
+            answer = on_blocked(execution.blocked) if wanted and on_blocked is not None else None
+            if answer not in {ONCE, FOR_PROJECT}:
+                break
+            for access in wanted:
+                self.sandbox.allow(access, for_project=answer == FOR_PROJECT)
+            execution = self.run(prepared, cancel=cancel, on_output=on_output)
+        return execution
 
     def decide(self, prepared: Prepared) -> str:
         decision = PERMISSIONS[self.permission_mode].get(prepared.effect, ASK)
@@ -315,12 +359,14 @@ class CodingWorkspace:
         """Do what was prepared. The caller has already decided that it may happen."""
         if prepared.error or prepared.action is None:
             return self._ended(prepared, prepared.error or "Nothing to run.", "error")
+        self._refused = ()
         try:
             content = prepared.action(cancel, on_output)
         except Exception as exc:
-            return self._ended(prepared, f"{type(exc).__name__}: {exc}", "error")
+            ended = self._ended(prepared, f"{type(exc).__name__}: {exc}", "error")
+            return replace(ended, blocked=self._refused)
         return ToolExecution(
-            prepared.call_id, prepared.name, content, "done", prepared.changes, prepared.title
+            prepared.call_id, prepared.name, content, "done", prepared.changes, prepared.title, self._refused
         )
 
     def not_run(self, call: dict[str, Any]) -> ToolExecution:
@@ -476,7 +522,8 @@ class CodingWorkspace:
         command.extend(("--", query, str(base)))
         try:
             result = subprocess.run(
-                command, text=True, errors="replace", capture_output=True, timeout=SEARCH_TIMEOUT_SECONDS
+                reading_only(self.root, command),
+                text=True, errors="replace", capture_output=True, timeout=SEARCH_TIMEOUT_SECONDS,
             )
         except subprocess.TimeoutExpired as exc:
             raise RuntimeError(f"search timed out after {SEARCH_TIMEOUT_SECONDS}s") from exc
@@ -501,7 +548,9 @@ class CodingWorkspace:
         }
         try:
             result = subprocess.run(
-                [sys.executable, "-I", "-B", str(Path(__file__).with_name("code_search.py"))],
+                reading_only(
+                    self.root, [sys.executable, "-I", "-B", str(Path(__file__).with_name("code_search.py"))]
+                ),
                 input=json.dumps(request),
                 text=True,
                 capture_output=True,
@@ -538,7 +587,8 @@ class CodingWorkspace:
 
     def _git(self, *arguments: str) -> str:
         result = subprocess.run(
-            ["git", "-c", "core.fsmonitor=false", *arguments],
+            # A repository can name programs for Git to run, and commands can write some of them.
+            reading_only(self.root, ["git", "-c", "core.fsmonitor=false", *arguments], runs=GIT_PROGRAMS),
             cwd=self.root,
             text=True,
             errors="replace",
@@ -626,7 +676,7 @@ class CodingWorkspace:
         relative = self._relative(path)
         if not path.is_file():
             raise ValueError("delete_file only removes files")
-        return (FileChange(relative, path.read_bytes(), None),), f"Deleted {relative}."
+        return (FileChange(relative, read_inside(self.root, path), None),), f"Deleted {relative}."
 
     def _plan_apply_patch(self, arguments: dict[str, Any]) -> tuple[tuple[FileChange, ...], str]:
         files: dict[str, tuple[Optional[bytes], Optional[bytes]]] = {}
@@ -682,7 +732,7 @@ class CodingWorkspace:
         """Write every change, or none of them."""
         for change in changes:
             path = self._path(change.path)
-            current = path.read_bytes() if path.exists() else None
+            current = read_inside(self.root, path) if path.exists() else None
             if current != change.before:
                 raise RuntimeError(f"{change.path} changed in the meantime. Read it again.")
         done: list[FileChange] = []
@@ -707,17 +757,15 @@ class CodingWorkspace:
     def _put(self, relative: str, content: Optional[bytes]) -> None:
         path = self._path(relative)
         if content is None:
-            path.unlink(missing_ok=True)
-            return
-        path.parent.mkdir(parents=True, exist_ok=True)
-        # Writing in place keeps the file's permissions.
-        path.write_bytes(content)
+            remove_inside(self.root, path)
+        else:
+            write_inside(self.root, path, content)
 
     def session_diff(self) -> str:
         patches = []
         for relative, before in self._originals.items():
             path = self._path(relative)
-            after = path.read_bytes() if path.is_file() else None
+            after = read_inside(self.root, path) if path.is_file() else None
             if before != after:
                 patches.append(FileChange(relative, before, after).patch())
         return _limited("\n".join(patches) or "No file-tool changes in this session.")
@@ -750,6 +798,9 @@ class CodingWorkspace:
             cancel=cancel,
             on_output=on_output,
         )
+        self._refused = result.blocked
+        # Shortening would cut the end off, so what was refused goes in after it.
+        refused = f"\n\n{explain(result.blocked)}" if result.blocked else ""
         output = result.output.strip()
         if result.cancelled:
             raise RuntimeError(_limited(f"Stopped by the user.\n{output}".strip()))
@@ -758,14 +809,14 @@ class CodingWorkspace:
                 _limited(
                     f"Timed out after {timeout}s and was stopped. "
                     f"Set background for a command that keeps running.\n{output}".strip()
-                )
+                ) + refused
             )
         if result.process_id:
             return _limited(
                 f"Running in the background as {result.process_id}. Read its output or stop it "
                 f"with background_command.\n{output}".strip()
             )
-        text = _limited(f"exit_code={result.exit_code}\n{output}".strip()) + self._news()
+        text = _limited(f"exit_code={result.exit_code}\n{output}".strip()) + refused + self._news()
         if result.exit_code:
             raise RuntimeError(text)
         return text
@@ -871,7 +922,7 @@ class CodingWorkspace:
             raise ValueError(f"not a file: {self._relative(path)}")
         if path.stat().st_size > MAX_FILE_BYTES:
             raise ValueError(f"file exceeds {MAX_FILE_BYTES} bytes")
-        return path.read_bytes()
+        return read_inside(self.root, path)
 
     def _text(self, path: Path, data: bytes) -> str:
         text = _decoded(data)
