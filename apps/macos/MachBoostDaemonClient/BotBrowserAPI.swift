@@ -8,42 +8,12 @@ public protocol MachBoostBotBrowserAPI: Sendable {
     func reportBotBrowserAction(_ report: BotBrowserReport) async throws -> Bool
 }
 
-public struct BotBrowserPoll: Encodable, Equatable, Sendable {
-    /// Identifies one running copy of the app. Only one copy drives the browser.
-    public let clientID: String
-    /// Actions this copy already has, so that they are not sent again.
-    public let holding: [String]
-    /// Bots whose owner has the browser, so nothing is sent for them.
-    public let heldBots: [String]
-    public let waitSeconds: Double
+public typealias BotBrowserPoll = BotActionPoll
+public typealias BotBrowserAssignment = BotActionAssignment<BotBrowserAction>
+public typealias BotBrowserOutcome = BotActionOutcome<BotBrowserPage>
+public typealias BotBrowserReport = BotActionReport<BotBrowserPage>
 
-    public init(clientID: String, holding: [String], heldBots: [String], waitSeconds: Double) {
-        self.clientID = clientID
-        self.holding = holding
-        self.heldBots = heldBots
-        self.waitSeconds = waitSeconds
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case holding
-        case clientID = "client_id"
-        case heldBots = "held_bots"
-        case waitSeconds = "wait_seconds"
-    }
-}
-
-public struct BotBrowserAssignment: Decodable, Equatable, Sendable {
-    /// False while another copy of the app drives the browser.
-    public let active: Bool
-    public let action: BotBrowserAction?
-
-    public init(active: Bool, action: BotBrowserAction?) {
-        self.active = active
-        self.action = action
-    }
-}
-
-public struct BotBrowserAction: Decodable, Equatable, Identifiable, Sendable {
+public struct BotBrowserAction: BotAction, Equatable {
     public enum Kind: String, Decodable, Sendable {
         case open, follow, read, click, fill, scroll, back, wait
     }
@@ -154,50 +124,6 @@ public struct BotBrowserPage: Encodable, Equatable, Sendable {
         self.title = title
         self.text = text
         self.elements = elements
-    }
-}
-
-public struct BotBrowserOutcome: Equatable, Sendable {
-    public enum Status: String, Encodable, Sendable {
-        /// `held` means the owner has the browser and nothing was done yet.
-        case done, error, held
-    }
-
-    public let status: Status
-    public let message: String
-    public let page: BotBrowserPage?
-
-    public init(_ status: Status, message: String = "", page: BotBrowserPage? = nil) {
-        self.status = status
-        self.message = message
-        self.page = page
-    }
-}
-
-public struct BotBrowserReport: Encodable, Sendable {
-    public let clientID: String
-    public let actionID: String
-    public let outcome: BotBrowserOutcome
-
-    public init(clientID: String, actionID: String, outcome: BotBrowserOutcome) {
-        self.clientID = clientID
-        self.actionID = actionID
-        self.outcome = outcome
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case status, message, page
-        case clientID = "client_id"
-        case actionID = "action_id"
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(clientID, forKey: .clientID)
-        try container.encode(actionID, forKey: .actionID)
-        try container.encode(outcome.status, forKey: .status)
-        try container.encode(outcome.message, forKey: .message)
-        try container.encodeIfPresent(outcome.page, forKey: .page)
     }
 }
 
