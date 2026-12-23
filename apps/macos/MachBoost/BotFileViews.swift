@@ -78,18 +78,22 @@ struct BotFileAccessPicker: View {
     let access: BotFileAccess
     let asks: Bool
     let set: (BotFileAccess, Bool) -> Void
+    /// Asks the person first, because of the risk.
+    let stopAsking: () -> Void
 
     var body: some View {
         Picker("In this folder", selection: Binding(get: { access }, set: { set($0, true) })) {
             Text("Only read").tag(BotFileAccess.read)
-            Text("Read and edit, asks first").tag(BotFileAccess.edit)
-            Text("Edit and run commands, asks first").tag(BotFileAccess.run)
+            Text("Read and edit").tag(BotFileAccess.edit)
+            Text("Edit and run commands").tag(BotFileAccess.run)
         }
         .pickerStyle(.inline)
         .labelsHidden()
-        // Riskier, so it is turned on only in the editor, which explains why.
-        if access != .read, !asks {
-            Button("Ask before each change again") { set(access, true) }
+        if access != .read {
+            Toggle("Ask before each change", isOn: Binding(
+                get: { asks },
+                set: { if $0 { set(access, true) } else { stopAsking() } }
+            ))
         }
     }
 }
