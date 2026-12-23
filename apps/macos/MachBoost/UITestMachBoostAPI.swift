@@ -554,7 +554,19 @@ final class UITestMachBoostAPI: MachBoostAPIProtocol, @unchecked Sendable {
                 contextLength: 131_072,
                 sourceRepository: "meta-models/Muse-Glimmer-30B"
             ),
-        ]
+        ] + (UITestImageFixture.isActive ? [
+            model(
+                name: "z-image-turbo",
+                displayName: "Z-Image Turbo",
+                repository: "deepsweet/Z-Image-Turbo-6B-MLX-Q4",
+                backend: "mflux",
+                capabilities: ["image"],
+                cached: UITestImageFixture.hasModel || downloadedModels.contains("z-image-turbo"),
+                recommended: false,
+                size: 5.9,
+                memory: 16
+            ),
+        ] : [])
     }
 
     /// Arrives in small pieces for a few seconds, as a real model's reply does.
