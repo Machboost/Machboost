@@ -446,22 +446,10 @@ struct BotApprovalCard: View {
                 }
                 Spacer(minLength: 0)
             }
-            VStack(alignment: .leading, spacing: 6) {
-                Text(isWeb ? "It will open exactly this address:" : request == nil ? "It will send exactly this:" : "Exactly this:")
-                    .font(.system(size: 12))
-                    .foregroundStyle(AppStyle.inkMuted)
-                Text(verbatim: covered)
-                    .font(.system(size: 12, design: .monospaced))
-                    .foregroundStyle(AppStyle.ink)
-                    .textSelection(.enabled)
-                    // Never shortened: what is cut off could be what matters.
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(12)
-                    .background(
-                        AppStyle.inset,
-                        in: RoundedRectangle(cornerRadius: AppStyle.controlRadius, style: .continuous)
-                    )
+            if let files = BotFileRequest(approval.call) {
+                BotFileRequestView(request: files)
+            } else {
+                contents
             }
             if let warning {
                 Label(warning, systemImage: "exclamationmark.triangle.fill")
@@ -483,6 +471,26 @@ struct BotApprovalCard: View {
         .appCard()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("bot-approval")
+    }
+
+    private var contents: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(isWeb ? "It will open exactly this address:" : request == nil ? "It will send exactly this:" : "Exactly this:")
+                .font(.system(size: 12))
+                .foregroundStyle(AppStyle.inkMuted)
+            Text(verbatim: covered)
+                .font(.system(size: 12, design: .monospaced))
+                .foregroundStyle(AppStyle.ink)
+                .textSelection(.enabled)
+                // Never shortened: what is cut off could be what matters.
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+                .background(
+                    AppStyle.inset,
+                    in: RoundedRectangle(cornerRadius: AppStyle.controlRadius, style: .continuous)
+                )
+        }
     }
 
     private var isWeb: Bool { BotFormat.isWebPage(approval.call) }
@@ -511,6 +519,7 @@ struct BotApprovalCard: View {
     private var source: String {
         if isWeb { return "Public web" }
         if BotBrowserRequest.isBuiltIn(approval.call) { return "Browser" }
+        if approval.call.serverID == BotFormat.filesServerID { return "Files" }
         if approval.call.summary != nil { return "Your bots" }
         return appState.mcpServers.first { $0.id == approval.call.serverID }?.name ?? "Connector"
     }
