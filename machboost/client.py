@@ -1028,6 +1028,8 @@ def api_error(exc: Exception) -> MachBoostAPIError:
         try:
             payload = json.loads(exc.read().decode("utf-8"))
             message = payload.get("error") or str(exc)
+            if isinstance(message, dict):  # The shape of OpenAI's routes.
+                message = message.get("message") or str(exc)
             code = payload.get("code")
         except Exception:
             message = str(exc)

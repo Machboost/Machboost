@@ -416,7 +416,8 @@ private struct ModelRow: View {
     var body: some View {
         HStack(alignment: .top, spacing: 14) {
             AppIconTile(
-                symbol: model.supportsReasoning
+                symbol: model.makesImages ? "photo.fill"
+                    : model.supportsReasoning
                     ? "brain.fill"
                     : model.supportsVision ? "eye.fill" : "text.bubble.fill",
                 color: model.supportsVision ? .teal : AppStyle.accent,
@@ -522,7 +523,8 @@ private struct ModelRow: View {
                 .help("Download model")
             } else if model.cached {
                 HStack(spacing: 8) {
-                    if model.support == "ready" {
+                    // An image model loads when a picture is asked for, and leaves soon after.
+                    if model.support == "ready", !model.makesImages {
                         Button(action: onLoad) {
                             Image(systemName: "play.fill")
                         }

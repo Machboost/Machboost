@@ -75,6 +75,7 @@ struct ChatView: View {
     @AppStorage("machboost.chat.temperature") private var temperature = 0.2
     @AppStorage("machboost.chat.reasoningStrength") private var reasoningStrength = "auto"
     @AppStorage("machboost.chat.extensionToolsEnabled") private var extensionToolsEnabled = false
+    @AppStorage("machboost.chat.picturesEnabled") private var picturesEnabled = false
     @AppStorage("machboost.chat.repositoryContextEnabled") private var repositoryContextEnabled = false
     @AppStorage("machboost.chat.showReasoning") private var showReasoning = true
     @AppStorage("machboost.chat.autoSummarize") private var autoSummarize = true
@@ -91,7 +92,8 @@ struct ChatView: View {
         responsiveChatSurface
         .fileImporter(
             isPresented: $isImporting,
-            allowedContentTypes: [.image, .plainText, .sourceCode, .folder],
+            allowedContentTypes: [.image, .plainText, .sourceCode, .folder, .commaSeparatedText, .html]
+                + AttachmentStore.documentTypes,
             allowsMultipleSelection: true,
             onCompletion: importAttachments
         )
@@ -1033,25 +1035,8 @@ struct ChatView: View {
                             .frame(width: 440, height: 320)
                         }
                     }
-                    ForEach(conversation.orderedAttachments) { attachment in
-                        HStack(spacing: 6) {
-                            Image(systemName: attachment.kind == .image ? "photo" : "doc.text")
-                            Text(attachment.displayName)
-                                .lineLimit(1)
-                            Button {
-                                remove(attachment)
-                            } label: {
-                                Image(systemName: "xmark.circle.fill")
-                            }
-                            .buttonStyle(.plain)
-                            .help("Remove context")
-                        }
-                        .font(.caption)
-                        .foregroundStyle(AppStyle.ink)
-                        .padding(.horizontal, 10)
-                        .frame(height: 28)
-                        .background(AppStyle.surface, in: Capsule())
-                        .overlay(Capsule().strokeBorder(AppStyle.line, lineWidth: 1))
+                    ForEach(attachedFiles.shown) { attachment in
+                        AttachmentChip(attachment: attachment) { remove(attachment) }
                     }
                 }
                 .padding(.horizontal, 24)
@@ -1090,7 +1075,7 @@ struct ChatView: View {
                 }
                 .buttonStyle(AppIconButtonStyle())
                 .accessibilityLabel("Attach files")
-                .help("Attach text, code, folder, or image")
+                .help("Attach documents, text, code, a folder, or images")
 
                 AppFlowLayout(spacing: 4, rowSpacing: 4) {
                     developerModeButton
@@ -1102,6 +1087,9 @@ struct ChatView: View {
                     }
                     if appState.mcpServers.contains(where: \.enabled) {
                         extensionToolsButton
+                    }
+                    if picturesAvailable {
+                        picturesButton
                     }
                     if selectedWorkspace != nil, !codingSessionAvailable {
                         repositoryContextButton
@@ -1303,6 +1291,24 @@ struct ChatView: View {
         .accessibilityLabel("Connected tools")
         .accessibilityValue(extensionToolsEnabled ? "On" : "Off")
         .help("Allow this chat to search and call enabled MCP connectors")
+    }
+
+    /// Pictures are made and kept on this Mac, so only its own models are offered the tool.
+    private var picturesAvailable: Bool { appState.inferenceMode == .local && appState.canMakeImages }
+    private var makesPictures: Bool { picturesEnabled && picturesAvailable }
+
+    private var picturesButton: some View {
+        Button {
+            picturesEnabled.toggle()
+        } label: {
+            ChatControlLabel(title: "Pictures", symbol: "photo", selected: picturesEnabled, tint: .teal)
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .accessibilityLabel("Pictures")
+        .accessibilityValue(picturesEnabled ? "On" : "Off")
+        .accessibilityIdentifier("chat-pictures")
+        .help("Let this chat make pictures on this Mac")
     }
 
     private var repositoryContextButton: some View {
@@ -1856,6 +1862,9 @@ struct ChatView: View {
                     currentUser: user,
                     excluding: assistant,
                     images: images,
+                    attachedText: try await attachedFiles.context(
+                        question: text, api: appState.documentAPI
+                    ),
                     codingPrompt: coding?.toolbox.prompt(for: permissionMode)
                 )
                 // What is remembered never leaves for a paid API or another person's server.
@@ -1946,6 +1955,7 @@ struct ChatView: View {
             && appState.mcpServers.contains { $0.enabled }
         let availableTools = (coding?.toolbox.definitions(for: permissionMode) ?? [])
             + (usesExtensionTools ? ExtensionTools.definitions : [])
+            + (makesPictures ? [ChatPictures.definition] : [])
         let toolsActive = !availableTools.isEmpty
         defer {
             turnMetrics.apply(to: assistant)
@@ -2197,7 +2207,20 @@ struct ChatView: View {
                     let permission: CodingPermissionDecision
                     let approval: ToolApproval
                     let run: () async throws -> CodingToolResult
-                    if ExtensionTools.supports(call) {
+                    if ChatPictures.supports(call), makesPictures {
+                        toolName = call.function.name
+                        permission = .allow
+                        approval = ToolApproval(connector: call)
+                        run = {
+                            try await ChatPictures.execute(
+                                call, api: appState.api, store: ChatPictures.store(for: conversation.id)
+                            ) { progress in
+                                activities[activityIndex].output = progress
+                                updateTimeline(&timeline, activity: activities[activityIndex])
+                                persist(timeline, to: assistant)
+                            }
+                        }
+                    } else if ExtensionTools.supports(call) {
                         toolName = call.function.name
                         permission = ExtensionTools.requiresApproval(call) ? .ask : .allow
                         approval = ToolApproval(connector: call)
@@ -2368,6 +2391,7 @@ struct ChatView: View {
         currentUser: ChatMessage,
         excluding assistant: ChatMessage,
         images: [ChatAttachment],
+        attachedText: String?,
         codingPrompt: String?
     ) throws -> [APIChatMessage] {
         var messages: [APIChatMessage] = []
@@ -2396,13 +2420,9 @@ struct ChatView: View {
                 )
             )
         }
-        if appState.inferenceMode == .team,
-           let attachmentContext = try remoteTextAttachmentContext() {
+        if let attachedText {
             messages.append(
-                APIChatMessage(
-                    role: MessageRole.system.rawValue,
-                    content: attachmentContext
-                )
+                APIChatMessage(role: MessageRole.system.rawValue, content: attachedText)
             )
         }
         let imageReferences = try imageReferences(images)
@@ -2453,20 +2473,8 @@ struct ChatView: View {
         }
     }
 
-    private func remoteTextAttachmentContext() throws -> String? {
-        let attachments = conversation.orderedAttachments.filter { $0.kind == .text }
-        guard !attachments.isEmpty else { return nil }
-        var remaining = 128_000
-        var sections: [String] = []
-        for attachment in attachments where remaining > 0 {
-            let data = try Data(contentsOf: URL(fileURLWithPath: attachment.importedPath))
-            let chunk = data.prefix(min(data.count, min(64_000, remaining)))
-            sections.append(
-                "FILE: \(attachment.displayName)\n\(String(decoding: chunk, as: UTF8.self))"
-            )
-            remaining -= chunk.count
-        }
-        return "Explicitly attached local files:\n\n" + sections.joined(separator: "\n\n")
+    private var attachedFiles: AttachedFiles {
+        AttachedFiles(attachments: conversation.orderedAttachments, contextLength: contextWindow)
     }
 
     private func toolError(_ message: String) -> String {
@@ -2497,9 +2505,10 @@ struct ChatView: View {
         if extensionToolsEnabled && appState.mcpServers.contains(where: \.enabled) {
             additionalBytes += (try? JSONEncoder().encode(ExtensionTools.definitions).count) ?? 0
         }
-        additionalBytes += Int(min(200_000, conversation.orderedAttachments
-            .filter { $0.kind == .text }
-            .reduce(Int64(0)) { $0 + max(0, $1.byteCount) }))
+        if makesPictures {
+            additionalBytes += (try? JSONEncoder().encode(ChatPictures.definition).count) ?? 0
+        }
+        additionalBytes += attachedFiles.estimatedBytes
         return ConversationCompaction.estimatedTokens(
             summary: conversation.contextSummary,
             messages: effectiveContextMessages,
@@ -3134,7 +3143,10 @@ private struct MessageRow: View {
 
     private func toolActivityList(_ activities: [CodingToolActivity]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            ForEach(activities) { activity in
+            ForEach(activities.filter { ChatPictures.supports($0.call) }) { activity in
+                ChatPictureView(activity: activity, conversationID: message.conversation?.id)
+            }
+            ForEach(activities.filter { !ChatPictures.supports($0.call) }) { activity in
                 VStack(alignment: .leading, spacing: 0) {
                     Button {
                         withAnimation(.easeInOut(duration: 0.14)) {

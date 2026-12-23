@@ -1,0 +1,11 @@
+# The image engine and the small packages it imports. Installed without dependencies:
+# mflux also declares torch, OpenCV, and Matplotlib, which its Z-Image path never loads.
+# All four are MIT licensed; their licenses ship in the runtime next to them.
+mflux==0.25.0 \
+    --hash=sha256:7a24a0abcb9b89021f2698d4f67e9592a2a2615ede82647e9a0e11880228abf6
+piexif==1.1.3 \
+    --hash=sha256:3bc435d171720150b81b15d27e05e54b8abbde7b4242cddd81ef160d283108b6
+platformdirs==4.16.0 \
+    --hash=sha256:b1e850499b77dd0c1d949a34c72f54efa964c59e66eb94bcc9ea05ceeb33dc18
+toml==0.10.2 \
+    --hash=sha256:806143ae5bfb6a3c6e736a764057db0e6a0e05e338b5630894a5f779cabb4f9b

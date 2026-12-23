@@ -8,6 +8,7 @@ from typing import Any, Callable, Optional
 
 from .bot_browser import BrowserBridge
 from .bot_crew import CrewTools, SQLiteChangeLog, ensure_lead
+from .bot_images import FileImageStore, ImageEndpoints, ImageTools
 from .bot_mac import MacBridge, MacTools
 from .bot_memory import (
     CHATS,
@@ -41,11 +42,13 @@ from .bots import (
 BOT_PATH = "/api/bots"
 RUN_PATH = f"{BOT_PATH}/runs/"
 PAGE_PATH = f"{BOT_PATH}/pages/"
+IMAGE_PATH = f"{BOT_PATH}/images/"
 Response = tuple[int, dict[str, Any]]
 
 
 def local_bot_service(
-    path: Path | str, *, runtime: Any, connectors: Any, models: Any, teams: Any = None
+    path: Path | str, *, runtime: Any, connectors: Any, models: Any, teams: Any = None,
+    images: Any = None,
 ) -> BotService:
     """Build the service for a resident server. Nothing runs until start()."""
     store = SQLiteBotStore(path)
@@ -64,6 +67,14 @@ def local_bot_service(
         PageTools(pages),
         MacTools(service, MacBridge(store.settings)),
     )
+    if images is not None:
+        service.run_tools += (
+            ImageTools(
+                images,
+                FileImageStore(store.path),
+                stopping=lambda run_id: service.stop_signal(run_id).is_set(),
+            ),
+        )
     service.memory = _local_memory(service, model, runtime)
     service.run_tools += (service.memory,)
     return service
@@ -140,7 +151,13 @@ class BotEndpoints:
             f"{BOT_PATH}/events": self._events,
             f"{BOT_PATH}/pages": self._pages,
             f"{BOT_PATH}/changes": self._changes,
+            f"{BOT_PATH}/images": self._images,
         }
+        if path.startswith(IMAGE_PATH):
+            image_id = path.removeprefix(IMAGE_PATH)
+            return self._respond(
+                path, lambda: _ok("bot-image", **self._pictures.get(image_id))
+            )
         if path.startswith(PAGE_PATH):
             page_id = path.removeprefix(PAGE_PATH)
             return self._respond(path, lambda: self._page(page_id))
@@ -175,6 +192,8 @@ class BotEndpoints:
             f"{BOT_PATH}/changes/undo": self._undo,
             f"{BOT_PATH}/pages/delete": self._delete_page,
             f"{BOT_PATH}/pages/share": self._share_page,
+            f"{BOT_PATH}/images/again": self._image_again,
+            f"{BOT_PATH}/images/delete": self._delete_image,
             # Listing tools starts connector processes, so it is not a GET.
             f"{BOT_PATH}/tools": self._tools,
             # Collecting an action hands it out, so it is not a GET either.
@@ -195,7 +214,7 @@ class BotEndpoints:
         except BotError as exc:
             return exc.status, {"error": str(exc), "code": exc.reason}
         except ValueError as exc:
-            return 400, {"error": str(exc), "code": "invalid_request"}
+            return 400, {"error": str(exc), "code": getattr(exc, "code", "invalid_request")}
 
     def _overview(self, _query: dict[str, list[str]]) -> Response:
         return _ok("bots", **self.service.overview())
@@ -379,6 +398,19 @@ class BotEndpoints:
     @property
     def _page_store(self) -> Any:
         return self._part(PageTools).pages
+
+    @property
+    def _pictures(self) -> ImageEndpoints:
+        return ImageEndpoints(self._part(ImageTools))
+
+    def _images(self, query: dict[str, list[str]]) -> Response:
+        return _ok("bot-images", **self._pictures.list(query.get("bot_id", [None])[0]))
+
+    def _image_again(self, payload: dict[str, Any]) -> Response:
+        return _ok("bot-image", 201, **self._pictures.again(payload))
+
+    def _delete_image(self, payload: dict[str, Any]) -> Response:
+        return _ok("bot-image-deleted", **self._pictures.delete(payload))
 
     def _part(self, kind: type) -> Any:
         tools = _tools_of(self.service, kind)

@@ -500,6 +500,7 @@ public struct CatalogModel: Codable, Identifiable, Hashable, Sendable {
 
     public var id: String { name }
     public var supportsVision: Bool { capabilities.contains("vision") }
+    public var makesImages: Bool { capabilities.contains("image") }
     public var supportsReasoning: Bool { capabilities.contains("reasoning") }
     public var supportsTools: Bool { capabilities.contains("tools") }
     public var supportsChat: Bool { capabilities.contains("chat") }

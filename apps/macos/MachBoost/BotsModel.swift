@@ -25,6 +25,7 @@ final class BotsModel {
     private(set) var memories: [String: BotMemoryList] = [:]
     private(set) var messages: [String: [BotMessage]] = [:]
     private(set) var pages: [String: [BotPage]] = [:]
+    private(set) var images: [String: BotImageList] = [:]
     /// What the main bot did to other bots, newest first.
     private(set) var changes: [BotChange] = []
     private(set) var isUnavailable = false
@@ -137,8 +138,17 @@ final class BotsModel {
         await refreshMemory(botID: botID, using: api)
     }
 
-    /// The pages a bot made and, for the main bot, what it changed.
+    /// The pictures a bot made, and how far the one it is making has come.
+    func refreshImages(botID: String, using api: any MachBoostAPIProtocol) async {
+        guard bot(id: botID)?.images != nil, let service = api as? any MachBoostImageAPI,
+              let images = try? await service.botImages(botID: botID), self.images[botID] != images
+        else { return }
+        self.images[botID] = images
+    }
+
+    /// The pages and pictures a bot made and, for the main bot, what it changed.
     func refreshWork(botID: String, using api: any MachBoostAPIProtocol) async {
+        await refreshImages(botID: botID, using: api)
         guard let crew = api as? any MachBoostBotCrewAPI else { return }
         if let pages = try? await crew.botPages(botID: botID), self.pages[botID] != pages {
             self.pages[botID] = pages
@@ -386,13 +396,15 @@ enum BotFormat {
         access(
             fileRoot: bot.fileRoot, web: bot.web ?? .off,
             tools: bot.grants.count, teammates: bot.teammates?.count ?? 0, browser: bot.browser ?? .off,
-            mac: bot.mac ?? .off
+            mac: bot.mac ?? .off,
+            images: bot.images == true
         )
     }
 
     static func access(
         fileRoot: String?, web: BotWebAccess, tools: Int = 0, teammates: Int = 0, browser: BotBrowserAccess = .off,
-        mac: BotMacAccess = .off
+        mac: BotMacAccess = .off,
+        images: Bool = false
     ) -> String {
         var parts: [String] = []
         if let fileRoot { parts.append("Reads \(URL(fileURLWithPath: fileRoot).lastPathComponent)") }
@@ -407,6 +419,7 @@ enum BotFormat {
         case .off: break
         }
         if mac != .off { parts.append(mac == .ask ? "Mac apps, asks first" : "Mac apps") }
+        if images { parts.append("Pictures") }
         if tools > 0 { parts.append(count(tools, "tool")) }
         if teammates > 0 { parts.append(count(teammates, "teammate")) }
         return parts.isEmpty ? "Add a folder or web access" : parts.joined(separator: " · ")

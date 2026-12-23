@@ -883,7 +883,7 @@ public final class MachBoostAPI: MachBoostAPIProtocol, @unchecked Sendable {
         )
     }
 
-    private func stream<
+    func stream<
         RequestBody: Encodable & Sendable,
         Event: Decodable & Sendable
     >(
@@ -1011,7 +1011,8 @@ public final class MachBoostAPI: MachBoostAPIProtocol, @unchecked Sendable {
     private func serverMessage(from data: Data) -> String {
         if
             let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-            let message = object["error"] as? String
+            // OpenAI's routes put the message inside the error.
+            let message = object["error"] as? String ?? (object["error"] as? [String: Any])?["message"] as? String
         {
             return message
         }

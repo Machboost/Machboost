@@ -269,7 +269,11 @@ hash-locked and constrained to CPython 3.13, arm64, and the macOS 14 platform:
 
 The resulting `apps/macos/Resources/runtime` directory is intentionally ignored
 by Git. The build verifies the architecture and imports MachBoost, MLX,
-`mlx-lm`, and `mlx-vlm` before succeeding.
+`mlx-lm`, `mlx-vlm`, and the image engine before succeeding.
+
+`runtime-image-requirements.lock` pins mflux and three small packages it imports. They
+are installed without dependencies, because mflux also declares PyTorch, OpenCV, and
+Matplotlib, which Z-Image never loads.
 
 ## Serving And Security
 

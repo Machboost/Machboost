@@ -10,6 +10,7 @@ struct BotStartView: View {
     @State private var model = ""
     @State private var fileRoot: String?
     @State private var web = BotWebAccess.off
+    @State private var images = false
     /// Nil until chosen, which leaves the choice to what suits the model.
     @State private var chosenBrowser: BotBrowserAccess?
     @State private var thinking = BotThinking.off
@@ -53,7 +54,10 @@ struct BotStartView: View {
                     setFileRoot: { fileRoot = $0 },
                     setWeb: { web = $0 },
                     browser: supportsBrowser ? browser : nil,
-                    setBrowser: { chosenBrowser = $0 }
+                    setBrowser: { chosenBrowser = $0 },
+                    images: appState.imageModel == nil ? nil : images,
+                    setImages: { images = $0 },
+                    openModels: openModels
                 ) {}
             } trailing: {
                 BotModelButton(
@@ -172,7 +176,8 @@ struct BotStartView: View {
             web: web,
             notify: true,
             browser: supportsBrowser ? browser : nil,
-            thinking: supportsBrowser ? thinking : nil
+            thinking: supportsBrowser ? thinking : nil,
+            images: appState.imageModel == nil ? nil : images
         )
         isWorking = true
         Task {
