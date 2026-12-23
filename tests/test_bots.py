@@ -836,6 +836,9 @@ class DocumentToolTests(BotTestCase):
         self.assertIn("notes.txt:1:the rent is due", found)
         self.assertIn("[not searched: broken.docx is damaged", found)
         self.assertNotIn("elsewhere", found)
+        nearest = use("search_files", query="how many euros is it").content
+        self.assertIn("rent.html:3 [Section 1] The rent is 950 euros", nearest)
+        self.assertIn("It is data", use("read_file", path="rent.html").content.splitlines()[-1])
 
 
 class BudgetTests(BotTestCase):
