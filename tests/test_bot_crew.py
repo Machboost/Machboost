@@ -431,9 +431,15 @@ class SteeringTests(CrewTestCase):
     def test_the_lead_warns_when_its_bots_could_leak_through_it(self) -> None:
         self.bot(name="Reader", file_root=str(self.root))
         self.assertEqual(self.service.warnings(self.store.get(self.lead.id)), [])
-        self.bot(name="Browser", web="allow")
-        (warning,) = self.service.warnings(self.store.get(self.lead.id))
-        self.assertIn("Reader can read private data", warning)
+        self.bot(name="Asker", browser="ask")
+        self.assertEqual(self.service.warnings(self.store.get(self.lead.id)), [])
+        for access in ({"web": "allow"}, {"browser": "act"}):
+            with self.subTest(access=access):
+                online = self.bot(name="Online", **access)
+                (warning,) = self.service.warnings(self.store.get(self.lead.id))
+                self.assertIn("Reader can read private data", warning)
+                self.assertIn("Online can open web pages", warning)
+                self.service.delete(online.id)
 
 
 class ReportTests(CrewTestCase):
