@@ -248,7 +248,7 @@ private struct PictureChangeForm: View {
                 selection: $change.shape,
                 options: ImageShape.allCases.map { .init(value: $0, title: $0.rawValue.capitalized) }
             )
-            Toggle("Stay close to this picture", isOn: $change.keepsLook)
+            Toggle("Try for a similar look", isOn: $change.keepsLook)
                 .font(.system(size: 12))
                 .foregroundStyle(AppStyle.ink)
             HStack {
