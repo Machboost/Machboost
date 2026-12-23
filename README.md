@@ -343,6 +343,34 @@ does not. Pages are fetched without cookies or sign-in, and only from public
 addresses. MachBoost warns when a bot could combine web pages with private data,
 because a malicious page might trick it into leaking that data in an address.
 
+Or let one main bot run the others. It creates bots, gives them work, and checks on
+them when you ask:
+
+```sh
+machboost bot lead --model qwen3:4b
+machboost bot chat
+machboost bot changes
+machboost bot undo CHANGE_ID
+```
+
+New bots start without access. The main bot can only ask you to let a bot read a
+folder, read web pages, or use a connector tool, and you see exactly what is granted.
+After it has read text from a bot with access, creating and changing bots needs your
+approval too, because that text might be trying to steer it.
+
+Bots can also make interactive pages and dashboards. Pages work offline and cannot
+load anything, reach MachBoost, or store data:
+
+```sh
+machboost bot pages
+machboost bot page PAGE_ID --export report.html
+machboost bot page PAGE_ID --share
+```
+
+`--share` turns on a read-only link with an unguessable address. It works only for
+people who can reach this server, usually your own network, and `--no-share` turns it
+off for good.
+
 Inside chat, `Ctrl-C` stops only the current reply and `Ctrl-D` unloads the current model and exits. `/bye` exits while preserving the five-minute idle window. Use `--keep-alive forever` only when indefinite residency is intentional.
 
 ### Muse Glimmer 30B MLX
