@@ -469,7 +469,8 @@ final class UITestMachBoostAPI: MachBoostAPIProtocol, @unchecked Sendable {
         size: Double,
         memory: Double,
         contextLength: Int? = nil,
-        sourceRepository: String? = nil
+        sourceRepository: String? = nil,
+        speedAddon: SpeedAddon? = nil
     ) -> CatalogModel {
         CatalogModel(
             name: name,
@@ -488,7 +489,8 @@ final class UITestMachBoostAPI: MachBoostAPIProtocol, @unchecked Sendable {
                 ? 1_024 : contextLength,
             sourceRepository: sourceRepository,
             support: "ready",
-            supportReason: "UI automation fixture"
+            supportReason: "UI automation fixture",
+            speedAddon: speedAddon
         )
     }
 
@@ -518,7 +520,13 @@ final class UITestMachBoostAPI: MachBoostAPIProtocol, @unchecked Sendable {
                 cached: !startsEmpty || downloadedModels.contains("qwen2.5:3b"),
                 recommended: true,
                 size: 1.9,
-                memory: 8
+                memory: 8,
+                speedAddon: SpeedAddon(
+                    repository: "example/qwen2.5-3b-draft",
+                    license: "Apache-2.0",
+                    downloadSizeGB: 0.87,
+                    cached: downloadedModels.contains("example/qwen2.5-3b-draft")
+                )
             ),
             model(
                 name: "qwen2.5-vl:3b",

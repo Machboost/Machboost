@@ -1,5 +1,9 @@
 __version__ = "0.17.0"
 
+from .mlx_build import select_mlx_build
+
+select_mlx_build()  # Must run before anything imports MLX.
+
 from .accelerator import Accelerator, AcceleratorResult, CalibrationResult
 from .bench import (
     BenchmarkCase,

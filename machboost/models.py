@@ -13,6 +13,7 @@ from typing import Any, Optional, Sequence
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+from .draft_catalog import draft_pair_for, draft_pair_named
 from .image_models import (
     IMAGE_BACKEND,
     IMAGE_CAPABILITY,
@@ -648,7 +649,39 @@ def catalog_rows(
                 excluded_repositories=catalog_repositories,
             )
         )
+    for row in rows:
+        addon = speed_addon(row["repository"])
+        if addon is not None:
+            row["speed_addon"] = addon
     return sorted(rows, key=lambda row: str(row["name"]).lower())
+
+
+def speed_addon(repository: Optional[str]) -> Optional[dict[str, Any]]:
+    """Describe the optional draft model that makes a model answer faster."""
+    pair = draft_pair_for(repository or "")
+    if pair is None:
+        return None
+    path = cached_repo_path(pair.repository)
+    return {
+        "repository": pair.repository,
+        "license": pair.license,
+        "download_size_gb": pair.download_size_gb,
+        "cached": path is not None,
+        "disk_size_gb": _directory_size_gb(path),
+    }
+
+
+def orphaned_speed_addon(model: str) -> Optional[str]:
+    """Return the add-on that nothing on disk uses once this model is deleted."""
+    pair = draft_pair_for(model)
+    if pair is None:
+        return None
+    for cache_dir in default_hf_cache_dirs():
+        for folder in cache_dir.glob("models--*"):
+            other = _repository_id_from_cache_name(folder.name)
+            if other and other.lower() != model.lower() and pair.fits(other):
+                return None
+    return pair.repository
 
 
 def search_huggingface_models(
@@ -1300,6 +1333,21 @@ def preflight_model(
         "supported": False,
         "reason": None,
     }
+    if draft_pair_named(resolution.model) is not None:
+        available = backend_available("mlx-vlm")
+        path = cached_repo_path(resolution.model)
+        result.update(
+            {
+                "backend": "mlx-vlm",
+                "capabilities": [],
+                "runtime_available": available,
+                "cached": path is not None,
+                "cached_path": str(path) if path is not None else None,
+                "supported": available,
+                "reason": "speed add-on" if available else "mlx-vlm runtime is not installed",
+            }
+        )
+        return result
     if resolution.backend == "ollama-mlx":
         manifest_path = ollama_model_manifest(resolution.model)
         result.update(

@@ -444,6 +444,26 @@ public struct CatalogResponse: Decodable, Sendable {
     public let models: [CatalogModel]
 }
 
+/// An optional small download that makes one model's replies faster.
+public struct SpeedAddon: Codable, Hashable, Sendable {
+    public let repository: String
+    public let license: String
+    public let downloadSizeGB: Double
+    public let cached: Bool
+
+    public init(repository: String, license: String, downloadSizeGB: Double, cached: Bool) {
+        self.repository = repository
+        self.license = license
+        self.downloadSizeGB = downloadSizeGB
+        self.cached = cached
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case repository, license, cached
+        case downloadSizeGB = "download_size_gb"
+    }
+}
+
 public struct CatalogModel: Codable, Identifiable, Hashable, Sendable {
     public let name: String
     public let displayName: String
@@ -461,6 +481,8 @@ public struct CatalogModel: Codable, Identifiable, Hashable, Sendable {
     public let sourceRepository: String?
     public let support: String
     public let supportReason: String?
+    /// Older hosts, and models without one, omit it.
+    public let speedAddon: SpeedAddon?
 
     public init(
         name: String,
@@ -478,7 +500,8 @@ public struct CatalogModel: Codable, Identifiable, Hashable, Sendable {
         contextLength: Int? = nil,
         sourceRepository: String? = nil,
         support: String,
-        supportReason: String?
+        supportReason: String?,
+        speedAddon: SpeedAddon? = nil
     ) {
         self.name = name
         self.displayName = displayName
@@ -496,6 +519,7 @@ public struct CatalogModel: Codable, Identifiable, Hashable, Sendable {
         self.sourceRepository = sourceRepository
         self.support = support
         self.supportReason = supportReason
+        self.speedAddon = speedAddon
     }
 
     public var id: String { name }
@@ -523,6 +547,7 @@ public struct CatalogModel: Codable, Identifiable, Hashable, Sendable {
         case sourceRepository = "source_repository"
         case support
         case supportReason = "support_reason"
+        case speedAddon = "speed_addon"
     }
 }
 
@@ -1231,6 +1256,25 @@ public struct ModelInstance: Decodable, Identifiable, Sendable {
         }
     }
 
+    public struct Batching: Decodable, Sendable {
+        public struct Drafting: Decodable, Sendable {
+            public let active: Bool
+            /// Why the speed add-on is off.
+            public let reason: String?
+
+            public init(active: Bool, reason: String? = nil) {
+                self.active = active
+                self.reason = reason
+            }
+        }
+
+        public let drafting: Drafting?
+
+        public init(drafting: Drafting?) {
+            self.drafting = drafting
+        }
+    }
+
     public let model: String
     public let backend: String
     public let idleSeconds: Double
@@ -1238,6 +1282,8 @@ public struct ModelInstance: Decodable, Identifiable, Sendable {
     public let requests: Int
     public let capabilities: [String]
     public let scheduler: Scheduler
+    /// Hosts and models without continuous batching omit it.
+    public let batching: Batching?
 
     public init(
         model: String,
@@ -1246,7 +1292,8 @@ public struct ModelInstance: Decodable, Identifiable, Sendable {
         keepAliveSeconds: Double,
         requests: Int,
         capabilities: [String],
-        scheduler: Scheduler
+        scheduler: Scheduler,
+        batching: Batching? = nil
     ) {
         self.model = model
         self.backend = backend
@@ -1255,6 +1302,7 @@ public struct ModelInstance: Decodable, Identifiable, Sendable {
         self.requests = requests
         self.capabilities = capabilities
         self.scheduler = scheduler
+        self.batching = batching
     }
 
     public var id: String { "\(model)-\(backend)" }
@@ -1267,6 +1315,7 @@ public struct ModelInstance: Decodable, Identifiable, Sendable {
         case requests
         case capabilities
         case scheduler
+        case batching
     }
 }
 
