@@ -41,7 +41,7 @@ from .coding import (
     ToolExecution,
     coding_system_prompt,
     coding_tools,
-    project_instructions,
+    project_guidance,
 )
 from .claude_desktop import (
     ClaudeDesktopProfileManager,
@@ -61,6 +61,7 @@ from .models import alias_rows, backend_available, catalog_rows, preflight_model
 from .pool import STATUS_PATH, ConnectionHostSource, PoolGateway
 from .protocols import note_repeated_tool_calls
 from .routing import HostTarget, MachBoostHostPool
+from .repetition import RepetitionGuard
 from .relay import start_claude_gateway_relay, stop_claude_gateway_relay
 from .server import (
     DEFAULT_HOST,
@@ -77,6 +78,11 @@ from .vision_auto import VISION_TOKEN_REQUEST_MODES, load_vision_calibration
 
 DEFAULT_TOOL_ROUNDS = 100
 MAX_OVERFLOW_RETRIES = 2
+MAX_LOOP_RETRIES = 2
+LOOP_REQUEST = (
+    "You were repeating the same text, so it was stopped. Do not go over it again. Make the "
+    "next tool call that moves the work forward, or give your final answer."
+)
 ROUND_LIMIT_REQUEST = (
     "The tool limit for this request is reached. Without calling tools, summarize what is "
     "done, what was verified, and what remains, so the user can decide how to continue."
@@ -103,6 +109,7 @@ CODING_HELP = """Coding commands:
   /changes          show file-tool edits made during this session
   /workspace        show the selected workspace
   /tools            list the coding tools available to the model
+  /jobs             list commands still running in the background
   /compact          summarize earlier work to free context"""
 
 
@@ -203,14 +210,17 @@ class ChatConsole:
         suffix = f"({fields})" if fields else ""
         print(f"{label}  {name}{suffix}", file=self.stream)
 
-    def tool_result(self, execution: ToolExecution) -> None:
+    def tool_output(self, text: str) -> None:
+        print(self.styled(text, self.MUTED), end="", file=self.stream, flush=True)
+
+    def tool_result(self, execution: ToolExecution, *, streamed: bool = False) -> None:
         colors = {"done": self.GREEN, "denied": self.MUTED, "error": "\033[38;5;203m"}
         status = self.styled(f"[{execution.status}]", colors.get(execution.status, self.MUTED), self.BOLD)
         detail = execution.content.splitlines()[0] if execution.content else ""
         print(f"{status} {execution.name}  {detail[:120]}", file=self.stream, flush=True)
         lines = (execution.change_patch or execution.content).splitlines()
         if not execution.change_patch:
-            lines = lines[1:]
+            lines = [] if streamed else lines[1:]
         for line in lines[:16]:
             style = self.GREEN if line.startswith("+") else "\033[38;5;203m" if line.startswith("-") else self.MUTED
             print(self.styled("  " + line, style), file=self.stream)
@@ -1993,8 +2003,12 @@ def confirm_coding_action(
     output_stream=None,
 ) -> bool:
     output_stream = output_stream or sys.stdout
+    title, _, changes = description.partition("\n")
+    if changes:
+        # The question comes last, so a long change cannot push it out of view.
+        print(f"\n{changes}", file=output_stream)
     try:
-        answer = input_func(f"\nAllow: {description}? [y/N] ")
+        answer = input_func(f"\nAllow: {title}? [y/N] ")
     except (EOFError, KeyboardInterrupt):
         print("", file=output_stream)
         return False
@@ -2049,7 +2063,6 @@ def run_resident_chat(
 ) -> int:
     output_stream = output_stream or sys.stdout
     error_stream = error_stream or sys.stderr
-    console = ChatConsole(output_stream)
     coding: Optional[CodingWorkspace] = None
     if bool(getattr(args, "dev", False)):
         try:
@@ -2060,6 +2073,28 @@ def run_resident_chat(
         except ValueError as exc:
             print(f"machboost code error: {exc}", file=error_stream)
             return 2
+    try:
+        return _run_chat_session(
+            args,
+            coding,
+            input_func=input_func,
+            output_stream=output_stream,
+            error_stream=error_stream,
+        )
+    finally:
+        if coding is not None:
+            coding.close()
+
+
+def _run_chat_session(
+    args: argparse.Namespace,
+    coding: Optional[CodingWorkspace],
+    *,
+    input_func,
+    output_stream,
+    error_stream,
+) -> int:
+    console = ChatConsole(output_stream)
     session_started = time.perf_counter()
     try:
         client = connect_resident(args, error_stream=error_stream)
@@ -2105,7 +2140,7 @@ def run_resident_chat(
         agent_context = AgentContext(
             agent_context_window(client, args), summarize=agent_summarizer(client, args)
         )
-        instructions, instruction_files = project_instructions(coding.root)
+        instructions, instruction_files = project_guidance(coding.root)
         if instruction_files:
             print(f"project instructions: {', '.join(instruction_files)}", file=error_stream)
     show_stats = bool(args.show_stats)
@@ -2211,6 +2246,13 @@ def run_resident_chat(
                 file=output_stream,
             )
             continue
+        if command == "/jobs" and coding is not None:
+            jobs = coding.runner.running()
+            print(
+                "\n".join(f"{job_id}: {job}" for job_id, job in jobs) or "nothing is running",
+                file=output_stream,
+            )
+            continue
         if command == "/compact" and agent_context is not None:
             fitted = agent_context.fit(turns, force=True)
             turns = fitted.turns
@@ -2284,6 +2326,7 @@ def run_resident_chat(
         tool_round = 0
         empty_agent_retries = 0
         overflow_retries = 0
+        loops = 0
         wrapping_up = False
 
         def stop_turn(reason: str) -> None:
@@ -2324,6 +2367,8 @@ def run_resident_chat(
             final_row: dict = {}
             started = time.perf_counter()
             rows = None
+            guards = (RepetitionGuard(), RepetitionGuard())
+            looping = False
             thinking_started = False
             thinking_finished = False
             answer_started = False
@@ -2406,6 +2451,14 @@ def run_resident_chat(
                         tool_calls.extend(message["tool_calls"])
                     if row.get("done"):
                         final_row = row
+                    if coding is not None and any(
+                        [guard.feed(text) for guard, text in zip(guards, (thinking, chunk))]
+                    ):
+                        looping = True
+                        close = getattr(rows, "close", None)
+                        if callable(close):
+                            close()
+                        break
             except KeyboardInterrupt:
                 close = getattr(rows, "close", None)
                 if callable(close):
@@ -2432,6 +2485,21 @@ def run_resident_chat(
                 )
 
             finish_thinking()
+            if looping:
+                loops += 1
+                notice = "The model was repeating itself, so MachBoost stopped it."
+                console.notice(notice) if console.pretty else print(
+                    f"\nnotice: {notice}", file=output_stream
+                )
+                if loops > MAX_LOOP_RETRIES:
+                    stop_turn("This reply was stopped because it repeated itself.")
+                    break
+                if turns[-1]["role"] == "user":
+                    # Several chat templates refuse two user messages in a row.
+                    turns[-1] = {**turns[-1], "content": f"{turns[-1]['content']}\n\n{LOOP_REQUEST}"}
+                else:
+                    turns.append({"role": "user", "content": LOOP_REQUEST})
+                continue
             if not answer_started and tool_calls:
                 begin_reply()
             elif answer_started:
@@ -2488,20 +2556,35 @@ def run_resident_chat(
             turns.append(
                 {"role": "assistant", "content": response, "tool_calls": tool_calls}
             )
+            stopped = False
             for tool_call in tool_calls:
+                if stopped:
+                    turns.append(coding.not_run(tool_call).message())
+                    continue
                 if console.pretty:
                     function = tool_call.get("function") or {}
                     console.tool(str(function.get("name") or "tool"), "running")
-                execution = coding.execute(
-                    tool_call,
-                    confirm=lambda description: confirm_coding_action(
-                        description,
-                        input_func=input_func,
-                        output_stream=output_stream,
-                    ),
-                )
+                streamed: list[str] = []
+
+                def show_output(text: str) -> None:
+                    streamed.append(text)
+                    console.tool_output(text)
+
+                try:
+                    execution = coding.execute(
+                        tool_call,
+                        confirm=lambda description: confirm_coding_action(
+                            description,
+                            input_func=input_func,
+                            output_stream=output_stream,
+                        ),
+                        on_output=show_output if console.pretty else None,
+                    )
+                except KeyboardInterrupt:
+                    stopped = True
+                    execution = coding.not_run(tool_call)
                 if console.pretty:
-                    console.tool_result(execution)
+                    console.tool_result(execution, streamed=bool(streamed))
                 else:
                     print(
                         f"tool> {execution.name} [{execution.status}] {execution.content}",
@@ -2509,6 +2592,9 @@ def run_resident_chat(
                     )
                 turns.append(execution.message())
             tool_round += 1
+            if stopped:
+                stop_turn("The user stopped this work.")
+                break
             if tool_round >= max(1, int(args.max_tool_rounds)):
                 console.notice("Tool round limit reached.") if console.pretty else print(
                     "tool round limit reached", file=output_stream
