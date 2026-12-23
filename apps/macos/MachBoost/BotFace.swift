@@ -98,6 +98,12 @@ struct BotFace: View {
         }
     }
 
+    /// The color people know a bot by, for places that have no room for its face.
+    static func color(name: String, isMain: Bool) -> Color {
+        let face = BotFace(name: name, isMain: isMain)
+        return face.color(face.coat.bottom)
+    }
+
     // FNV-1a, folded: stable across launches, unlike a hash value, and well spread.
     private var seed: Int {
         let hash = name.lowercased().utf8.reduce(UInt32(2_166_136_261)) { ($0 ^ UInt32($1)) &* 16_777_619 }
