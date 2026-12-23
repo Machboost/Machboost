@@ -104,7 +104,7 @@ public enum BotThinking: String, Codable, CaseIterable, Sendable {
 }
 
 /// What the editor sends. A missing budget leaves the server's limits alone.
-/// Teammates, web, notify, browser, and thinking stay nil for servers that would reject them.
+/// Teammates, web, notify, browser, thinking, and images stay nil for servers that would reject them.
 public struct BotDraft: Encodable, Equatable, Sendable {
     public var id: String?
     public var name: String
@@ -120,6 +120,7 @@ public struct BotDraft: Encodable, Equatable, Sendable {
     public var notify: Bool?
     public var browser: BotBrowserAccess?
     public var thinking: BotThinking?
+    public var images: Bool?
 
     public init(
         id: String? = nil,
@@ -135,7 +136,8 @@ public struct BotDraft: Encodable, Equatable, Sendable {
         web: BotWebAccess? = nil,
         notify: Bool? = nil,
         browser: BotBrowserAccess? = nil,
-        thinking: BotThinking? = nil
+        thinking: BotThinking? = nil,
+        images: Bool? = nil
     ) {
         self.id = id
         self.name = name
@@ -151,11 +153,12 @@ public struct BotDraft: Encodable, Equatable, Sendable {
         self.notify = notify
         self.browser = browser
         self.thinking = thinking
+        self.images = images
     }
 
     enum CodingKeys: String, CodingKey {
         case id, name, instructions, model, enabled, schedule, grants, budget
-        case teammates, web, notify, browser, thinking
+        case teammates, web, notify, browser, thinking, images
         case fileRoot = "file_root"
     }
 
@@ -176,6 +179,7 @@ public struct BotDraft: Encodable, Equatable, Sendable {
         try container.encodeIfPresent(notify, forKey: .notify)
         try container.encodeIfPresent(browser, forKey: .browser)
         try container.encodeIfPresent(thinking, forKey: .thinking)
+        try container.encodeIfPresent(images, forKey: .images)
     }
 }
 
@@ -282,12 +286,13 @@ public struct BotSummary: Decodable, Equatable, Identifiable, Sendable {
     public let fileRoot: String?
     public let budget: BotBudget
     public let status: BotStatus
-    /// The next five are nil when the server predates them.
+    /// The next six are nil when the server predates them.
     public let teammates: [String]?
     public let web: BotWebAccess?
     public let notify: Bool?
     public let browser: BotBrowserAccess?
     public let thinking: BotThinking?
+    public let images: Bool?
     /// Risky combinations of access, in the server's words.
     public let warnings: [String]?
     /// Whether this is the main bot, which manages the others.
@@ -309,6 +314,7 @@ public struct BotSummary: Decodable, Equatable, Identifiable, Sendable {
         notify: Bool? = nil,
         browser: BotBrowserAccess? = nil,
         thinking: BotThinking? = nil,
+        images: Bool? = nil,
         warnings: [String]? = nil,
         lead: Bool? = nil
     ) {
@@ -327,6 +333,7 @@ public struct BotSummary: Decodable, Equatable, Identifiable, Sendable {
         self.notify = notify
         self.browser = browser
         self.thinking = thinking
+        self.images = images
         self.warnings = warnings
         self.lead = lead
     }
@@ -346,13 +353,14 @@ public struct BotSummary: Decodable, Equatable, Identifiable, Sendable {
             web: web,
             notify: notify,
             browser: browser,
-            thinking: thinking
+            thinking: thinking,
+            images: images
         )
     }
 
     enum CodingKeys: String, CodingKey {
         case id, name, instructions, model, enabled, schedule, grants, budget, status
-        case teammates, web, notify, browser, thinking, warnings, lead
+        case teammates, web, notify, browser, thinking, images, warnings, lead
         case fileRoot = "file_root"
     }
 }
