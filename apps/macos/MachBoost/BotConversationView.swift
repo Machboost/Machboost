@@ -14,6 +14,10 @@ struct BotConversationView: View {
     /// Below this width the browser takes over instead of squeezing the conversation.
     private static let sideBySideWidth: CGFloat = 820
     private static let singleRowHeaderWidth: CGFloat = 700
+    private static let idleRefresh = Duration.seconds(2)
+    /// How often a reply in progress grows, and how many times before a full refresh.
+    private static let liveRefresh = Duration.milliseconds(150)
+    private static let liveRefreshes = 8
 
     @Environment(AppState.self) private var appState
     @State private var section = Section.chat
@@ -59,7 +63,7 @@ struct BotConversationView: View {
             }
         }
         .background(AppStyle.canvas)
-        .task { await follow() }
+        .task(id: activeRun?.id) { await follow() }
         .onAppear {
             bots.openBotID = bot.id
 #if DEBUG
@@ -94,11 +98,15 @@ struct BotConversationView: View {
                 .help("All bots")
                 BotAvatar(bot: bot, size: 34)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(bot.name)
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(AppStyle.ink)
-                        .lineLimit(1)
-                        .accessibilityAddTraits(.isHeader)
+                    HStack(spacing: 7) {
+                        Text(bot.name)
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(AppStyle.ink)
+                            .lineLimit(1)
+                            .accessibilityAddTraits(.isHeader)
+                        AppBadge("Bot", symbol: "sparkles", color: AppStyle.accent)
+                            .fixedSize()
+                    }
                     Text(subtitle)
                         .font(.system(size: 11.5))
                         .foregroundStyle(AppStyle.inkMuted)
@@ -183,7 +191,8 @@ struct BotConversationView: View {
                 send: send,
                 runNow: runNow,
                 stop: stop,
-                showAccess: { section = .about }
+                change: change,
+                edit: edit
             )
         case .runs: page { BotRunsView(bot: bot) }
         case .notes: page { BotNotesView(bot: bot) }
@@ -224,8 +233,22 @@ struct BotConversationView: View {
                 try? await bots.refresh(using: appState.api)
                 try? await bots.refreshConversation(botID: bot.id, using: appState.api)
             }
-            try? await Task.sleep(for: activeRun == nil ? .seconds(2) : .seconds(1))
+            guard let run = activeRun else {
+                try? await Task.sleep(for: Self.idleRefresh)
+                continue
+            }
+            for _ in 0 ..< Self.liveRefreshes where !Task.isCancelled {
+                try? await Task.sleep(for: Self.liveRefresh)
+                try? await bots.loadDetail(runID: run.id, using: appState.api)
+                if bots.details[run.id]?.run.state.isActive == false { break }
+            }
         }
+    }
+
+    private func change(_ apply: (inout BotDraft) -> Void) {
+        var draft = bot.draft
+        apply(&draft)
+        Task { await appState.performBotAction { _ = try await $0.saveBot(draft) } }
     }
 
     private func send(_ text: String) async -> Bool {
@@ -303,7 +326,8 @@ private struct BotChatView: View {
     let send: (String) async -> Bool
     let runNow: () -> Void
     let stop: (BotRun) -> Void
-    let showAccess: () -> Void
+    let change: ((inout BotDraft) -> Void) -> Void
+    let edit: () -> Void
 
     private var bots: BotsModel { appState.bots }
     private var messages: [BotMessage]? { bots.messages[bot.id] }
@@ -313,7 +337,11 @@ private struct BotChatView: View {
     var body: some View {
         VStack(spacing: 0) {
             messageList
-            if isPaused { pausedNotice }
+            if isPaused {
+                pausedNotice
+            } else if messages?.isEmpty == true, let modelWarning {
+                BotModelWarning(text: modelWarning)
+            }
             composer
         }
         .onAppear { composerIsFocused = true }
@@ -337,6 +365,7 @@ private struct BotChatView: View {
                             bot: bot,
                             run: activeRun,
                             steps: bots.details[activeRun.id]?.steps ?? [],
+                            text: liveText,
                             isPaused: isPaused
                         )
                     }
@@ -386,8 +415,11 @@ private struct BotChatView: View {
             messages?.last.map { "\($0.id)" } ?? "",
             activeRun.map { "\($0.id)-\($0.state.rawValue)-\($0.steps)" } ?? "",
             approvals.last?.id ?? "",
+            "\(liveText.count)",
         ]
     }
+
+    private var liveText: String { activeRun.map { bots.liveText(runID: $0.id) } ?? "" }
 
     private var empty: some View {
         VStack(spacing: 18) {
@@ -406,20 +438,31 @@ private struct BotChatView: View {
                     .frame(maxWidth: 440)
             }
             AppFlowLayout {
-                Button("Run its task now", action: runNow)
+                // Without a schedule, a bot is for talking to and its task means little.
+                if bot.schedule.kind != .manual { Button("Run its task now", action: runNow) }
                 Button("Ask what it can do") {
                     draft = "What can you help me with?"
                     composerIsFocused = true
                 }
             }
             .fixedSize()
-            Text("It remembers this conversation, and its replies to scheduled runs appear here too.")
+            Text(
+                bot.schedule.kind == .manual
+                    ? "It remembers this conversation."
+                    : "It remembers this conversation, and its replies to scheduled runs appear here too."
+            )
                 .font(.system(size: 12))
                 .foregroundStyle(AppStyle.inkMuted)
                 .multilineTextAlignment(.center)
         }
         .padding(28)
         .frame(maxWidth: .infinity, minHeight: 320)
+    }
+
+    /// Shown before the first message only, so that it does not nag.
+    private var modelWarning: String? {
+        guard bot.fileRoot != nil || !bot.grants.isEmpty || (bot.web ?? .off) != .off else { return nil }
+        return appState.botModels.first { $0.name == bot.model }?.toolWarning
     }
 
     private var pausedNotice: some View {
@@ -437,12 +480,7 @@ private struct BotChatView: View {
             }
             .controlSize(.small)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
-        .background(AppStyle.inset, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .padding(.horizontal, 22)
-        .frame(maxWidth: 900)
-        .frame(maxWidth: .infinity)
+        .modifier(BotComposerNotice())
     }
 
     // MARK: Composer
@@ -453,78 +491,31 @@ private struct BotChatView: View {
     private var canSend: Bool { !trimmedDraft.isEmpty && !isSending && appState.serverIsRunning }
 
     private var composer: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            TextField("Message \(bot.name)", text: $draft, axis: .vertical)
-                .focused($composerIsFocused)
-                .textFieldStyle(.plain)
-                .font(AppStyle.prose)
-                .lineLimit(1 ... 8)
-                .padding(.horizontal, 16)
-                .padding(.top, 14)
-                .padding(.bottom, 10)
-                .onSubmit(submit)
-                .accessibilityIdentifier("bot-composer")
-            HStack(spacing: 8) {
-                Button(action: showAccess) {
-                    Label {
-                        Text(isBusy ? "You can write now. It answers after this run." : BotFormat.access(bot))
-                            .foregroundStyle(AppStyle.inkMuted)
-                    } icon: {
-                        Image(systemName: isBusy ? "clock" : isRisky ? "exclamationmark.shield.fill" : "lock.shield")
-                            .foregroundStyle(!isBusy && isRisky ? AppStyle.amber : AppStyle.inkMuted)
-                    }
-                    .font(.system(size: 11.5))
-                    .lineLimit(1)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help(isRisky ? "This access has a risk. See what \(bot.name) can use" : "See what \(bot.name) can use")
-                .padding(.leading, 6)
-                Spacer(minLength: 0)
-                if let activeRun {
-                    roundButton("Stop \(bot.name)", symbol: "stop.fill", filled: false) { stop(activeRun) }
-                        .keyboardShortcut(.escape, modifiers: [])
-                        .accessibilityIdentifier("stop-bot")
-                }
-                roundButton("Send message", symbol: "arrow.up", filled: true, action: submit)
-                    .opacity(canSend ? 1 : 0.3)
-                    .disabled(!canSend)
-                    .keyboardShortcut(.return, modifiers: .command)
+        BotComposer(
+            placeholder: "Message \(bot.name)",
+            text: $draft,
+            isFocused: $composerIsFocused,
+            canSend: canSend,
+            submit: submit
+        ) {
+            BotAccessMenu(
+                summary: isBusy ? "You can write now. It answers after this run." : BotFormat.access(bot),
+                isRisky: isRisky,
+                fileRoot: bot.fileRoot,
+                web: bot.web ?? .off,
+                setFileRoot: { root in change { $0.fileRoot = root } },
+                setWeb: { web in change { $0.web = web } }
+            ) {
+                Divider()
+                Button("Schedule, teammates, and more…", action: edit)
             }
-            .padding(.horizontal, 10)
-            .padding(.bottom, 10)
+        } trailing: {
+            if let activeRun {
+                BotRoundButton(title: "Stop \(bot.name)", symbol: "stop.fill", filled: false) { stop(activeRun) }
+                    .keyboardShortcut(.escape, modifiers: [])
+                    .accessibilityIdentifier("stop-bot")
+            }
         }
-        .background(AppStyle.surface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .strokeBorder(composerIsFocused ? AppStyle.inkFaint : AppStyle.line, lineWidth: 1)
-        }
-        .shadow(color: .black.opacity(0.06), radius: 18, x: 0, y: 6)
-        .padding(.horizontal, 22)
-        .padding(.top, 10)
-        .padding(.bottom, 18)
-        .frame(maxWidth: 900)
-        .frame(maxWidth: .infinity)
-    }
-
-    private func roundButton(
-        _ title: String,
-        symbol: String,
-        filled: Bool,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: filled ? 13 : 11, weight: .bold))
-                .foregroundStyle(filled ? AppStyle.onGraphite : AppStyle.ink)
-                .frame(width: 32, height: 32)
-                .background(filled ? AppStyle.graphite : AppStyle.inset, in: Circle())
-                .overlay(Circle().strokeBorder(filled ? .clear : AppStyle.line, lineWidth: 1))
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(title)
-        .help(title)
     }
 
     private func submit() {
