@@ -303,6 +303,8 @@ struct BotWorkingRow: View {
     let bot: BotSummary
     let run: BotRun
     let steps: [BotStep]
+    /// The reply so far.
+    let text: String
     let isPaused: Bool
 
     var body: some View {
@@ -310,17 +312,32 @@ struct BotWorkingRow: View {
             BotAvatar(bot: bot)
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
-                    if isMoving { ProgressView().controlSize(.small) }
-                    Text(text)
-                        .font(.system(size: 13))
-                        .foregroundStyle(AppStyle.inkMuted)
+                    if text.isEmpty || isPaused {
+                        if isMoving { ProgressView().controlSize(.small) }
+                        Text(status)
+                            .font(.system(size: 13))
+                            .foregroundStyle(AppStyle.inkMuted)
+                    } else {
+                        Text(bot.name)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(AppStyle.ink)
+                            .lineLimit(1)
+                    }
                 }
                 .frame(minHeight: 28)
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("bot-working")
                 let activities = BotActivity.activities(in: steps)
                 if !activities.isEmpty { BotActivityList(activities: activities) }
+                if !text.isEmpty {
+                    MessageContentView(content: text)
+                        // A half-written address must not be clickable.
+                        .environment(\.openURL, OpenURLAction { _ in .discarded })
+                        .accessibilityElement(children: .contain)
+                        .accessibilityIdentifier("bot-live-text")
+                }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.horizontal, 24)
         .padding(.vertical, 10)
@@ -332,13 +349,13 @@ struct BotWorkingRow: View {
         !isPaused && run.state != .waitingApproval
     }
 
-    private var text: String {
+    private var status: String {
         if isPaused { return "All bots are paused. \(bot.name) continues when you resume them." }
         switch run.state {
         case .queued: return "Waiting to start"
         case .waitingApproval: return "Waiting for your approval"
         case .waitingBot: return "Waiting for a teammate to answer"
-        default: return "Working"
+        default: return steps.contains { $0.message.role == "tool" } ? "Working" : "Thinking"
         }
     }
 }
