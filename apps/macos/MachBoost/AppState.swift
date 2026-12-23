@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import MachBoostDaemonClient
 import Observation
@@ -84,6 +85,7 @@ final class AppState {
     private var heartbeatTask: Task<Void, Never>?
     private var botPollingTask: Task<Void, Never>?
     private var botBrowserTask: Task<Void, Never>?
+    private var botMacTask: Task<Void, Never>?
     private var teamAPIs: [UUID: any MachBoostAPIProtocol] = [:]
     private var requestAPIs: [String: any MachBoostAPIProtocol] = [:]
     private var requestHostIDs: [String: UUID] = [:]
@@ -161,6 +163,21 @@ final class AppState {
         bots.browsers.resolve = { [weak self] approval, approve in
             await self?.performBotAction { try await $0.resolveBotApproval(approval, approve: approve) } ?? false
         }
+        bots.mac.refresh = { [weak self] in
+            guard let self else { return }
+            try? await bots.refresh(using: api)
+        }
+        bots.mac.cancelRun = { [weak self] botID in
+            guard let self else { return }
+            // The run may be newer than the last look at the server.
+            try? await bots.refresh(using: api)
+            guard let run = bots.bot(id: botID)?.status.lastRun, run.state.isActive else { return }
+            await performBotAction { try await $0.cancelBotRun(id: run.id) }
+        }
+        bots.mac.review = { [weak self] in
+            self?.requestedBotID = $0
+            NSApplication.shared.activate()
+        }
     }
 
     private static func makeBotsModel(isTesting: Bool, usesUITestAPI: Bool) -> BotsModel {
@@ -190,6 +207,12 @@ final class AppState {
             await bots.browsers.serve {
                 guard let self, self.serverIsRunning else { return nil }
                 return self.api as? any MachBoostBotBrowserAPI
+            }
+        }
+        botMacTask = Task { [weak self, bots] in
+            await bots.mac.serve {
+                guard let self, self.serverIsRunning else { return nil }
+                return self.api as? any MachBoostBotMacAPI
             }
         }
     }
@@ -1017,6 +1040,7 @@ final class AppState {
         heartbeatTask?.cancel()
         botPollingTask?.cancel()
         botBrowserTask?.cancel()
+        botMacTask?.cancel()
         await daemon.shutdown(endpoint: configuration.endpoint, apiToken: apiToken)
     }
 
