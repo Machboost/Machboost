@@ -28,7 +28,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from . import __version__
 from .accelerator import Accelerator, DraftSettings, render_chat_prompt
-from .bot_api import BotEndpoints, is_bot_path, local_bot_service
+from .bot_api import BotEndpoints, is_bot_path, local_bot_service, shared_page
 from .bots import BotService
 from .chat_prompt import (
     omit_tool_images,
@@ -2785,6 +2785,10 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
         }
         if path in {"/health", "/healthz"}:
             self.send_json(status)
+            return
+        shared = shared_page(self.server.bots, path)  # type: ignore[attr-defined]
+        if shared is not None:
+            self.send_html(*shared)
             return
         if not self.authorize():
             return
@@ -5836,6 +5840,18 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Connection", "close")
         for name, value in (headers or {}).items():
+            self.send_header(name, value)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def send_html(self, document: str, headers: dict[str, str]) -> None:
+        body = document.encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Connection", "close")
+        for name, value in headers.items():
             self.send_header(name, value)
         self.end_headers()
         if self.command != "HEAD":
