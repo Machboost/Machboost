@@ -32,6 +32,7 @@ from .bot_cli import add_bot_commands, run_bot
 from .client import (
     MachBoostAPIError,
     MachBoostClient,
+    default_endpoint,
     ensure_server,
     machboost_app_api_token,
 )
@@ -64,6 +65,7 @@ from .protocols import note_repeated_tool_calls
 from .routing import HostTarget, MachBoostHostPool
 from .repetition import RepetitionGuard
 from .relay import start_claude_gateway_relay, stop_claude_gateway_relay
+from .sandbox_cli import HELP as SANDBOX_HELP, ask_about_blocked, sandbox_command, sandbox_label
 from .server import (
     DEFAULT_HOST,
     DEFAULT_MAX_QUEUE,
@@ -111,7 +113,8 @@ CODING_HELP = """Coding commands:
   /workspace        show the selected workspace
   /tools            list the coding tools available to the model
   /jobs             list commands still running in the background
-  /compact          summarize earlier work to free context"""
+  /compact          summarize earlier work to free context
+""" + SANDBOX_HELP
 
 
 class ChatConsole:
@@ -2070,7 +2073,9 @@ def run_resident_chat(
             coding = CodingWorkspace(
                 getattr(args, "workspace", "."),
                 permission_mode=getattr(args, "permission_mode", "manual"),
+                own_ports=[urlparse(getattr(args, "endpoint", None) or default_endpoint()).port or DEFAULT_PORT],
             )
+            coding.use_sandbox(coding.sandbox_available and not getattr(args, "no_sandbox", False))
         except ValueError as exc:
             print(f"machboost code error: {exc}", file=error_stream)
             return 2
@@ -2154,7 +2159,7 @@ def _run_chat_session(
     route_display = route_name + f" | think {args.think or 'off'}"
     if coding is not None:
         route_display += (
-            f" | code {coding.permission_mode} | "
+            f" | code {coding.permission_mode} | {sandbox_label(coding)} | "
             f"{coding.root.name}"
         )
     if console.pretty:
@@ -2230,6 +2235,11 @@ def _run_chat_session(
             coding.permission_mode = setting
             console.notice(f"Coding permissions: {setting}.") if console.pretty else print(
                 f"permission_mode={setting}", file=output_stream
+            )
+            continue
+        if command.split(" ")[0] == "/sandbox" and coding is not None:
+            sandbox_command(
+                coding, command.partition(" ")[2].strip().lower(), output=output_stream, error=error_stream
             )
             continue
         if command == "/diff" and coding is not None:
@@ -2342,7 +2352,9 @@ def _run_chat_session(
         while True:
             base_system = args.system or DEFAULT_CHAT_SYSTEM
             if coding is not None:
-                coding_prompt = coding_system_prompt(coding.permission_mode, instructions)
+                coding_prompt = coding_system_prompt(
+                    coding.permission_mode, instructions, sandboxed=coding.sandbox.active
+                )
                 base_system = f"{coding_prompt}\n\n{base_system}" if args.system else coding_prompt
             prompt_overhead = 0
             if agent_context is not None:
@@ -2593,6 +2605,9 @@ def _run_chat_session(
                             output_stream=output_stream,
                         ),
                         on_output=show_output if console.pretty else None,
+                        on_blocked=lambda blocked: ask_about_blocked(
+                            blocked, input_func=input_func, output=output_stream
+                        ),
                     )
                 except KeyboardInterrupt:
                     stopped = True
@@ -4230,6 +4245,11 @@ def add_coding_arguments(
         choices=PERMISSION_MODES,
         default="manual",
         help="Approval policy for edits and shell commands.",
+    )
+    parser.add_argument(
+        "--no-sandbox",
+        action="store_true",
+        help="Let shell commands reach everything your account can. Normally macOS confines them.",
     )
     parser.add_argument(
         "--max-tool-rounds",
