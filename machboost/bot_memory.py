@@ -63,6 +63,7 @@ CHATS = "chats"
 HEARD, TYPED, NOTED, EARLIER = SOURCES = ("heard", "typed", "noted", "earlier")
 PREFERENCE, FACT, EVENT = KINDS = ("preference", "fact", "event")
 SKIP = "skip"
+EMBED_QUEUE_SECONDS = 1.0
 SECRET_REFUSED = "passwords, keys, card numbers, and codes are never kept in memory"
 
 SORT_PROMPT = """You look after the long-term memory of a personal assistant. You get numbered \
@@ -956,9 +957,8 @@ class BotMemories:
         zone: Optional[tzinfo],
     ) -> str:
         shared = [item for item in self.store.shared() if item.bot_id != exclude]
-        model = self._meaning_model()
+        model, vector = self._meaning_of(query)
         lines = [*(_line(item, model) for item in (*told, *shared)), *loose]
-        vector = self.embedder.embed([query])[0] if model and lines and query.strip() else None
         ranked = self.ranker.rank(
             query, lines, now=self.wall_clock(), zone=zone, vector=vector
         )
@@ -995,11 +995,15 @@ class BotMemories:
             if group
         )
 
-    def _meaning_model(self) -> str:
-        if self.embedder is None:
-            return ""
-        model = self.embedder.model()
-        return model if model and self.embedder.ready() else ""
+    def _meaning_of(self, query: str) -> tuple[str, Optional[Sequence[float]]]:
+        """The question as numbers, or nothing: words and time are enough without them."""
+        model = self.embedder.model() if self.embedder is not None else ""
+        try:
+            if model and query.strip() and self.embedder.ready():
+                return model, self.embedder.embed([query])[0]
+        except Exception as exc:
+            LOGGER.warning("memories are recalled without their meaning: %s", exc)
+        return "", None
 
     def _own_notes(self, own: Sequence[Memory]) -> str:
         room, notes = self.limits.max_note_recall_chars, []
@@ -1071,7 +1075,9 @@ class RuntimeEmbedder:
         return is_loaded(self.runtime, self.model())
 
     def embed(self, texts: Sequence[str]) -> list[Sequence[float]]:
-        return self.runtime.embed(self.model(), list(texts))["embeddings"]
+        # Someone may be waiting for an answer, so never queue for long.
+        options = {"queue_timeout": EMBED_QUEUE_SECONDS}
+        return self.runtime.embed(self.model(), list(texts), options=options)["embeddings"]
 
 
 def is_loaded(runtime: Any, model: str) -> bool:
