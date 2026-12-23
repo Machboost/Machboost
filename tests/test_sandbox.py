@@ -433,6 +433,16 @@ class ProgramTests(Sandboxed):
             self.sandbox.allow(Access(VARIABLE, "SOME_TOKEN"), for_project=False)
             self.assertEqual(self.run_it("echo $SOME_TOKEN").output.strip(), SECRET)
 
+    def test_folders_of_a_machboost_that_crashed_are_cleared(self):
+        gone = subprocess.Popen(["/usr/bin/true"])
+        gone.wait()
+        left = [Path(f"/private/tmp/machboost-sandbox-{process}-test") for process in (gone.pid, os.getpid())]
+        for folder in left:
+            folder.mkdir()
+            self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        self.run_it("true")
+        self.assertEqual([folder.exists() for folder in left], [False, True])
+
     def test_cancelling_and_closing_stop_everything(self):
         cancel = threading.Event()
         threading.Timer(1, cancel.set).start()
