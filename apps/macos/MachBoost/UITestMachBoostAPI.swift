@@ -739,4 +739,19 @@ final class UITestMachBoostAPI: MachBoostAPIProtocol, @unchecked Sendable {
         lock.withLock { cancelledRequests.contains(requestID) }
     }
 }
+
+extension UITestMachBoostAPI: MachBoostDocumentAPI {
+    func readDocument(
+        path: String, name: String, question: String, maximumCharacters: Int
+    ) async throws -> DocumentText {
+        guard !name.contains("locked") else {
+            throw MachBoostAPIError.server(
+                status: 422, message: "\(name) needs a password.", code: "document_unreadable"
+            )
+        }
+        return DocumentText(
+            kind: "PDF", unit: "Page", sections: 12, characters: 9_000, text: "\(name): PDF, 12 pages"
+        )
+    }
+}
 #endif

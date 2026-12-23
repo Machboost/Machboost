@@ -660,5 +660,23 @@ class CodingWorkspaceTests(unittest.TestCase):
         self.assertIn("python3", prompt)
 
 
+
+class DocumentTests(unittest.TestCase):
+    def test_documents_are_text_but_web_pages_stay_source(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            (root / "page.html").write_text("<p>Hello</p>")
+            (root / "plan.rtf").write_text("{\\rtf1 Ship it\\par on Monday}")
+            workspace = CodingWorkspace(root, permission_mode="plan")
+            page = workspace.execute(call("read_file", {"path": "page.html"}))
+            self.assertIn("<p>Hello</p>", page.content)
+            plan = workspace.execute(call("read_file", {"path": "plan.rtf"}))
+            self.assertIn("     3  on Monday", plan.content)
+            found = workspace.execute(call("search_code", {"path": "plan.rtf", "query": "MONDAY"}))
+            self.assertIn("plan.rtf:3 [Section 1] on Monday", found.content)
+            edit = workspace.execute(call("write_file", {"path": "plan.rtf", "content": "x"}))
+            self.assertNotEqual(edit.status, "done")
+
+
 if __name__ == "__main__":
     unittest.main()
