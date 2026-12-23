@@ -5,7 +5,7 @@ import SwiftUI
 enum ChatMemory {
     static let enabledKey = "machboost.chat.memory"
 
-    private static var isOn: Bool { UserDefaults.standard.bool(forKey: enabledKey) }
+    static var isOn: Bool { UserDefaults.standard.bool(forKey: enabledKey) }
 
     /// The reminder goes in front of the newest message, so that what came before it can
     /// still be reused. A chat works without one, so problems here never stop it.
