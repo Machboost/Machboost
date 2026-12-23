@@ -16,7 +16,6 @@ import subprocess
 import tempfile
 import threading
 from typing import Any, Callable, Iterator, Mapping, Optional, Protocol, Sequence
-import wave
 
 from .models import cached_repo_path
 
@@ -205,6 +204,17 @@ def parse_form(body: bytes, content_type: str) -> dict[str, bytes]:
     return fields
 
 
+def _samples(audio: bytes) -> bytes:
+    """The samples of a WAV file. Before Python 3.12, `wave` refuses some that macOS writes."""
+    start = 12
+    while len(audio) >= start + 8:
+        size = int.from_bytes(audio[start + 4:start + 8], "little")
+        if audio[start:start + 4] == b"data":
+            return audio[start + 8:start + 8 + size]
+        start += 8 + size + size % 2
+    raise ValueError("the file holds no samples")
+
+
 class SystemAudioDecoder:
     """Decode with macOS's own converter, so a hostile file cannot reach this process.
 
@@ -242,9 +252,8 @@ class SystemAudioDecoder:
             if result.returncode != 0:
                 raise SpeechError("this is not an audio file macOS can read", "invalid_audio")
             try:
-                with wave.open(str(decoded)) as reader:
-                    return reader.readframes(reader.getnframes())
-            except (EOFError, OSError, wave.Error) as exc:
+                return _samples(decoded.read_bytes())
+            except (OSError, ValueError) as exc:
                 raise SpeechError("the audio could not be decoded", "invalid_audio") from exc
 
 
