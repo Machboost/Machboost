@@ -10,6 +10,7 @@ from __future__ import annotations
 from contextlib import suppress
 from dataclasses import dataclass, field
 import difflib
+from functools import lru_cache
 import hashlib
 import json
 import os
@@ -22,8 +23,8 @@ import sys
 import threading
 from typing import Any, Callable, Optional, Sequence
 
-from .coding_process import CommandResult, CommandRunner, OutputListener, ProcessRunner, describe_running
-from .coding_project import project_guidance, project_instructions
+from .coding_process import SHELL, CommandResult, CommandRunner, OutputListener, ProcessRunner, describe_running
+from .coding_project import available_programs, project_guidance, project_instructions
 from .coding_text import Edit, EditError, apply_edits, parse_patch, patched_text
 from .coding_tools import (
     COMMAND,
@@ -114,8 +115,14 @@ def coding_prompt(root: Path, policy: str, instructions: str = "") -> str:
         "- After a tool result, call the next tool or give the final answer. "
         "Never end with an empty response.\n"
         "- Use relative paths and stay inside the workspace.\n"
-        f"{policy}{project}"
+        f"{_system()}{policy}{project}"
     )
+
+
+@lru_cache(maxsize=1)
+def _system() -> str:
+    programs = available_programs(SHELL)
+    return f"System: {programs}\n" if programs else ""
 
 
 @dataclass(frozen=True)
