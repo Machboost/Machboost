@@ -192,6 +192,7 @@ class ToolExecution:
     content: str
     status: str
     changes: tuple[FileChange, ...] = ()
+    title: str = ""
 
     @property
     def changed_path(self) -> Optional[str]:
@@ -318,7 +319,9 @@ class CodingWorkspace:
             content = prepared.action(cancel, on_output)
         except Exception as exc:
             return self._ended(prepared, f"{type(exc).__name__}: {exc}", "error")
-        return ToolExecution(prepared.call_id, prepared.name, content, "done", prepared.changes)
+        return ToolExecution(
+            prepared.call_id, prepared.name, content, "done", prepared.changes, prepared.title
+        )
 
     def not_run(self, call: dict[str, Any]) -> ToolExecution:
         """Answer a call that the user stopped, because every call needs an answer."""
@@ -332,7 +335,7 @@ class CodingWorkspace:
 
     @staticmethod
     def _ended(prepared: Prepared, content: str, status: str) -> ToolExecution:
-        return ToolExecution(prepared.call_id, prepared.name, content, status)
+        return ToolExecution(prepared.call_id, prepared.name, content, status, title=prepared.title)
 
     def _title(self, name: str, arguments: dict[str, Any]) -> str:
         if name == "run_command":
@@ -350,10 +353,12 @@ class CodingWorkspace:
             return f"{verb} {arguments.get('id') or 'a background command'}"
         if name == "update_plan":
             return "Update the plan"
+        if name in {"search_code", "list_files"}:
+            filters = arguments.get("glob" if name == "search_code" else "pattern")
+            query = f"Search for {arguments.get('query')!r} in" if name == "search_code" else "List"
+            return f"{query} {arguments.get('path') or '.'}" + (f" ({filters})" if filters else "")
         labels = {
-            "list_files": "List",
             "read_file": "Read",
-            "search_code": "Search",
             "replace_in_file": "Edit",
             "write_file": "Write",
             "delete_file": "Delete",
@@ -447,14 +452,16 @@ class CodingWorkspace:
             query, note = re.escape(query), "[searched as plain text]\n"
         search = self._search_ripgrep if shutil.which("rg") else self._search_python
         rows = search(query, base)
-        wanted = re.compile(glob_expression(pattern), re.IGNORECASE) if pattern else None
-        kept = [
-            f"{path}:{number}:{_clipped_line(line, MAX_MATCH_CHARS)}"
-            for path, number, line in rows
-            if (wanted is None or wanted.fullmatch(path))
-            # A search asks for no approval, so it must not show passwords and keys.
-            and (path == self._relative(base) or not self._is_secret(path))
-        ]
+        # A search asks for no approval, so it must not show passwords and keys.
+        rows = [row for row in rows if row[0] == self._relative(base) or not self._is_secret(row[0])]
+        if pattern:
+            wanted = re.compile(glob_expression(pattern), re.IGNORECASE)
+            fitting = [row for row in rows if wanted.fullmatch(row[0])]
+            if rows and not fitting:
+                # A mistaken filter must not look like an answer.
+                note += f"[no matches in {pattern}; these are in other files]\n"
+            rows = fitting or rows
+        kept = [f"{path}:{number}:{_clipped_line(line, MAX_MATCH_CHARS)}" for path, number, line in rows]
         if len(kept) > MAX_SEARCH_MATCHES:
             kept = [*kept[:MAX_SEARCH_MATCHES], f"... more than {MAX_SEARCH_MATCHES} matches"]
         return _limited(note + ("\n".join(kept) or "No matches."))
