@@ -377,14 +377,16 @@ final class UITestBotFixture: @unchecked Sendable {
             serverName: "Echo connector",
             tool: "find_issues",
             description: "Search open issues.",
-            fingerprint: "find-1"
+            fingerprint: "find-1",
+            readOnly: true
         ),
         BotTool(
             serverID: "mcp_fixture",
             serverName: "Echo connector",
             tool: "add_comment",
             description: "Add a comment to an issue.",
-            fingerprint: "comment-1"
+            fingerprint: "comment-1",
+            readOnly: false
         ),
     ])
 
