@@ -271,6 +271,11 @@ class CodingWorkspace:
         self.runner.close()
         self._confined.close()
 
+    def rest(self) -> None:
+        """Stop every command and the sandbox, but keep what the model has read."""
+        self.close()
+        self.runner = ProcessRunner(self.root, sandbox=self.runner.sandbox)
+
     # MARK: Deciding and running
 
     def execute(
