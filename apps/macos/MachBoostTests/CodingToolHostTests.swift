@@ -74,7 +74,7 @@ final class CodingToolHostTests: XCTestCase {
         let host = try makeHost()
         let toolbox = try await host.open()
         let names = Set(toolbox.definitions(for: .plan).map(\.function.name))
-        XCTAssertTrue(names.isSuperset(of: ["list_files", "read_file", "search_code", "update_plan"]))
+        XCTAssertTrue(names.isSuperset(of: ["list_files", "read_file", "search_code", "write_file"]))
         XCTAssertTrue(names.isDisjoint(with: ["replace_in_file", "write_file", "apply_patch", "delete_file", "run_command"]))
         XCTAssertGreaterThan(toolbox.definitions(for: .manual).count, names.count)
         XCTAssertTrue(toolbox.prompt(for: .plan).contains("read-only planning session"))
