@@ -464,7 +464,8 @@ private struct BotChatView: View {
     private func work(of runID: String) -> some View {
         let changes = bots.changes.filter { $0.runID == runID }.reversed()
         let pages = (bots.pages[bot.id] ?? []).filter { $0.runID == runID }
-        if !changes.isEmpty || !pages.isEmpty {
+        let files = (bots.fileChanges[bot.id] ?? []).filter { $0.runID == runID }.reversed()
+        if !changes.isEmpty || !pages.isEmpty || !files.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(Array(changes)) { change in
                     BotChangeRow(
@@ -473,9 +474,17 @@ private struct BotChatView: View {
                         undo: { undo(change) }
                     )
                 }
+                ForEach(Array(files)) { change in BotFileChangeRow(change: change) { undo(change) } }
                 ForEach(pages) { page in BotPageCard(page: page) { openPage(page) } }
             }
             .modifier(BotEntryInset())
+        }
+    }
+
+    private func undo(_ change: BotFileChange) {
+        Task {
+            await appState.performBotAction { try await ($0 as? any MachBoostBotFilesAPI)?.undoBotFileChange(id: change.id) }
+            await bots.refreshWork(botID: bot.id, using: appState.api)
         }
     }
 
@@ -580,10 +589,25 @@ private struct BotChatView: View {
                 tools: bot.grants.count,
                 teammates: bot.teammates?.count ?? 0,
                 isRisky: isRisky,
-                setFileRoot: { root in change { $0.fileRoot = root } },
+                setFileRoot: { root in
+                    change {
+                        $0.fileRoot = root
+                        // What was allowed for one folder says nothing about another.
+                        $0.files = nil
+                        $0.filesAsk = nil
+                    }
+                },
                 setWeb: { web in change { $0.web = web } },
                 browser: bots.overview?.settings.supportsBrowser == true ? bot.browser ?? .off : nil,
-                setBrowser: { access in change { $0.browser = access } }
+                setBrowser: { access in change { $0.browser = access } },
+                files: bot.files,
+                filesAsk: bot.filesAsk ?? true,
+                setFiles: { files, asks in
+                    change {
+                        $0.files = files
+                        $0.filesAsk = asks
+                    }
+                }
             ) {
                 Divider()
                 Button("Schedule, tools, and teammates…", action: edit)
