@@ -8,20 +8,24 @@ struct BotConversationView: View {
     /// How often a reply in progress grows, and how many times before a full refresh.
     private static let liveRefresh = Duration.milliseconds(150)
     private static let liveRefreshes = 8
+    /// How new a page must be to open by itself.
+    private static let freshSeconds: TimeInterval = 20
 
     @Environment(AppState.self) private var appState
     @State private var panel: BotPanelTab?
+    @State private var openPageID: String?
     @State private var isClearing = false
     let bot: BotSummary
     let showAll: () -> Void
     let edit: () -> Void
     let delete: () -> Void
     let openModels: () -> Void
+    let openBot: (String) -> Void
 
     private var bots: BotsModel { appState.bots }
     /// Older servers have no conversations, so their bots show only what they did.
     private var tabs: [BotPanelTab] {
-        bots.hasConversations ? BotPanelTab.allCases : BotPanelTab.allCases.filter { $0 != .browser }
+        bots.hasConversations ? BotPanelTab.allCases : BotPanelTab.allCases.filter { ![.browser, .pages].contains($0) }
     }
     private var openTab: BotPanelTab? {
         bots.hasConversations ? panel : panel.flatMap { tabs.contains($0) ? $0 : nil } ?? .runs
@@ -40,7 +44,9 @@ struct BotConversationView: View {
                         stop: stop,
                         change: change,
                         edit: edit,
-                        openModels: openModels
+                        openModels: openModels,
+                        openPage: open,
+                        openBot: openBot
                     )
                 }
                 header
@@ -58,6 +64,11 @@ struct BotConversationView: View {
         .onChange(of: needsBrowser, initial: true) { _, needed in
             // Seeing the page is the point, so it opens by itself, but never over another tab.
             if needed, panel == nil { withAnimation(.snappy(duration: 0.24)) { panel = .browser } }
+        }
+        .onChange(of: bots.pages[bot.id]?.first) { before, latest in
+            // Only a page made while watching opens by itself, not one from before.
+            guard let latest, isWatchingRun, latest.id != before?.id || latest.version != before?.version else { return }
+            open(latest)
         }
         .onAppear {
             bots.openBotID = bot.id
@@ -201,6 +212,7 @@ struct BotConversationView: View {
                 share: send,
                 clearData: { Task { await bots.browsers.clearData(for: bot.id) } }
             )
+        case .pages: BotPagesView(bot: bot, openPageID: $openPageID)
         case .runs: scroll { BotRunsView(bot: bot) }
         case .notes: scroll { BotNotesView(bot: bot) }
         case .about: scroll { BotAboutView(bot: bot, edit: edit) }
@@ -224,6 +236,11 @@ struct BotConversationView: View {
 
     private func toggle(_ tab: BotPanelTab) {
         withAnimation(.snappy(duration: 0.24)) { panel = panel == tab ? nil : tab }
+    }
+
+    private func open(_ page: BotPage) {
+        openPageID = page.id
+        withAnimation(.snappy(duration: 0.24)) { panel = .pages }
     }
 
     private func openInBrowser(_ url: URL) {
@@ -255,12 +272,19 @@ struct BotConversationView: View {
             ?? bot.status.lastRun.flatMap { $0.state.isActive ? $0 : nil }
     }
 
+    /// Whether something was just made here, rather than loaded from earlier.
+    private var isWatchingRun: Bool {
+        guard let page = bots.pages[bot.id]?.first else { return false }
+        return Date.now.timeIntervalSince1970 - page.updatedAt < Self.freshSeconds
+    }
+
     /// Keep the conversation current for as long as it is on screen.
     private func follow() async {
         while !Task.isCancelled {
             if appState.serverIsRunning {
                 try? await bots.refresh(using: appState.api)
                 try? await bots.refreshConversation(botID: bot.id, using: appState.api)
+                await bots.refreshWork(botID: bot.id, using: appState.api)
             }
             guard let run = activeRun else {
                 try? await Task.sleep(for: Self.idleRefresh)
@@ -316,6 +340,7 @@ struct BotConversationView: View {
         case "notes": panel = .notes
         case "about": panel = .about
         case "browser-empty": panel = .browser
+        case "page": open(UITestBotFixture.samplePage)
         case "browser-bot":
             if let url = BotBrowserAddress.url(from: "example.com/import-retries") { openInBrowser(url) }
             bots.browsers.browser(for: bot.id).beginBotAction("Reading the page")
@@ -346,6 +371,8 @@ private struct BotChatView: View {
     let change: ((inout BotDraft) -> Void) -> Void
     let edit: () -> Void
     let openModels: () -> Void
+    let openPage: (BotPage) -> Void
+    let openBot: (String) -> Void
 
     private var bots: BotsModel { appState.bots }
     private var messages: [BotMessage]? { bots.messages[bot.id] }
@@ -421,6 +448,7 @@ private struct BotChatView: View {
                     joinsBelow: entry.joinsBelow,
                     openLink: openLink
                 )
+                if message.role == .bot, let runID = message.runID { work(of: runID) }
             case let .activity(run):
                 BotRunActivity(run: run, steps: bots.details[run.id]?.steps) {
                     try? await bots.loadDetail(runID: run.id, using: appState.api)
@@ -428,6 +456,34 @@ private struct BotChatView: View {
             case let .problem(run):
                 BotProblemRow(run: run)
             }
+        }
+    }
+
+    /// What a run left behind: bots it made or changed, and pages.
+    @ViewBuilder
+    private func work(of runID: String) -> some View {
+        let changes = bots.changes.filter { $0.runID == runID }.reversed()
+        let pages = (bots.pages[bot.id] ?? []).filter { $0.runID == runID }
+        if !changes.isEmpty || !pages.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(Array(changes)) { change in
+                    BotChangeRow(
+                        change: change,
+                        open: bots.bot(id: change.botID).map { bot in { openBot(bot.id) } },
+                        undo: { undo(change) }
+                    )
+                }
+                ForEach(pages) { page in BotPageCard(page: page) { openPage(page) } }
+            }
+            .modifier(BotEntryInset())
+        }
+    }
+
+    private func undo(_ change: BotChange) {
+        Task {
+            await appState.performBotAction { try await ($0 as? any MachBoostBotCrewAPI)?.undoBotChange(id: change.id) }
+            await bots.refreshWork(botID: bot.id, using: appState.api)
+            try? await bots.refresh(using: appState.api)
         }
     }
 
@@ -445,14 +501,14 @@ private struct BotChatView: View {
 
     private var empty: some View {
         VStack(spacing: 16) {
-            BotFace(name: bot.name, size: 84)
+            BotFace(name: bot.name, size: 84, isMain: bot.lead == true)
             VStack(spacing: 6) {
-                Text("Talk to \(bot.name)")
+                Text(bot.lead == true ? "What can I get going for you?" : "Talk to \(bot.name)")
                     .font(.system(size: 22, weight: .semibold))
                     .kerning(-0.4)
                     .foregroundStyle(AppStyle.ink)
                     .multilineTextAlignment(.center)
-                Text(bot.instructions)
+                Text(bot.lead == true ? "Ask me anything. I can also set up other bots, hand them work, and tell you how it went." : bot.instructions)
                     .font(.system(size: 13))
                     .foregroundStyle(AppStyle.inkMuted)
                     .multilineTextAlignment(.center)
@@ -462,12 +518,20 @@ private struct BotChatView: View {
             HStack(spacing: 8) {
                 // Without a schedule, a bot is for talking to and its task means little.
                 if bot.schedule.kind != .manual { Button("Run its task now", action: runNow) }
-                Button("What can you do?") { Task { _ = await send("What can you help me with?") } }
+                ForEach(suggestions, id: \.self) { suggestion in
+                    Button(suggestion) { Task { _ = await send(suggestion) } }
+                }
             }
         }
         .padding(28)
         .frame(maxWidth: .infinity)
         .containerRelativeFrame(.vertical) { height, _ in max(320, height - Self.headerHeight - 40) }
+    }
+
+    private var suggestions: [String] {
+        bot.lead == true
+            ? ["What can you do?", "Which bots would help me?", "How are my bots doing?"]
+            : ["What can you do?"]
     }
 
     /// Shown before the first message only, so that it does not nag.
