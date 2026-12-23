@@ -3,7 +3,7 @@ import SwiftUI
 
 /// What can be open beside a bot's conversation.
 enum BotPanelTab: String, CaseIterable, Identifiable {
-    case browser, pages, runs, notes, about
+    case browser, pages, runs, memory, about
 
     var id: String { rawValue }
 
@@ -12,7 +12,7 @@ enum BotPanelTab: String, CaseIterable, Identifiable {
         case .browser: "Browser"
         case .pages: "Pages"
         case .runs: "Runs"
-        case .notes: "Notes"
+        case .memory: "Memory"
         case .about: "About"
         }
     }
@@ -22,7 +22,7 @@ enum BotPanelTab: String, CaseIterable, Identifiable {
         case .browser: "globe"
         case .pages: "chart.bar.doc.horizontal"
         case .runs: "clock.arrow.circlepath"
-        case .notes: "note.text"
+        case .memory: "brain"
         case .about: "slider.horizontal.3"
         }
     }
