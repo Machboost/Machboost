@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 from datetime import datetime
 import json
 from pathlib import Path
@@ -10,7 +11,7 @@ import re
 import sys
 import time
 from typing import Any, Callable, Optional, Sequence, TextIO
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 from .bots import ACTIVE_STATES, WEB_MODES, BotBudget
 from .client import MachBoostAPIError, MachBoostClient, ensure_server
@@ -69,7 +70,7 @@ def add_bot_commands(
     add.add_argument("--max-steps", type=int, help=f"Default {BotBudget().max_steps}.")
     _add_access_options(add)
 
-    change = command("set", _set, "Change a bot's teammates, web access, or notifications.")
+    change = command("set", _set, "Change a bot's teammates, web access, pictures, or notifications.")
     change.add_argument("bot", help="Bot name or ID.")
     _add_access_options(change)
     change.add_argument("--no-teammates", action="store_true", help="Remove every teammate.")
@@ -100,6 +101,15 @@ def add_bot_commands(
         default=None,
         help="Turn a read-only link on or off. It works for people who can reach this server.",
     )
+    action.add_argument("--delete", action="store_true")
+
+    images = command("images", _images, "List pictures that bots made.")
+    images.add_argument("bot", nargs="?", help="Bot name or ID.")
+    images.add_argument("--json", action="store_true")
+    image = command("image", _image, "Save or delete one picture.")
+    image.add_argument("image_id")
+    action = image.add_mutually_exclusive_group(required=True)
+    action.add_argument("--save", type=Path, metavar="FILE", help="Save as a PNG file.")
     action.add_argument("--delete", action="store_true")
 
     show = command("show", _show, "Show a bot's configuration, notes, and recent runs.")
@@ -155,6 +165,12 @@ def _add_access_options(parser: argparse.ArgumentParser) -> None:
         action=argparse.BooleanOptionalAction,
         default=None,
         help="Announce finished runs. Approvals are always announced.",
+    )
+    parser.add_argument(
+        "--images",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Let the bot make pictures. Needs an image model; see `machboost image`.",
     )
 
 
@@ -297,6 +313,8 @@ def _access(client: MachBoostClient, args: argparse.Namespace) -> dict[str, Any]
         changes["web"] = args.web
     if args.notify is not None:
         changes["notify"] = args.notify
+    if args.images is not None:
+        changes["images"] = args.images
     return changes
 
 
@@ -468,6 +486,35 @@ def _changes(client: MachBoostClient, args: argparse.Namespace, output: TextIO) 
 def _undo(client: MachBoostClient, args: argparse.Namespace, output: TextIO) -> int:
     change = client.post("/api/bots/changes/undo", {"change_id": args.change_id})["change"]
     print(f"undone: {change['action']} {printable(change['bot_name'])}", file=output)
+    return 0
+
+
+def _images(client: MachBoostClient, args: argparse.Namespace, output: TextIO) -> int:
+    query = f"?{urlencode({'bot_id': _find(client, args.bot)['id']})}" if args.bot else ""
+    images = client.get(f"/api/bots/images{query}")["images"]
+    if args.json:
+        return _print_json(images, output)
+    for image in images:
+        print(
+            f"{image['id']}  {_time(image['created_at'])}  {image['width']}x{image['height']}  "
+            f"{printable(image['prompt'][:80])}",
+            file=output,
+        )
+    if not images:
+        print("no pictures yet", file=output)
+    return 0
+
+
+def _image(client: MachBoostClient, args: argparse.Namespace, output: TextIO) -> int:
+    if args.delete:
+        client.post("/api/bots/images/delete", {"image_id": args.image_id})
+        print("deleted the picture", file=output)
+        return 0
+    png = client.get(f"/api/bots/images/{quote(args.image_id, safe='')}")["png"]
+    # Never replace a file someone may still need.
+    with args.save.expanduser().open("xb") as file:
+        file.write(base64.b64decode(png))
+    print(f"saved {args.save}", file=output)
     return 0
 
 

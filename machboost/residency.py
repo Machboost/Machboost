@@ -8,6 +8,7 @@ from pathlib import Path
 import threading
 from typing import Any, Iterable, Optional, Protocol, Sequence
 
+from .image_models import image_model_bytes
 from .models import cached_repo_path, ollama_model_bytes
 
 
@@ -62,7 +63,9 @@ class MemoryAwareResidency:
 
     def size_of(self, repositories: Iterable[str]) -> int:
         return sum(
-            _weight_bytes(cached_repo_path(name)) or ollama_model_bytes(name)
+            image_model_bytes(name)
+            or _weight_bytes(cached_repo_path(name))
+            or ollama_model_bytes(name)
             for name in repositories
         )
 

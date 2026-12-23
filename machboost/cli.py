@@ -29,6 +29,8 @@ from .agent_context import (
 )
 from .adapters.ollama import OllamaHTTPAdapter, OllamaHTTPError
 from .bot_cli import add_bot_commands, run_bot
+from .image_cli import add_image_command, print_image_models, run_image
+from .image_models import image_catalog_rows
 from .client import (
     MachBoostAPIError,
     MachBoostClient,
@@ -393,6 +395,7 @@ def model_list_data(
         "hidden_unsupported_count": count_hidden_unsupported(cache_paths, backend=backend)
         if not include_unsupported
         else 0,
+        "image_models": image_catalog_rows(),
         "aliases": alias_rows(),
         "examples": [
             {
@@ -657,6 +660,10 @@ def print_human_model_list(data: dict) -> None:
             print(f"  {model['backend']:<8} {model['name']} ({model['reason']})")
     elif data.get("hidden_unsupported_count", 0):
         print(f"unsupported cached repos: {data['hidden_unsupported_count']} hidden; use --all to show them")
+
+    if data.get("image_models"):
+        print("image models:")
+        print_image_models(data["image_models"], sys.stdout)
 
     print("short aliases:")
     for alias in data.get("aliases", ()):
@@ -3869,6 +3876,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     add_server_connection_arguments(remove_model, include_autostart=True)
 
+    add_image_command(subcommands, add_server_connection_arguments)
+
     ps = subcommands.add_parser("ps", help="List models currently loaded in MachBoost memory.")
     ps.add_argument("--json", action="store_true")
     add_server_connection_arguments(ps)
@@ -4328,6 +4337,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return run_skill(args)
     if args.command == "bot":
         return run_bot(args)
+    if args.command == "image":
+        return run_image(args)
     if args.command == "run":
         if args.direct and args.dev:
             print("machboost --dev requires the resident server; remove --direct", file=sys.stderr)

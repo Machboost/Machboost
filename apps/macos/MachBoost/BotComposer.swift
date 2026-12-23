@@ -102,6 +102,7 @@ struct BotComposerPill: View {
 
 /// Gives a bot a folder or web pages without leaving the conversation.
 struct BotAccessMenu<More: View>: View {
+    @Environment(AppState.self) private var appState
     let fileRoot: String?
     let web: BotWebAccess
     var tools = 0
@@ -115,6 +116,10 @@ struct BotAccessMenu<More: View>: View {
     /// Nil on servers whose bots cannot use Mac apps.
     var mac: BotMacAccess?
     var setMac: (BotMacAccess) -> Void = { _ in }
+    /// Nil on servers whose bots cannot make pictures.
+    var images: Bool?
+    var setImages: (Bool) -> Void = { _ in }
+    var openModels: () -> Void = {}
     @ViewBuilder let more: More
 
     var body: some View {
@@ -142,7 +147,10 @@ struct BotAccessMenu<More: View>: View {
     }
 
     private var summary: String {
-        BotFormat.access(fileRoot: fileRoot, web: web, tools: tools, teammates: teammates, browser: browser ?? .off, mac: mac ?? .off)
+        BotFormat.access(
+            fileRoot: fileRoot, web: web, tools: tools, teammates: teammates,
+            browser: browser ?? .off, mac: mac ?? .off, images: images == true
+        )
     }
 
     private var chips: [(text: String, symbol: String, help: String)] {
@@ -157,6 +165,7 @@ struct BotAccessMenu<More: View>: View {
             chips.append(("Mac", "cursorarrow.rays", mac == .act ? "Uses its Mac apps by itself" : "Uses Mac apps, and asks before it acts"))
         }
         if web != .off { chips.append(("Web", "globe", BotFormat.web(web))) }
+        if images == true { chips.append(("Pictures", "photo", "Can make pictures")) }
         if tools > 0 { chips.append(("\(tools)", "puzzlepiece.extension", BotFormat.count(tools, "connected tool"))) }
         if teammates > 0 { chips.append(("\(teammates) ", "person.2", BotFormat.count(teammates, "teammate"))) }
         return chips
@@ -205,6 +214,15 @@ struct BotAccessMenu<More: View>: View {
                 }
                 .pickerStyle(.inline)
                 .labelsHidden()
+            }
+            if let images {
+                Section("Pictures") {
+                    // Without a model it could only be turned off again.
+                    if appState.canMakeImages || images {
+                        Toggle("Can make pictures", isOn: Binding(get: { images }, set: setImages))
+                    }
+                    if !appState.canMakeImages { Button("Get an image model…", action: openModels) }
+                }
             }
             more
         } label: {

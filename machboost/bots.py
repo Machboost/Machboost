@@ -377,6 +377,7 @@ class BotConfig:
     thinking: str = "off"
     notify: bool = True
     pages: bool = True
+    images: bool = False
     budget: BotBudget = field(default_factory=BotBudget)
     created_at: float = 0.0
     updated_at: float = 0.0
@@ -401,6 +402,7 @@ class BotConfig:
         _choice(self.thinking, "thinking", THINKING_LEVELS)
         _boolean(self.notify, "notify")
         _boolean(self.pages, "pages")
+        _boolean(self.images, "images")
         if len({(grant.server_id, grant.tool) for grant in self.grants}) != len(self.grants):
             raise ValueError("each tool can be granted only once")
 
@@ -2927,6 +2929,10 @@ class BotService:
                 raise BotNotFound("bot was not found")
         for bridge in self._bridges():
             bridge.forget(bot_id)
+        for tools in self.run_tools:
+            forget = getattr(tools, "forget", None)
+            if forget is not None:
+                forget(bot_id)
 
     def run_now(self, bot_id: str) -> BotRun:
         run = self.store.enqueue(bot_id, trigger="manual", now=self.wall_clock())
