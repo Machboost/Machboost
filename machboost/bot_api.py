@@ -2,11 +2,22 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, Optional
 
 from .bot_browser import BrowserBridge
 from .bot_crew import CrewTools, SQLiteChangeLog, ensure_lead
+from .bot_memory import (
+    CHATS,
+    TYPED,
+    BotMemories,
+    MemoryLimits,
+    ModelSorter,
+    RuntimeEmbedder,
+    SQLiteMemoryStore,
+    is_loaded,
+)
 from .bot_pages import (
     SHARE_HEADERS,
     SHARE_PATH,
@@ -18,6 +29,7 @@ from .bots import (
     BotError,
     BotNotFound,
     BotService,
+    BotSettings,
     GrantedBotTools,
     IdleInferenceGate,
     RuntimeBotModel,
@@ -37,9 +49,10 @@ def local_bot_service(
     """Build the service for a resident server. Nothing runs until start()."""
     store = SQLiteBotStore(path)
     browser = BrowserBridge(store.settings)
+    model = RuntimeBotModel(runtime, store.settings, models=models, teams=teams)
     service = BotService(
         store,
-        RuntimeBotModel(runtime, store.settings, models=models, teams=teams),
+        model,
         GrantedBotTools(store, connectors, browser=browser),
         IdleInferenceGate(interactive_activity(runtime), store.settings),
         browser=browser,
@@ -49,7 +62,30 @@ def local_bot_service(
         CrewTools(service, SQLiteChangeLog(store.path), pages=pages, models=installed_models),
         PageTools(pages),
     )
+    service.memory = _local_memory(service, model, runtime)
+    service.run_tools += (service.memory,)
     return service
+
+
+def _local_memory(service: BotService, model: RuntimeBotModel, runtime: Any) -> BotMemories:
+    store, limits = service.store, MemoryLimits()
+    chatting = interactive_activity(runtime)
+
+    def patience() -> BotSettings:
+        # Sorting always waits for a quiet moment, whatever bots are allowed to do.
+        return replace(
+            store.settings(), inference_policy="idle", idle_grace_seconds=limits.quiet_seconds
+        )
+
+    return BotMemories(
+        SQLiteMemoryStore(store.path, limits=limits),
+        ModelSorter(model, limits),
+        IdleInferenceGate(lambda: chatting() or service.working, patience),
+        bots=store,
+        loaded=lambda name: is_loaded(runtime, model._resolve(name)[0]),
+        embedder=RuntimeEmbedder(runtime, lambda: store.settings().memory_model),
+        limits=limits,
+    )
 
 
 def installed_models() -> list[str]:
@@ -97,6 +133,7 @@ class BotEndpoints:
             f"{BOT_PATH}/runs": self._runs,
             f"{BOT_PATH}/approvals": self._approvals,
             f"{BOT_PATH}/notes": self._notes,
+            f"{BOT_PATH}/memory": self._memories,
             f"{BOT_PATH}/messages": self._messages,
             f"{BOT_PATH}/events": self._events,
             f"{BOT_PATH}/pages": self._pages,
@@ -125,6 +162,12 @@ class BotEndpoints:
             f"{BOT_PATH}/messages/clear": self._clear_messages,
             f"{BOT_PATH}/notes": self._save_note,
             f"{BOT_PATH}/notes/delete": self._delete_note,
+            f"{BOT_PATH}/memory": self._save_memory,
+            f"{BOT_PATH}/memory/delete": self._delete_memory,
+            f"{BOT_PATH}/memory/forget": self._forget,
+            f"{BOT_PATH}/memory/heard": self._hear,
+            # Changes nothing, but what someone wrote does not belong in an address.
+            f"{BOT_PATH}/memory/recall": self._recall,
             f"{BOT_PATH}/settings": self._settings,
             f"{BOT_PATH}/lead": self._lead,
             f"{BOT_PATH}/changes/undo": self._undo,
@@ -221,7 +264,8 @@ class BotEndpoints:
         return _ok("bot-message", 202, message=message.to_dict(), run=run.to_dict())
 
     def _clear_messages(self, payload: dict[str, Any]) -> Response:
-        self.service.clear_messages(_text(payload, "bot_id"))
+        forget = _optional_boolean(payload, "forget") or False
+        self.service.clear_messages(_text(payload, "bot_id"), forget=forget)
         return _ok("bot-messages-cleared", status="success")
 
     def _save_note(self, payload: dict[str, Any]) -> Response:
@@ -236,6 +280,78 @@ class BotEndpoints:
         note_id = _text(payload, "note_id")
         self.service.delete_note(note_id)
         return _ok("bot-note-deleted", note_id=note_id, removed=True)
+
+    def _memories(self, query: dict[str, list[str]]) -> Response:
+        bot_id = self._owner(_query_text(query, "bot_id"))
+        store = self._part(BotMemories).store
+        return _ok(
+            "bot-memories",
+            # Chats ask for reminders themselves, so theirs is switched where they are.
+            enabled=bot_id is None or self.service.store.get(bot_id).memory,
+            memories=[memory.to_dict() for memory in store.list(bot_id)],
+            waiting=len(store.heard(bot_id)),
+        )
+
+    def _save_memory(self, payload: dict[str, Any]) -> Response:
+        """Add a memory, or change the one whose ID is given."""
+        memories = self._part(BotMemories)
+        store, now = memories.store, memories.wall_clock()
+        shared = _optional_boolean(payload, "shared")
+        if payload.get("memory_id"):
+            memory = store.edit(
+                _text(payload, "memory_id"),
+                content=_text(payload, "content") if "content" in payload else None,
+                shared=shared,
+                current=_optional_boolean(payload, "current"),
+                now=now,
+            )
+            return _ok("bot-memory", memory=memory.to_dict())
+        memory = store.add(
+            self._owner(_text(payload, "bot_id")),
+            _text(payload, "content"),
+            source=TYPED,
+            shared=bool(shared),
+            now=now,
+        )
+        return _ok("bot-memory", 201, memory=memory.to_dict())
+
+    def _delete_memory(self, payload: dict[str, Any]) -> Response:
+        memory_id = _text(payload, "memory_id")
+        if not self._part(BotMemories).store.delete(memory_id):
+            raise BotNotFound("memory was not found")
+        return _ok("bot-memory-deleted", memory_id=memory_id, removed=True)
+
+    def _forget(self, payload: dict[str, Any]) -> Response:
+        bot_id = self._owner(_text(payload, "bot_id"))
+        return _ok(
+            "bot-memory-forgotten",
+            bot_id=payload["bot_id"],
+            forgotten=self._part(BotMemories).store.forget(bot_id),
+        )
+
+    def _hear(self, payload: dict[str, Any]) -> Response:
+        """Take note of what the owner wrote in a chat. Bots hear their messages directly."""
+        memories = self._part(BotMemories)
+        text = _text(payload, "content")
+        if len(text) > self.service.store.settings().max_message_chars:
+            # Something this long was pasted, so there is nothing of theirs to keep.
+            return _ok("bot-memory-heard", heard=False)
+        heard = memories.listen(
+            None, text, model=_text(payload, "model"), now=memories.wall_clock()
+        )
+        return _ok("bot-memory-heard", heard=heard)
+
+    def _recall(self, payload: dict[str, Any]) -> Response:
+        limit = self.service.store.settings().max_message_chars
+        reminder = self._part(BotMemories).recall_for_chats(_text(payload, "content")[:limit])
+        return _ok("bot-memory-recall", reminder=reminder)
+
+    def _owner(self, bot_id: str) -> Optional[str]:
+        if bot_id == CHATS:
+            return None
+        if self.service.store.get(bot_id) is None:
+            raise BotNotFound("bot was not found")
+        return bot_id
 
     def _settings(self, payload: dict[str, Any]) -> Response:
         return _ok("bot-settings", settings=self.service.update_settings(payload).to_dict())
@@ -344,6 +460,13 @@ def _text(payload: dict[str, Any], name: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"missing required field: {name}")
     return value.strip()
+
+
+def _optional_boolean(payload: dict[str, Any], name: str) -> Optional[bool]:
+    value = payload.get(name)
+    if value is not None and not isinstance(value, bool):
+        raise ValueError(f"{name} must be true or false")
+    return value
 
 
 def _texts(payload: dict[str, Any], name: str) -> list[str]:
