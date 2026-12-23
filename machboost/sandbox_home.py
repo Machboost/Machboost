@@ -165,6 +165,8 @@ class CommandHome:
             "NO_PROXY": "localhost,127.0.0.1,::1", "no_proxy": "localhost,127.0.0.1,::1",
             "NODE_USE_ENV_PROXY": "1",
             "GOPROXY": f"{proxy}{GO_PATH.rstrip('/')}",
+            # Go otherwise makes its cache read only, and nothing could clear it later.
+            "GOFLAGS": "-modcacherw",
             "GIT_CONFIG_GLOBAL": str(self.git_settings),
             "GIT_TERMINAL_PROMPT": "0",
         })
