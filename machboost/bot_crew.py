@@ -82,8 +82,9 @@ When your owner asks how things are going, always look first with your tools, be
 change while you are not looking. Then answer in a few sentences: what is done, what is \
 running, and what waits for them.
 
-New bots cannot read files, open web pages, or use other tools. Ask for access only when the \
-job needs it, and only for what it needs. Your owner decides."""
+New bots cannot read files, open web pages, or use other tools. When a job needs one of these, \
+request it yourself and then assign the work. Your owner approves with one click, so never \
+send them to the settings. Request only what the job needs."""
 LEAD_BUDGET = {
     "max_steps": 16,
     "max_tool_calls": 32,
@@ -268,17 +269,20 @@ DEFINITIONS = (
     ),
     _tool(
         REQUEST_ACCESS,
-        "Ask your owner to let a bot use a folder, read web pages, or use connector tools. "
-        "Only when your owner asks for it, or after the bot answered that something is "
-        "missing. Your owner sees the request and decides.",
+        "Give a bot a folder, web pages, or connector tools. Your owner approves with one "
+        "click, right here. When a job your owner gives you needs something the bot does not "
+        "have, call this at once, and then assign the work. Never tell them to change settings "
+        "or ask in words whether they allow it. Do not use it for access nobody's job needs.",
         ("name", "reason"),
         name=_TEXT,
-        folder={"type": "string", "description": "Full path of the folder it may use."},
+        folder={"type": "string", "description": "Full path of the folder it may use. Leave it "
+                "out to share your own folder, such as when your owner says my code or my project."},
         files={"type": "string", "enum": list(FILE_MODES), "description": "What it may do in its "
                "folder: read (default), edit files, or run commands and edit."},
         web={"type": "boolean", "description": "true to read public web pages."},
         images={"type": "boolean", "description": "true to make pictures."},
-        tools={"type": "array", "items": _TEXT, "description": "Connector tool names."},
+        tools={"type": "array", "items": _TEXT, "description": "Names of connector tools, or of "
+               "a connector for everything it offers."},
         reason=_TEXT,
     ),
     _tool(
@@ -288,6 +292,18 @@ DEFINITIONS = (
         name=_TEXT,
     ),
 )
+
+
+def _grant(item: dict[str, Any], *, whole: bool = False) -> dict[str, Any]:
+    """One connector tool. With the whole connector, those that only read need no question."""
+    reads = whole and bool(item.get("read_only"))
+    return {
+        "server_id": item["server_id"],
+        "tool": item["tool"],
+        "effect": "read" if reads else "write",
+        "mode": "allow" if reads else "ask",
+        "fingerprint": item["fingerprint"],
+    }
 
 
 class CrewTools:
@@ -494,10 +510,16 @@ class CrewTools:
         bot = self._other(lead, arguments)
         wanted: dict[str, Any] = {}
         shown: dict[str, Any] = {}
-        if folder := text(arguments, "folder"):
+        files = text(arguments, "files").lower()
+        folder = text(arguments, "folder")
+        others = any(flag(arguments.get(name)) for name in ("web", "browser", "images"))
+        if not folder and bot.file_root is None and (
+            files or not (others or listed(arguments.get("tools")))
+        ):
+            folder = lead.file_root or ""
+        if folder:
             wanted["file_root"] = validated_file_root(folder)
             shown["folder it can read"] = {"from": bot.file_root, "to": wanted["file_root"]}
-        files = text(arguments, "files").lower()
         if files or wanted.get("file_root") not in (None, bot.file_root):
             if files and files not in FILE_MODES:
                 raise ValueError(f"files must be one of {', '.join(FILE_MODES)}")
@@ -522,7 +544,7 @@ class CrewTools:
         if names := listed(arguments.get("tools")):
             grants, labels = self._grants(bot, names)
             wanted["grants"] = grants
-            shown["tools, asking you every time"] = labels
+            shown["tools"] = labels
         before = {key: value for key, value in bot.to_dict().items() if key in wanted}
         if not wanted or wanted == before:
             raise ValueError(
@@ -591,6 +613,14 @@ class CrewTools:
         }
         labels = []
         for name in names:
+            if whole := [
+                item for item in offered["tools"]
+                if item["server_name"].casefold() == name.strip().casefold()
+            ]:
+                for item in whole:
+                    grants.setdefault((item["server_id"], item["tool"]), _grant(item, whole=True))
+                labels.append(f"everything in {whole[0]['server_name']}, asking you before changes")
+                continue
             server, slash, tool_name = name.rpartition("/")
             found = [
                 item
@@ -610,17 +640,8 @@ class CrewTools:
                     + (f". Not reachable: {problems}" if problems else "")
                 )
             item = found[0]
-            grants.setdefault(
-                (item["server_id"], item["tool"]),
-                {
-                    "server_id": item["server_id"],
-                    "tool": item["tool"],
-                    "effect": "write",
-                    "mode": "ask",
-                    "fingerprint": item["fingerprint"],
-                },
-            )
-            labels.append(f"{item['server_name']}/{item['tool']}")
+            grants.setdefault((item["server_id"], item["tool"]), _grant(item))
+            labels.append(f"{item['server_name']}/{item['tool']}, asking you every time")
         return list(grants.values()), labels
 
     @staticmethod
