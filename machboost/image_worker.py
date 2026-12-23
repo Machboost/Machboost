@@ -7,12 +7,14 @@ Reads one JSON object per line and answers the same way. It is started by
 from __future__ import annotations
 
 import base64
+import ctypes
 from io import BytesIO
 import json
 import os
+import signal
 import sys
 import threading
-from typing import Any, Callable, TextIO
+from typing import Any, Callable, Iterable, TextIO
 
 from .image_rules import ImageRefused, MeaningRules, check
 
@@ -20,6 +22,25 @@ SOFTWARE = "MachBoost"
 # How the IPTC names pictures made entirely by a trained model.
 SOURCE_TYPE = "http://cv.iptc.org/newscodes/digitalsourcetype/trainedAlgorithmicMedia"
 CACHE_LIMIT_BYTES = 1_000_000_000
+
+
+# How native code ends a process, such as when the graphics memory runs out.
+CRASHES = (
+    signal.SIGABRT, signal.SIGBUS, signal.SIGFPE, signal.SIGILL, signal.SIGSEGV, signal.SIGTRAP,
+)
+
+
+def exit_quietly_on(signals: Iterable[int]) -> None:
+    """Exit instead of crashing, so that macOS shows no dialog. The server explains it.
+
+    The handler is the C function itself, because Python's own would never get to run.
+    """
+    library = ctypes.CDLL(None)
+    library.signal.argtypes = (ctypes.c_int, ctypes.c_void_p)
+    library.signal.restype = ctypes.c_void_p
+    leave = ctypes.cast(library._exit, ctypes.c_void_p)
+    for number in signals:
+        library.signal(number, leave)
 
 
 class Stopped(Exception):
@@ -173,6 +194,7 @@ class Worker:
 
 
 def main() -> None:
+    exit_quietly_on(CRASHES)
     # Libraries print to standard output, which would break the conversation on it.
     answers = os.fdopen(os.dup(1), "w", encoding="utf-8")
     os.dup2(2, 1)
