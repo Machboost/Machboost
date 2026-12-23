@@ -174,6 +174,10 @@ final class UITestMachBoostAPI: MachBoostAPIProtocol, @unchecked Sendable {
                         response.startIndex,
                         offsetBy: max(1, response.count / 2)
                     )
+                    if request.messages.last?.content == "Stream a long reply" {
+                        try await self.streamLongReply(request, continuation: continuation)
+                        return
+                    }
                     let isCancellationFixture = request.messages.last?.content
                         == "Stop this fixture response"
                     try await Task.sleep(
@@ -551,6 +555,21 @@ final class UITestMachBoostAPI: MachBoostAPIProtocol, @unchecked Sendable {
                 sourceRepository: "meta-models/Muse-Glimmer-30B"
             ),
         ]
+    }
+
+    /// Arrives in small pieces for a few seconds, as a real model's reply does.
+    private func streamLongReply(
+        _ request: ChatRequest,
+        continuation: AsyncThrowingStream<ChatEvent, Error>.Continuation
+    ) async throws {
+        for line in 1 ... 60 {
+            for piece in ["Line ", "\(line)", " of a long reply.\n\n"] {
+                continuation.yield(chatEvent(requestID: request.requestID, content: piece, done: false))
+                try await Task.sleep(for: .milliseconds(25))
+            }
+        }
+        continuation.yield(chatEvent(requestID: request.requestID, content: "", done: true))
+        continuation.finish()
     }
 
     private func fixtureResponse(
