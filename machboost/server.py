@@ -2196,6 +2196,7 @@ class MachBoostHTTPServer(ThreadingHTTPServer):
             connectors=self.mcp_connectors,
             models=self.model_store,
             teams=self.team_store,
+            own_ports=[self.server_address[1]],
         )
         self._reaper_stop = threading.Event()
         self._reaper = threading.Thread(
