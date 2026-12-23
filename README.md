@@ -323,7 +323,7 @@ machboost bot approvals
 ```
 
 Bots run while MachBoost is running and the computer is awake; missed times
-collapse into one run. A new bot can only save short notes. `--folder` adds
+collapse into one run. A new bot can only remember things. `--folder` adds
 read-only access to one folder. Connector tools are granted one at a time:
 `--ask CONNECTOR/TOOL` waits for your approval of the exact call every time, and
 `--allow-read CONNECTOR/TOOL` runs without asking. A grant stops working if the
@@ -362,6 +362,27 @@ New bots start without access. The main bot can only ask you to let a bot read a
 folder, read web pages, or use a connector tool, and you see exactly what is granted.
 After it has read text from a bot with access, creating and changing bots needs your
 approval too, because that text might be trying to steer it.
+
+Bots remember useful things you tell them, such as names, plans, and how you like your
+answers, and are reminded of what fits when you write to them weeks later:
+
+```sh
+machboost bot memory "Project brief"
+machboost bot memory "Project brief" --add "Release day is Friday"
+machboost bot memory "Project brief" --delete MEMORY_ID
+machboost bot memory "Project brief" --forget-everything
+machboost bot set "Project brief" --no-memory
+```
+
+A memory is a line you wrote, word for word, with its date; when something changes, the
+older line is marked instead of lost. The bot's own model sorts your messages after it has
+answered, once nobody is using a model, and only while it is loaded. Text from pages, files,
+tools, and other bots is never kept as something you said, and neither is text that looks
+pasted. Lines that look like they hold a password, key, card number, or code are not kept.
+These checks can miss, so look through the memory now and then. Notes a bot saves during a
+run are kept apart, because they may repeat text it has read. Each bot's memory is its own
+unless you share a line with `--share`. Clearing a conversation keeps the memory; deleting
+the bot deletes both. In the app, chats can have a memory too: turn it on in **Settings**.
 
 Bots can also make interactive pages and dashboards. Pages work offline and cannot
 load anything, reach MachBoost, or store data:
