@@ -52,8 +52,8 @@ struct BotEditor: View {
         .task {
             if draft.model.isEmpty { draft.model = appState.defaultBotModel ?? "" }
             offerNewerSettings()
-            await loadTools()
         }
+        .task(id: hasConnectors) { await loadTools() }
     }
 
     private var header: some View {
