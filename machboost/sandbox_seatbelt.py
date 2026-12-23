@@ -39,6 +39,7 @@ from .sandbox_grants import state_home
 from .sandbox_home import CommandHome, foreign_ports, login_environment
 from .sandbox_policy import DEFAULT_SITES, NONE, SECRET_NAMES, Policy, build_policy, git_control, git_link, is_within
 from .sandbox_proxy import SiteProxy
+from .workspace import default_workspace_home
 
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 # Ports of MachBoost itself. They stay closed even while nothing listens on them, so that
@@ -263,7 +264,11 @@ class Seatbelt:
     @staticmethod
     def _own_folders() -> tuple[Path, ...]:
         home = Path.home()
-        return (state_home(), home / ".machboost", home / "Library/Application Support/MachBoost")
+        return (
+            state_home(), home / ".machboost", home / "Library/Application Support/MachBoost",
+            # Bots, chats, and team keys are kept next to the workspaces.
+            default_workspace_home().parent,
+        )
 
     def close(self) -> None:
         with self._lock:
@@ -307,7 +312,7 @@ class Seatbelt:
             if target.startswith("/"):
                 return Blocked(Access(PROGRAM, target), "it belongs to another program", allowable=False)
             return Blocked(Access(PROGRAM, "a direct connection"), DIRECT_REASON, allowable=False)
-        if not target.startswith("/") or target.startswith("/dev/") or os.path.basename(target).startswith(NOISE):
+        if not target.startswith("/") or target.startswith("/dev/") or NOISE.search(target):
             return None
         if action.startswith("file-write"):
             return self._item(policy, Access(WRITE, target))
@@ -355,7 +360,10 @@ class Seatbelt:
 
 
 # Programs look for these everywhere and do well without them.
-NOISE = (".DS_Store", ".CFUserTextEncoding", ".localized", ".GlobalPreferences")
+NOISE = re.compile(
+    r"/(\.DS_Store|\.CFUserTextEncoding|\.localized|\.GlobalPreferences[^/]*)$"
+    r"|/Library/Preferences/com\.apple\.|^/private/var/folders/.+/C/com\.apple\."
+)
 
 
 def merged(found: Iterable[Blocked], policy: Policy) -> list[Blocked]:
