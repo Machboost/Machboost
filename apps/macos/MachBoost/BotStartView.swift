@@ -22,14 +22,14 @@ struct BotStartView: View {
     var body: some View {
         VStack(spacing: 0) {
             ScrollView {
-                VStack(spacing: 26) {
+                VStack(spacing: 34) {
                     heading
                     starters
                 }
-                .padding(.horizontal, 28)
-                .padding(.vertical, 40)
-                .frame(maxWidth: 720)
+                .padding(28)
+                .frame(maxWidth: 680)
                 .frame(maxWidth: .infinity)
+                .containerRelativeFrame(.vertical) { height, _ in max(440, height) }
             }
             if model.isEmpty {
                 modelNotice
@@ -44,14 +44,14 @@ struct BotStartView: View {
                 submit: startByWriting
             ) {
                 BotAccessMenu(
-                    summary: BotFormat.access(fileRoot: fileRoot, web: web),
-                    isRisky: fileRoot != nil && web != .off,
                     fileRoot: fileRoot,
                     web: web,
+                    isRisky: fileRoot != nil && web != .off,
                     setFileRoot: { fileRoot = $0 },
                     setWeb: { web = $0 }
                 ) {}
-                modelMenu
+            } trailing: {
+                BotModelButton(selection: model, select: { model = $0 }, openModels: openModels)
             }
         }
         .background(AppStyle.canvas)
@@ -62,59 +62,48 @@ struct BotStartView: View {
     }
 
     private var heading: some View {
-        VStack(spacing: 12) {
-            AppIconTile(symbol: "sparkles")
-            Text("New bot")
-                .font(AppStyle.display(30))
-                .kerning(-0.8)
+        VStack(spacing: 14) {
+            // The face follows the name, so naming a bot is also picking its look.
+            BotFace(name: typedName.isEmpty ? BotStarter.defaultName : typedName, size: 96)
+                .animation(.snappy(duration: 0.25), value: typedName)
+            TextField("Name your bot", text: $name)
+                .textFieldStyle(.plain)
+                .font(.system(size: 26, weight: .semibold))
+                .multilineTextAlignment(.center)
                 .foregroundStyle(AppStyle.ink)
-                .accessibilityAddTraits(.isHeader)
-            Text("Just write to it below. Unlike a chat, a bot stays around: it keeps one ongoing conversation, can use the access you give it, and can run on a schedule.")
+                .frame(maxWidth: 420)
+                .onSubmit { composerIsFocused = true }
+                .accessibilityIdentifier("new-bot-name")
+            Text("Say hi below and it starts. The name is optional.")
                 .font(.system(size: 13))
                 .foregroundStyle(AppStyle.inkMuted)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: 440)
-            TextField("Name it (optional)", text: $name)
-                .textFieldStyle(AppTextFieldStyle())
-                .frame(width: 240)
-                .padding(.top, 4)
-                .accessibilityIdentifier("new-bot-name")
         }
     }
 
     private var starters: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            AppSectionLabel("Or start with one of these")
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 200), spacing: 10, alignment: .top)], spacing: 10) {
-                ForEach(BotStarter.all) { starter in
-                    Button { start(starter) } label: {
-                        HStack(alignment: .top, spacing: 10) {
-                            Image(systemName: starter.symbol)
-                                .font(.system(size: 13, weight: .medium))
-                                .foregroundStyle(AppStyle.accent)
-                                .frame(width: 20, height: 18)
-                                .accessibilityHidden(true)
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(starter.name)
-                                    .font(.system(size: 13, weight: .medium))
-                                    .foregroundStyle(AppStyle.ink)
-                                Text(starter.summary)
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(AppStyle.inkMuted)
-                                    .multilineTextAlignment(.leading)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                            Spacer(minLength: 0)
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: 12, alignment: .top)], spacing: 12) {
+            ForEach(BotStarter.all) { starter in
+                Button { start(starter) } label: {
+                    VStack(alignment: .leading, spacing: 10) {
+                        BotFace(name: starter.name, size: 34)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(starter.name)
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(AppStyle.ink)
+                            Text(starter.summary)
+                                .font(.system(size: 12))
+                                .foregroundStyle(AppStyle.inkMuted)
+                                .multilineTextAlignment(.leading)
+                                .lineLimit(2, reservesSpace: true)
                         }
-                        .frame(maxWidth: .infinity, minHeight: 52, alignment: .topLeading)
-                        .appCard(padding: 12)
-                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
-                    .disabled(model.isEmpty || isWorking)
-                    .accessibilityLabel("Start \(starter.name)")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(14)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(BotStarterButtonStyle())
+                .disabled(model.isEmpty || isWorking)
+                .accessibilityLabel("Start \(starter.name)")
             }
         }
     }
@@ -131,29 +120,11 @@ struct BotStartView: View {
         .modifier(BotComposerNotice())
     }
 
-    private var modelMenu: some View {
-        Menu {
-            Picker("Model", selection: $model) {
-                ForEach(appState.botModels) { Text($0.displayName).tag($0.name) }
-            }
-            .pickerStyle(.inline)
-            .labelsHidden()
-        } label: {
-            BotComposerLabel(selectedModel?.displayName ?? "No model", symbol: "cpu")
-        }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .disabled(appState.botModels.isEmpty)
-        .accessibilityLabel("Model")
-        .accessibilityIdentifier("new-bot-model")
-    }
-
     private var selectedModel: CatalogModel? {
         appState.botModels.first { $0.name == model }
     }
 
+    private var typedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var trimmedText: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var canStart: Bool {
         !trimmedText.isEmpty && !model.isEmpty && !isWorking && appState.serverIsRunning
@@ -173,9 +144,8 @@ struct BotStartView: View {
     }
 
     private func create(name suggestion: String, instructions: String, message: String) {
-        let typed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let draft = BotDraft(
-            name: typed.isEmpty ? unusedName(suggestion.isEmpty ? BotStarter.defaultName : suggestion) : typed,
+            name: typedName.isEmpty ? unusedName(suggestion.isEmpty ? BotStarter.defaultName : suggestion) : typedName,
             instructions: instructions,
             model: model,
             fileRoot: fileRoot,
@@ -206,6 +176,26 @@ struct BotStartView: View {
         let taken = Set((bots.overview?.bots ?? []).map(\.name))
         guard taken.contains(base) else { return base }
         return (2...).lazy.map { "\(base) \($0)" }.first { !taken.contains($0) } ?? base
+    }
+}
+
+private struct BotStarterButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View { Card(configuration: configuration) }
+
+    private struct Card: View {
+        let configuration: ButtonStyle.Configuration
+        @State private var isHovered = false
+
+        var body: some View {
+            configuration.label
+                .background(
+                    isHovered ? AppStyle.hover : AppStyle.inset,
+                    in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+                )
+                .offset(y: isHovered && !configuration.isPressed ? -2 : 0)
+                .onHover { isHovered = $0 }
+                .animation(.snappy(duration: 0.18), value: isHovered)
+        }
     }
 }
 
