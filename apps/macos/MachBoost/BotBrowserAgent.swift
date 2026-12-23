@@ -416,7 +416,8 @@ extension BotRisk {
     static func browser(_ draft: BotDraft, teammates: [BotSummary] = []) -> String? {
         guard let browser = draft.browser, browser != .off else { return nil }
         let base = browser == .act
-            ? "It can press buttons and send forms on sites you sign in to, without asking. "
+            ? "It can press buttons and send forms on sites you sign in to, without asking. A misleading page can "
+                + "get it to give away what you told it. "
             : ""
         if draft.fileRoot != nil {
             return base + "A page can contain hidden instructions that get this bot to put text from your files "
