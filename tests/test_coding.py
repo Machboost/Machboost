@@ -409,6 +409,20 @@ class CodingWorkspaceTests(unittest.TestCase):
         )
         self.assertEqual((result.status, asked), ("error", []))
 
+    def test_an_edit_that_breaks_the_syntax_says_so(self):
+        workspace = self.workspace()
+        broken = workspace.execute(call("replace_in_file", {
+            "path": "src/app.py", "old_text": "    return 'hello'", "new_text": "return 'hello'",
+        }))
+        self.assertEqual(broken.status, "done")
+        self.assertIn("syntax error on line 2", broken.content)
+        self.assertIn("return 'hello'", broken.content)
+        for name, content, problem in (
+            ("a.json", "{'a': 1}", True), ("a.json5", "{'a': 1}", False), ("b.py", "x = '\\d'\n", False),
+        ):
+            result = workspace.execute(call("write_file", {"path": name, "content": content}))
+            self.assertEqual("syntax error" in result.content, problem, result.content)
+
     # MARK: Finding files
 
     def test_files_are_found_by_name(self):
