@@ -834,17 +834,22 @@ public struct ChatRequest: Encodable, Sendable {
         public var maxTokens: Int
         public var temperature: Double
         public var affinityKey: String?
+        /// Whether the last message is sent differently next time, so that the server
+        /// keeps what comes before it ready.
+        public var temporaryLastMessage: Bool?
 
-        public init(maxTokens: Int, temperature: Double, affinityKey: String?) {
+        public init(maxTokens: Int, temperature: Double, affinityKey: String?, temporaryLastMessage: Bool? = nil) {
             self.maxTokens = maxTokens
             self.temperature = temperature
             self.affinityKey = affinityKey
+            self.temporaryLastMessage = temporaryLastMessage
         }
 
         enum CodingKeys: String, CodingKey {
             case maxTokens = "num_predict"
             case temperature
             case affinityKey = "affinity_key"
+            case temporaryLastMessage = "temporary_last_message"
         }
     }
 
