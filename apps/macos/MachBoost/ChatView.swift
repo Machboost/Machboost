@@ -1852,12 +1852,15 @@ struct ChatView: View {
                 try Task.checkCancellation()
                 var coding: CodingTools?
                 if let codingWorkspace { coding = try await openCodingTools(codingWorkspace) }
-                let messages = try requestMessages(
+                var messages = try requestMessages(
                     currentUser: user,
                     excluding: assistant,
                     images: images,
                     codingPrompt: coding?.toolbox.prompt(for: permissionMode)
                 )
+                // What is remembered never leaves for a paid API or another person's server.
+                let usesMemory = appState.inferenceMode == .local && routeMode == .localOnly && coding == nil
+                if usesMemory { messages = await ChatMemory.reminded(messages, about: text, using: appState.api) }
                 try await runGenerationLoop(
                     requestPrefix: requestPrefix,
                     messages: messages,
@@ -1866,6 +1869,7 @@ struct ChatView: View {
                 )
                 replyCompleted = true
                 try? modelContext.save()
+                if usesMemory { await ChatMemory.remember(text, model: conversation.model, using: appState.api) }
                 if autoSummarize {
                     try await compactContextIfNeeded(force: false)
                 }
