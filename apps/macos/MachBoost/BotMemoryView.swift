@@ -98,6 +98,7 @@ struct BotMemoryView: View {
             isAdding = true
             addFocused = true
         } label: { Label("Add", systemImage: "plus") }
+        .buttonStyle(.appSecondary)
         .disabled(isAdding)
         .accessibilityIdentifier("bot-memory-add")
     }
