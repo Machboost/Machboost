@@ -378,6 +378,38 @@ off for good.
 
 Inside chat, `Ctrl-C` stops only the current reply and `Ctrl-D` unloads the current model and exits. `/bye` exits while preserving the five-minute idle window. Use `--keep-alive forever` only when indefinite residency is intentional.
 
+### Pictures
+
+MachBoost can make pictures on this Mac. Nothing you describe leaves it. The image
+model is a separate download, and the only one a picture needs:
+
+```sh
+machboost pull z-image-turbo
+machboost image 'A bakery window with a sign that says "OPEN"' --size wide -o bakery.png
+machboost bot set Painter --images
+machboost bot images
+machboost rm z-image-turbo --weights
+```
+
+In the app, turn on **Pictures** under a chat's message box or in a bot's `+` menu.
+Bots cannot make pictures until you allow it.
+
+The model runs in its own process and leaves memory about a minute after the last
+picture. Before it loads, MachBoost unloads idle models if memory is short, and
+refuses with an explanation when that is not enough. `POST /v1/images/generations`
+takes OpenAI's `prompt`, `n` (up to 4), and `size`, plus `steps` and `seed`, and
+returns `b64_json`. With `"stream": true` it also reports each step.
+
+MachBoost refuses sexual pictures, and pictures that degrade real people or show them
+doing something they did not do. A word list and the image model's own language model
+both check each description. Such checks can be fooled, and nothing looks at the
+finished picture. Every file is marked as generated in its metadata, which other
+programs can remove.
+
+[Z-Image Turbo](https://huggingface.co/Tongyi-MAI/Z-Image-Turbo) is licensed under
+Apache-2.0, in a [community conversion](https://huggingface.co/deepsweet/Z-Image-Turbo-6B-MLX-Q4)
+that is pinned to one version. [mflux](https://github.com/filipstrand/mflux) (MIT) runs it.
+
 ### Muse Glimmer 30B MLX
 
 Muse Glimmer is a roughly 30B multimodal agent model with a 131,072-token
