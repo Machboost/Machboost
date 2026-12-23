@@ -21,6 +21,13 @@ CHAT_POLL_SECONDS = 0.25
 CHAT_HELP = "Type a message. /clear forgets the conversation, /exit leaves."
 AWAKE_NOTICE = "Bots run while MachBoost is running and this computer is awake."
 
+MEMORY_SOURCES = {
+    "heard": "you said",
+    "typed": "you added",
+    "noted": "noted by the bot in a run",
+    "earlier": "older note",
+}
+
 Command = Callable[[MachBoostClient, argparse.Namespace, TextIO], int]
 
 
@@ -102,7 +109,19 @@ def add_bot_commands(
     )
     action.add_argument("--delete", action="store_true")
 
-    show = command("show", _show, "Show a bot's configuration, notes, and recent runs.")
+    memory = command("memory", _memory, "Show, search, or change what a bot remembers.")
+    memory.add_argument("bot", help="Bot name or ID.")
+    change_one = memory.add_mutually_exclusive_group()
+    change_one.add_argument("--search", metavar="WORDS", help="Only what has all these words.")
+    change_one.add_argument("--add", metavar="TEXT", help="Remember this.")
+    change_one.add_argument("--edit", nargs=2, metavar=("ID", "TEXT"), help="Change the wording.")
+    change_one.add_argument("--share", metavar="ID", help="Let every bot use this one.")
+    change_one.add_argument("--unshare", metavar="ID", help="Keep this one to this bot again.")
+    change_one.add_argument("--delete", metavar="ID", help="Forget this one.")
+    change_one.add_argument("--forget-everything", action="store_true")
+    memory.add_argument("--json", action="store_true")
+
+    show = command("show", _show, "Show a bot's configuration, memory, and recent runs.")
     show.add_argument("bot", help="Bot name or ID.")
     show.add_argument("--json", action="store_true")
     run = command("run", _run, "Run a bot now.")
@@ -132,7 +151,7 @@ def add_bot_commands(
     command("disable", _disable, "Turn a bot's schedule off.").add_argument("bot")
     command("pause", _pause, "Stop all bot work until resumed.")
     command("resume", _resume, "Let paused bots continue.")
-    command("remove", _remove, "Delete a bot with its runs and notes.").add_argument("bot")
+    command("remove", _remove, "Delete a bot with its runs and memory.").add_argument("bot")
     settings = command("settings", _settings, "Show or change bot settings.")
     settings.add_argument("changes", nargs="*", metavar="NAME=VALUE")
 
@@ -155,6 +174,12 @@ def _add_access_options(parser: argparse.ArgumentParser) -> None:
         action=argparse.BooleanOptionalAction,
         default=None,
         help="Announce finished runs. Approvals are always announced.",
+    )
+    parser.add_argument(
+        "--memory",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Remember what you tell the bot (default), or do not.",
     )
 
 
@@ -297,6 +322,8 @@ def _access(client: MachBoostClient, args: argparse.Namespace) -> dict[str, Any]
         changes["web"] = args.web
     if args.notify is not None:
         changes["notify"] = args.notify
+    if args.memory is not None:
+        changes["memory"] = args.memory
     return changes
 
 
@@ -387,12 +414,67 @@ def _show(client: MachBoostClient, args: argparse.Namespace, output: TextIO) -> 
         bot["instructions"],
     ]
     if notes:
-        lines += ["", "notes:", *(f"  - {note['content']}" for note in notes)]
+        lines += ["", "remembers:", *(f"  - {note['content']}" for note in notes)]
     print(printable("\n".join(lines)), file=output)
     _print_warnings(bot, output)
     if runs:
         print("", file=output)
         _print_runs(runs, output)
+    return 0
+
+
+def _memory(client: MachBoostClient, args: argparse.Namespace, output: TextIO) -> int:
+    bot = _find(client, args.bot)
+    path = "/api/bots/memory"
+    if args.add is not None:
+        saved = client.post(path, {"bot_id": bot["id"], "content": args.add})["memory"]
+        print(f"remembered {saved['id']}", file=output)
+    elif args.edit is not None:
+        client.post(path, {"memory_id": args.edit[0], "content": args.edit[1]})
+        print("changed", file=output)
+    elif args.share is not None or args.unshare is not None:
+        shared = args.share is not None
+        client.post(path, {"memory_id": args.share or args.unshare, "shared": shared})
+        print("every bot can use it now" if shared else "only this bot can use it now", file=output)
+    elif args.delete is not None:
+        client.post(f"{path}/delete", {"memory_id": args.delete})
+        print("forgotten", file=output)
+    elif args.forget_everything:
+        count = client.post(f"{path}/forget", {"bot_id": bot["id"]})["forgotten"]
+        print(f"forgot {count} memories; the conversation is still there", file=output)
+    else:
+        return _print_memories(client, bot, args, output)
+    return 0
+
+
+def _print_memories(
+    client: MachBoostClient, bot: dict[str, Any], args: argparse.Namespace, output: TextIO
+) -> int:
+    body = client.get(f"/api/bots/memory?{urlencode({'bot_id': bot['id']})}")
+    wanted = (args.search or "").casefold().split()
+    memories = [
+        item for item in body["memories"]
+        if all(word in f"{item['content']} {item['words']}".casefold() for word in wanted)
+    ]
+    if args.json:
+        return _print_json({"memories": memories, "waiting": body["waiting"]}, output)
+    for item in memories:
+        marks = "".join(
+            f"  ({mark})"
+            for mark, shown in (
+                (f"out of date since {_time(item['replaced_at'])}", not item["current"]),
+                ("shared with every bot", item["shared"]),
+            )
+            if shown
+        )
+        print(f"{item['id']}  {_time(item['said_at'])}  {MEMORY_SOURCES[item['source']]}{marks}\n"
+              f"  {printable(item['content'])}", file=output)
+    if not memories:
+        print("nothing found" if wanted else "nothing remembered yet", file=output)
+    if body["waiting"]:
+        print(f"{body['waiting']} recent lines are still to be sorted", file=output)
+    if not bot.get("memory", True):
+        print("memory is off, so none of this is used: machboost bot set BOT --memory", file=output)
     return 0
 
 
@@ -529,7 +611,11 @@ def _chat(client: MachBoostClient, args: argparse.Namespace, output: TextIO) -> 
             return 0
         if text == "/clear":
             client.post("/api/bots/messages/clear", {"bot_id": bot["id"]})
-            print("conversation cleared", file=output)
+            print(
+                "conversation cleared; what the bot remembers about you stays, see "
+                "`machboost bot memory`",
+                file=output,
+            )
             continue
         try:
             sent = client.post("/api/bots/message", {"bot_id": bot["id"], "content": text})
