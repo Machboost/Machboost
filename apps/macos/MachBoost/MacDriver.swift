@@ -17,6 +17,7 @@ protocol MacDriver: Sendable {
     /// Where something is, in points from the top left of the main screen. Fails unless
     /// it still is what was agreed to.
     func frame(of target: MacTarget) async throws -> CGRect
+    func frame(ofMenu name: String, in appID: String) async throws -> CGRect
     func press(_ target: MacTarget) async throws
     /// Returns what the person should know, such as that the result could not be checked.
     func type(_ text: String, into target: MacTarget, replacing: Bool) async throws -> String?
