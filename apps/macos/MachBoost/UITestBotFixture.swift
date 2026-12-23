@@ -88,7 +88,7 @@ final class UITestBotFixture: @unchecked Sendable {
                 running: true,
                 paused: paused,
                 pendingApprovals: approvals.count,
-                settings: BotSettings(inferencePolicy: policy)
+                settings: BotSettings(inferencePolicy: policy, browserActionSeconds: isLegacy ? nil : 60)
             )
         }
     }
@@ -109,7 +109,9 @@ final class UITestBotFixture: @unchecked Sendable {
                 status: existing?.status ?? BotStatus(),
                 teammates: draft.teammates,
                 web: draft.web,
-                notify: draft.notify
+                notify: draft.notify,
+                browser: draft.browser,
+                thinking: draft.thinking
             )
             if let index = bots.firstIndex(where: { $0.id == bot.id }) {
                 bots[index] = bot
@@ -242,7 +244,9 @@ final class UITestBotFixture: @unchecked Sendable {
                 ),
                 teammates: bot.teammates,
                 web: bot.web,
-                notify: bot.notify
+                notify: bot.notify,
+                browser: bot.browser,
+                thinking: bot.thinking
             )
         }
     }
@@ -401,6 +405,8 @@ final class UITestBotFixture: @unchecked Sendable {
                 teammates: settings.teammates,
                 web: settings.web,
                 notify: true,
+                browser: bot.id == Self.botID ? .ask : .off,
+                thinking: .off,
                 warnings: settings.web == .allow
                     ? ["This bot can read a private folder and open web pages without asking. A page could trick it into sending what it read to someone else."]
                     : []
