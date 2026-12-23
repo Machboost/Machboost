@@ -22,6 +22,9 @@ final class BotsModel {
     private(set) var details: [String: BotRunDetail] = [:]
     private(set) var notes: [String: [BotNote]] = [:]
     private(set) var messages: [String: [BotMessage]] = [:]
+    private(set) var pages: [String: [BotPage]] = [:]
+    /// What the main bot did to other bots, newest first.
+    private(set) var changes: [BotChange] = []
     private(set) var isUnavailable = false
     /// Older servers run bots but have nowhere to write to them.
     private(set) var hasConversations = true
@@ -113,6 +116,24 @@ final class BotsModel {
         }
     }
 
+    /// The pages a bot made and, for the main bot, what it changed.
+    func refreshWork(botID: String, using api: any MachBoostAPIProtocol) async {
+        guard let crew = api as? any MachBoostBotCrewAPI else { return }
+        if let pages = try? await crew.botPages(botID: botID), self.pages[botID] != pages {
+            self.pages[botID] = pages
+        }
+        guard bot(id: botID)?.lead == true else { return }
+        if let changes = try? await crew.botChanges(runID: nil), self.changes != changes {
+            self.changes = changes
+        }
+    }
+
+    /// The bot that runs the others, if there is one yet.
+    var mainBot: BotSummary? { overview?.bots.first { $0.lead == true } }
+
+    /// Older servers have no main bot.
+    var supportsMainBot: Bool { overview?.settings.supportsBrowser == true && hasConversations }
+
     func loadDetail(runID: String, using api: any MachBoostAPIProtocol) async throws {
         let detail = try await service(api).botRun(id: runID)
         if details[runID] != detail { details[runID] = detail }
@@ -162,7 +183,7 @@ final class BotsModel {
     /// Bots that wait for the owner come first, then those that spoke last.
     var byActivity: [BotSummary] {
         let waiting = Set(approvals.map(\.call.botID))
-        return (overview?.bots ?? []).sorted { first, second in
+        return (overview?.bots ?? []).filter { $0.lead != true }.sorted { first, second in
             if waiting.contains(first.id) != waiting.contains(second.id) { return waiting.contains(first.id) }
             let times = [first, second].map { latestReplies[$0.id]?.createdAt ?? 0 }
             return times[0] == times[1] ? first.name < second.name : times[0] > times[1]
@@ -396,6 +417,16 @@ enum BotFormat {
               case let .string(address) = values["url"]
         else { return nil }
         return address
+    }
+
+    /// One line per value, with nothing left out. Values with structure stay as JSON.
+    static func lines(_ value: JSONValue) -> String? {
+        guard case let .object(values) = value else { return nil }
+        return values.sorted { $0.key < $1.key }.map { key, value in
+            let text = if case let .string(text) = value { visible(text) } else { arguments(value) }
+            return "\(visible(key)): \(text)"
+        }
+        .joined(separator: "\n")
     }
 
     static func visible(_ text: String) -> String {
