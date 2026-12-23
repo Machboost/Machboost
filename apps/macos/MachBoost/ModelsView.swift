@@ -53,6 +53,7 @@ struct ModelsView: View {
     @State private var advancedRepository = ""
     @State private var pendingDownload: CatalogModel?
     @State private var pendingRepository: String?
+    @State private var pendingAddon: CatalogModel?
     @State private var pendingDeletion: CatalogModel?
     @State private var hubModels: [CatalogModel] = []
     @State private var isSearchingHub = false
@@ -163,6 +164,24 @@ struct ModelsView: View {
             } else if let repository = pendingRepository {
                 Text("MachBoost will verify \(repository) against the bundled MLX runtime before downloading its weights.")
             }
+        }
+        .confirmationDialog(
+            "Download speed add-on?",
+            isPresented: Binding(
+                get: { pendingAddon != nil },
+                set: { if !$0 { pendingAddon = nil } }
+            ),
+            presenting: pendingAddon?.speedAddon
+        ) { addon in
+            Button("Download") {
+                Task { await appState.pull(model: addon.repository) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { addon in
+            Text(
+                "Download \(addon.repository) (\(addon.sizeText), \(addon.license)) from Hugging Face? "
+                    + "It guesses the next words, and the model checks every one before you see it."
+            )
         }
         .confirmationDialog(
             "Delete downloaded model?",
@@ -280,7 +299,14 @@ struct ModelsView: View {
                         loading: appState.loadingModels.contains(model.name),
                         deleting: appState.deletingModels.contains(model.name),
                         download: appState.downloads[model.name],
+                        drafting: appState.loadedModels.first {
+                            $0.model == model.repository || $0.model == model.name
+                        }?.batching?.drafting,
+                        addonDownloading: model.speedAddon.map {
+                            appState.downloads[$0.repository] != nil
+                        } ?? false,
                         onDownload: { pendingDownload = model },
+                        onDownloadAddon: { pendingAddon = model },
                         onCancel: { Task { await appState.cancelPull(model: model.name) } },
                         onLoad: {
                             Task { await appState.load(model: model.name) }
@@ -407,7 +433,10 @@ private struct ModelRow: View {
     let loading: Bool
     let deleting: Bool
     let download: PullEvent?
+    let drafting: ModelInstance.Batching.Drafting?
+    let addonDownloading: Bool
     let onDownload: () -> Void
+    let onDownloadAddon: () -> Void
     let onCancel: () -> Void
     let onLoad: () -> Void
     let onUnload: () -> Void
@@ -481,6 +510,16 @@ private struct ModelRow: View {
                         .textSelection(.enabled)
                 }
 
+                if let addon = model.speedAddon, model.cached {
+                    SpeedAddonRow(
+                        addon: addon,
+                        drafting: drafting,
+                        loaded: loaded,
+                        downloading: addonDownloading,
+                        onDownload: onDownloadAddon
+                    )
+                }
+
                 if let download {
                     ModelDownloadProgress(event: download)
                 }
@@ -546,6 +585,49 @@ private struct ModelRow: View {
         .accessibilityLabel("Delete \(model.displayName)")
         .accessibilityIdentifier("delete-model-\(model.name)")
         .help("Delete downloaded model")
+    }
+}
+
+private struct SpeedAddonRow: View {
+    let addon: SpeedAddon
+    let drafting: ModelInstance.Batching.Drafting?
+    let loaded: Bool
+    let downloading: Bool
+    let onDownload: () -> Void
+
+    var body: some View {
+        AppFlowLayout(spacing: 8, rowSpacing: 5) {
+            Label(statusText, systemImage: "hare")
+                .font(.caption)
+                .foregroundStyle(drafting?.active == true ? AppStyle.green : Color.secondary)
+            if !addon.cached && !downloading {
+                Button("Download \(addon.sizeText)", action: onDownload)
+                    .buttonStyle(.link)
+                    .font(.caption)
+                    .accessibilityIdentifier("download-speed-addon-\(addon.repository)")
+            }
+        }
+        .accessibilityElement(children: .contain)
+    }
+
+    private var statusText: String {
+        addon.statusText(drafting: drafting, loaded: loaded, downloading: downloading)
+    }
+}
+
+extension SpeedAddon {
+    var sizeText: String {
+        "\(downloadSizeGB.formatted(.number.precision(.fractionLength(1)))) GB"
+    }
+
+    func statusText(
+        drafting: ModelInstance.Batching.Drafting?, loaded: Bool, downloading: Bool
+    ) -> String {
+        if downloading { return "Downloading speed add-on" }
+        if drafting?.active == true { return "Speed add-on is on" }
+        if let reason = drafting?.reason { return "Speed add-on is off: \(reason)" }
+        guard cached else { return "Speed add-on for faster replies to one person" }
+        return loaded ? "Reload the model to use its speed add-on" : "Speed add-on is ready"
     }
 }
 
