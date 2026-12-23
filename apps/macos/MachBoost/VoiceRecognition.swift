@@ -89,9 +89,9 @@ final class AnalyzerSpeechRecognizer: SpeechRecognizing {
     }
 
     private func takeLines() -> [AnalyzerLine] {
-        session.withLock {
-            defer { $0.lines = [] }
-            return $0.lines
+        session.withLock { session in
+            defer { session.lines = [] }
+            return session.lines
         }
     }
 
