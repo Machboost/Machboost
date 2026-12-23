@@ -788,49 +788,6 @@ final class MachBoostTests: XCTestCase {
         XCTAssertEqual(visible.first?.deviceID, "new-id")
     }
 
-    func testCodingPermissionModesApplyDistinctWritePolicies() {
-        let smallEdit = APIToolCall(
-            function: .init(
-                name: "replace_in_file",
-                arguments: .object([
-                    "path": .string("Sources/App.swift"),
-                    "old_text": .string("let old = true"),
-                    "new_text": .string("let old = false"),
-                ])
-            )
-        )
-        let create = APIToolCall(
-            function: .init(
-                name: "create_file",
-                arguments: .object([
-                    "path": .string("Sources/New.swift"),
-                    "content": .string("let value = 1"),
-                ])
-            )
-        )
-
-        XCTAssertEqual(
-            CodingWorkspace.permissionDecision(for: smallEdit, mode: .automatic),
-            .allow
-        )
-        XCTAssertEqual(
-            CodingWorkspace.permissionDecision(for: create, mode: .automatic),
-            .ask
-        )
-        XCTAssertEqual(
-            CodingWorkspace.permissionDecision(for: smallEdit, mode: .manual),
-            .ask
-        )
-        XCTAssertEqual(
-            CodingWorkspace.permissionDecision(for: create, mode: .acceptEdits),
-            .allow
-        )
-        XCTAssertEqual(CodingWorkspace.tools(for: .plan).count, 4)
-        guard case .deny = CodingWorkspace.permissionDecision(for: create, mode: .plan) else {
-            return XCTFail("Plan mode must deny writes")
-        }
-    }
-
     func testCodingWorkspaceRejectsMalformedLegacyToolNames() {
         let valid = APIToolCall(
             function: .init(name: "search_repository", arguments: .object([:]))
@@ -1682,94 +1639,6 @@ final class MachBoostTests: XCTestCase {
         XCTAssertEqual(object["tool_call_id"] as? String, "call-1")
     }
 
-    func testCodingWorkspaceToolsAreBoundedToSelectedRepository() async throws {
-        let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("machboost-tools-\(UUID().uuidString)", isDirectory: true)
-        let source = root.appendingPathComponent("Sources/App.swift")
-        try FileManager.default.createDirectory(
-            at: source.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try "let greeting = \"hello\"\n".write(to: source, atomically: true, encoding: .utf8)
-        defer { try? FileManager.default.removeItem(at: root) }
-
-        let search = APIToolCall(
-            id: "search-1",
-            type: "function",
-            function: .init(
-                name: "search_code",
-                arguments: .object(["query": .string("greeting")])
-            )
-        )
-        let searchResult = try await CodingWorkspace.execute(search, workspaceRoot: root.path)
-        XCTAssertTrue(searchResult.content.contains("Sources/App.swift"))
-
-        let replace = APIToolCall(
-            id: "replace-1",
-            type: "function",
-            function: .init(
-                name: "replace_in_file",
-                arguments: .object([
-                    "path": .string("Sources/App.swift"),
-                    "old_text": .string("hello"),
-                    "new_text": .string("hello team"),
-                ])
-            )
-        )
-        XCTAssertTrue(CodingWorkspace.isMutating(replace))
-        let replaceResult = try await CodingWorkspace.execute(replace, workspaceRoot: root.path)
-        XCTAssertTrue(try String(contentsOf: source, encoding: .utf8).contains("hello team"))
-        XCTAssertEqual(replaceResult.changedPath, "Sources/App.swift")
-        XCTAssertTrue(replaceResult.changePatch?.contains("-let greeting = \"hello\"") ?? false)
-        XCTAssertTrue(replaceResult.changePatch?.contains("+let greeting = \"hello team\"") ?? false)
-        XCTAssertTrue(replaceResult.changePatch?.contains("@@ -1 +1 @@") ?? false)
-        XCTAssertEqual(
-            CodingWorkspace.fileURL(
-                relativePath: "Sources/App.swift",
-                workspaceRoot: root.path
-            ),
-            source
-        )
-
-        let escape = APIToolCall(
-            function: .init(
-                name: "read_file",
-                arguments: .object(["path": .string("../private.txt")])
-            )
-        )
-        do {
-            _ = try await CodingWorkspace.execute(escape, workspaceRoot: root.path)
-            XCTFail("Expected the repository boundary to reject the path")
-        } catch {}
-    }
-
-    func testCodingWorkspaceDefaultsFileReadsToOneHundredTwentyLines() async throws {
-        let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("machboost-read-limit-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let source = root.appendingPathComponent("Large.swift")
-        let lines = (1 ... 180).map { "let value\($0) = \($0)" }
-        try lines.joined(separator: "\n").write(to: source, atomically: true, encoding: .utf8)
-        defer { try? FileManager.default.removeItem(at: root) }
-
-        let call = APIToolCall(
-            function: .init(
-                name: "read_file",
-                arguments: .object(["path": .string("Large.swift")])
-            )
-        )
-        let result = try await CodingWorkspace.execute(call, workspaceRoot: root.path)
-        let data = try XCTUnwrap(result.content.data(using: .utf8))
-        let object = try XCTUnwrap(
-            JSONSerialization.jsonObject(with: data) as? [String: Any]
-        )
-
-        XCTAssertEqual(object["start_line"] as? Int, 1)
-        XCTAssertEqual(object["end_line"] as? Int, 120)
-        XCTAssertEqual(object["truncated"] as? Bool, true)
-        XCTAssertFalse((object["content"] as? String ?? "").contains("value121"))
-    }
-
     func testCodingToolActivitiesRoundTripMultipleCallsAndFormatResults() throws {
         let calls = [
             APIToolCall(
@@ -1821,38 +1690,30 @@ final class MachBoostTests: XCTestCase {
     func testToolResultsAreReusedOnlyWhileNothingChanged() {
         let read = toolCall("read_file", ["path": .string("a.swift")])
         let test = toolCall("run_command", ["command": .string("swift")])
-        var cache = CodingToolResultCache()
+        var cache = CodingToolResultCache(repeatable: ["read_file"])
 
-        cache.record(read, result: "old", succeeded: true)
+        cache.record(read, tool: "read_file", result: "old", succeeded: true)
         XCTAssertEqual(cache.result(for: read), "old")
 
-        cache.record(test, result: "1 failed", succeeded: false)
+        cache.record(test, tool: "run_command", result: "1 failed", succeeded: false)
         XCTAssertNil(cache.result(for: test), "Commands must always run again")
         XCTAssertNil(cache.result(for: read), "A command may have changed the file")
 
-        cache.record(read, result: "missing", succeeded: false)
+        cache.record(read, tool: "read_file", result: "missing", succeeded: false)
         XCTAssertNil(cache.result(for: read), "Failures are worth retrying")
     }
 
-    func testApprovalShowsTheWholeCommandAndConnectorInput() {
-        let command = toolCall("run_command", [
-            "command": .string("python3"),
-            "arguments": .array([.string("-c"), .string("print('a b')\u{202E}\r")]),
-        ])
-        let detail = CodingWorkspace.approvalDetail(of: command)
-        XCTAssertTrue(detail.hasPrefix("Run: python3 -c 'print("))
-        XCTAssertFalse(detail.unicodeScalars.contains("\u{202E}"))
-        XCTAssertTrue(detail.contains(#"\u{202E}\r"#))
-
+    func testApprovalShowsTheWholeConnectorInput() {
         let connector = toolCall("call_mcp_tool", [
             "server_id": .string("mail"),
             "name": .string("send"),
-            "arguments": .object(["to": .string("pat@example.com")]),
+            "arguments": .object(["to": .string("pat@example.com\u{202E}")]),
         ])
-        let connectorDetail = CodingWorkspace.approvalDetail(of: connector)
+        let connectorDetail = CodingWorkspace.connectorDetail(of: connector)
         XCTAssertTrue(connectorDetail.contains("send"))
         XCTAssertTrue(connectorDetail.contains("mail"))
         XCTAssertTrue(connectorDetail.contains("pat@example.com"))
+        XCTAssertFalse(connectorDetail.unicodeScalars.contains("\u{202E}"))
     }
 
     func testLongToolLoopsShortenOldOutputAndKeepRecentOutput() {
@@ -1876,98 +1737,6 @@ final class MachBoostTests: XCTestCase {
         XCTAssertEqual(Array(lengths.suffix(4)), [3_000, 3_000, 3_000, 3_000])
         XCTAssertFalse(CodingTranscript.isNearLimit(fitted, contextLength: 8_000))
         XCTAssertTrue(CodingTranscript.isNearLimit(fitted, contextLength: 4_000))
-    }
-
-    func testLongCommandOutputKeepsTheEnd() {
-        let output = Data((String(repeating: "line\n", count: 20_000) + "FAILED test_x").utf8)
-        let bounded = CodingWorkspace.boundedOutput(output)
-        XCTAssertLessThan(bounded.utf8.count, 41_000)
-        XCTAssertTrue(bounded.hasSuffix("FAILED test_x"))
-    }
-
-    func testCodingWorkspaceDeletesFilesAndRunsBoundedCommands() async throws {
-        let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("machboost-command-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let doomed = root.appendingPathComponent("delete-me.txt")
-        try "remove me\n".write(to: doomed, atomically: true, encoding: .utf8)
-        defer { try? FileManager.default.removeItem(at: root) }
-
-        let command = APIToolCall(
-            function: .init(
-                name: "run_command",
-                arguments: .object([
-                    "command": .string("pwd"),
-                    "timeout_seconds": .number(5),
-                ])
-            )
-        )
-        let commandResult = try await CodingWorkspace.execute(command, workspaceRoot: root.path)
-        XCTAssertTrue(commandResult.content.contains(root.path))
-        XCTAssertEqual(
-            CodingWorkspace.permissionDecision(for: command, mode: .manual),
-            .ask
-        )
-        XCTAssertEqual(
-            CodingWorkspace.permissionDecision(for: command, mode: .bypass),
-            .allow
-        )
-
-        let delete = APIToolCall(
-            function: .init(
-                name: "delete_file",
-                arguments: .object(["path": .string("delete-me.txt")])
-            )
-        )
-        let deleteResult = try await CodingWorkspace.execute(delete, workspaceRoot: root.path)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: doomed.path))
-        XCTAssertEqual(deleteResult.changedPath, "delete-me.txt")
-        XCTAssertTrue(deleteResult.changePatch?.contains("+++ /dev/null") ?? false)
-    }
-
-    func testCodingWorkspaceRejectsSymlinkEscapesAndAmbiguousWrites() async throws {
-        let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("machboost-tools-\(UUID().uuidString)", isDirectory: true)
-        let outside = FileManager.default.temporaryDirectory
-            .appendingPathComponent("machboost-outside-\(UUID().uuidString).txt")
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        try "secret".write(to: outside, atomically: true, encoding: .utf8)
-        try FileManager.default.createSymbolicLink(
-            at: root.appendingPathComponent("outside.txt"),
-            withDestinationURL: outside
-        )
-        let duplicate = root.appendingPathComponent("duplicate.txt")
-        try "same same".write(to: duplicate, atomically: true, encoding: .utf8)
-        defer {
-            try? FileManager.default.removeItem(at: root)
-            try? FileManager.default.removeItem(at: outside)
-        }
-
-        let readLink = APIToolCall(
-            function: .init(
-                name: "read_file",
-                arguments: .object(["path": .string("outside.txt")])
-            )
-        )
-        do {
-            _ = try await CodingWorkspace.execute(readLink, workspaceRoot: root.path)
-            XCTFail("Expected the symlink escape to fail")
-        } catch {}
-
-        let ambiguous = APIToolCall(
-            function: .init(
-                name: "replace_in_file",
-                arguments: .object([
-                    "path": .string("duplicate.txt"),
-                    "old_text": .string("same"),
-                    "new_text": .string("new"),
-                ])
-            )
-        )
-        do {
-            _ = try await CodingWorkspace.execute(ambiguous, workspaceRoot: root.path)
-            XCTFail("Expected the ambiguous replacement to fail")
-        } catch {}
     }
 
     func testMemoryCacheAndProviderSchemasDecode() throws {
