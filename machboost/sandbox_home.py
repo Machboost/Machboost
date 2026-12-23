@@ -74,11 +74,15 @@ class CommandHome:
         self._real = Path.home()
         shelf = _shelf()
         shelf.mkdir(parents=True, exist_ok=True, mode=0o700)
-        name = hashlib.sha256(str(root).encode("utf-8", "surrogateescape")).hexdigest()[:20]
-        self.folder = shelf / name
-        self.folder.mkdir(exist_ok=True, mode=0o700)
-        os.utime(self.folder)
-        _remove_old(shelf, keep=self.folder)
+        place = shelf / hashlib.sha256(str(root).encode("utf-8", "surrogateescape")).hexdigest()[:20]
+        # Commands can only write in the inner folder. What decides how they start lies outside.
+        self.folder = place / "home"
+        self.git_settings = place / "gitconfig"
+        self.programs = place / "bin"
+        for folder in (place, self.folder, self.programs):
+            folder.mkdir(exist_ok=True, mode=0o700)
+        os.utime(place)
+        _remove_old(shelf, keep=place)
         # Short, because the path of a socket may not exceed 104 characters.
         self.temporary = Path(tempfile.mkdtemp(prefix="machboost-", dir="/private/tmp"))
         # Apple's compilers ignore TMPDIR and share folders with every other program. A command
@@ -89,10 +93,7 @@ class CommandHome:
         for folder in self.system:
             folder.mkdir(mode=0o700)
         self._link_tools()
-        # Next to the folder, not in it, so that no command can change what Git runs.
-        self.git_settings = shelf / f"{name}.gitconfig"
         self._write_settings()
-        self.programs = shelf / f"{name}.bin"
         self._write_programs()
 
     def close(self) -> None:
@@ -129,7 +130,6 @@ class CommandHome:
 
     def _write_programs(self) -> None:
         """Swift confines its own steps, which macOS refuses inside another sandbox."""
-        self.programs.mkdir(exist_ok=True)
         swift = self.programs / "swift"
         swift.write_text(SWIFT_PROGRAM, encoding="utf-8")
         swift.chmod(0o755)
