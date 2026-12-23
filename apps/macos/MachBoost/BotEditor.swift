@@ -226,6 +226,10 @@ struct BotEditor: View {
                     Divider()
                     browserRow
                 }
+                if draft.images != nil {
+                    Divider()
+                    imagesRow
+                }
                 ForEach(rows) { row in
                     Divider()
                     toolRow(row)
@@ -284,6 +288,28 @@ struct BotEditor: View {
             .labelsHidden()
             .frame(width: 180)
             .accessibilityIdentifier("bot-browser")
+        }
+        .padding(14)
+    }
+
+    private var imagesRow: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Pictures")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(AppStyle.ink)
+                Text(appState.canMakeImages
+                    ? "Makes pictures on this Mac when you ask for them. Each takes about a minute."
+                    : "Needs an image model. Download one in Models first.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(AppStyle.inkMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer()
+            Toggle("", isOn: Binding(get: { draft.images == true }, set: { draft.images = $0 }))
+                .disabled(!appState.canMakeImages && draft.images != true)
+                .accessibilityLabel("Can make pictures")
+                .accessibilityIdentifier("bot-images")
         }
         .padding(14)
     }
@@ -540,6 +566,7 @@ struct BotEditor: View {
         guard appState.bots.overview?.settings.supportsBrowser == true else { return }
         draft.browser = draft.browser ?? .off
         draft.thinking = draft.thinking ?? .off
+        if appState.imageModel != nil { draft.images = draft.images ?? false }
     }
 
     private func setGrant(_ grant: BotToolGrant?, for row: ToolRow) {
