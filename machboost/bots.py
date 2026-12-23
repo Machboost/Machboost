@@ -2573,6 +2573,8 @@ class RuntimeBotModel:
             _tools=normalize_tools(list(tools)),
             _tool_choice="auto",
             _tenant_key=principal,
+            # It has the time and a reminder in it, which the conversation leaves out.
+            temporary_last_message=messages[-1]["role"] == "user",
         )
         if bot.thinking != "off":
             options.update(_think=True, _reasoning_strength=bot.thinking)
