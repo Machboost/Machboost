@@ -107,13 +107,13 @@ class PolicyTests(unittest.TestCase):
     def test_looking_never_asks_and_acting_always_does(self) -> None:
         for name, values in (
             (APPS, {}), (READ, {}), (WAIT, {"seconds": "3"}), (SCROLL, {"direction": "down"}),
-            (OPEN, {"app": "notes"}), (MENU, {"path": ["File"]}),
+            (OPEN, {"app": "notes"}), (MENU, {"menu": "File"}),
         ):
             with self.subTest(name=name):
                 self.assertEqual(self.check(name, **values).verdict, "allow")
         for name, values in (
             (PRESS, {"ref": 1}), (PRESS, {"ref": 7}), (TYPE, {"ref": 3, "text": "x"}),
-            (MENU, {"path": ["File", "New Note"]}), (KEYS, {"keys": "cmd+n"}), (KEYS, {"keys": "down"}),
+            (MENU, {"menu": "File", "item": "New Note"}), (KEYS, {"keys": "cmd+n"}), (KEYS, {"keys": "down"}),
         ):
             with self.subTest(name=name):
                 self.assertEqual(self.check(name, **values).verdict, "ask")
@@ -134,7 +134,7 @@ class PolicyTests(unittest.TestCase):
         for name, values in (
             (PRESS, {"ref": 2}), (PRESS, {"ref": 6}), (PRESS, {"ref": 8}), (PRESS, {"ref": 9}),
             (TYPE, {"ref": 5, "text": "x", "replace": True}),
-            (MENU, {"path": "File > Move to Trash"}), (MENU, {"path": ["Datei", "Löschen"]}),
+            (MENU, {"menu": "File > Move to Trash"}), (MENU, {"menu": "Datei", "item": "Löschen"}),
             (KEYS, {"keys": "return"}), (KEYS, {"keys": "cmd+delete"}), (KEYS, {"keys": "Cmd+Shift+D"}),
             (KEYS, {"keys": "cmd+v"}), (KEYS, {"keys": "space"}),
         ):
@@ -142,7 +142,7 @@ class PolicyTests(unittest.TestCase):
                 self.assertEqual(self.check(name, "act", **values).verdict, "ask")
         for name, values in (
             (PRESS, {"ref": 1}), (PRESS, {"ref": 7}), (TYPE, {"ref": 5, "text": "x"}),
-            (TYPE, {"ref": 3, "text": "x"}), (MENU, {"path": ["File", "New Note"]}), (KEYS, {"keys": "⌘N"}),
+            (TYPE, {"ref": 3, "text": "x"}), (MENU, {"menu": "File", "item": "New Note"}), (KEYS, {"keys": "⌘N"}),
         ):
             with self.subTest(name=name, values=values):
                 self.assertEqual(self.check(name, "act", **values).verdict, "allow")
@@ -164,8 +164,8 @@ class PolicyTests(unittest.TestCase):
         for mode in ("ask", "act"):
             for name, values in (
                 (TYPE, {"ref": 4, "text": "x"}), (PRESS, {"ref": 4}), (PRESS, {"ref": 11}),
-                (TYPE, {"ref": 10, "text": "ls"}), (MENU, {"path": ["Apple", "Shut Down…"]}),
-                (MENU, {"path": ["Notes", "Services", "New Terminal at Folder"]}),
+                (TYPE, {"ref": 10, "text": "ls"}), (MENU, {"menu": "Apple", "item": "Shut Down…"}),
+                (MENU, {"menu": "Notes", "item": "Services > New Terminal at Folder"}),
                 (KEYS, {"keys": "cmd+space"}), (KEYS, {"keys": "cmd+tab"}), (KEYS, {"keys": "ctrl+cmd+q"}),
             ):
                 with self.subTest(mode=mode, name=name, values=values):
@@ -204,7 +204,7 @@ class PolicyTests(unittest.TestCase):
         for name, values in (
             (PRESS, {}), (PRESS, {"ref": 99}), (PRESS, {"ref": True}), (TYPE, {"ref": 1, "text": "x"}),
             (TYPE, {"ref": 5}), (TYPE, {"ref": 5, "text": "a\u200bb"}), (TYPE, {"ref": 3, "text": "a\nb"}),
-            (MENU, {}), (MENU, {"path": []}), (MENU, {"path": [""]}), (MENU, {"path": ["a"] * 9}),
+            (MENU, {}), (MENU, {"menu": ""}), (MENU, {"item": "New"}), (MENU, {"menu": ["File"]}), (MENU, {"menu": "a>b>c>d>e>f"}), (MENU, {"menu": "File", "item": ">"}),
             (KEYS, {}), (KEYS, {"keys": "a"}), (KEYS, {"keys": "cmd+a+b"}), (KEYS, {"keys": "cmd"}),
             (KEYS, {"keys": "hello world"}), (SCROLL, {"direction": "sideways"}), (OPEN, {}),
         ):
@@ -303,10 +303,10 @@ class BotMacTests(unittest.TestCase):
         self.assertNotIn("Terminal", text)
 
     def test_listing_a_menu_says_how_to_choose_from_it(self) -> None:
-        text = self.results(self.say(self.bot(), (MENU, {"path": ["File"]})))[0]
-        self.assertTrue(text.endswith('call mac_menu with ["File", "…"].'), text)
+        text = self.results(self.say(self.bot(), (MENU, {"menu": "File"})))[0]
+        self.assertTrue(text.endswith('with menu “File” and the item\'s name.'), text)
         self.assertGreater(text.index("has: New Note"), text.index("[1] button"))
-        chosen = self.results(self.say(self.bot(name="B", mac="act"), (MENU, {"path": ["File", "New Note"]})))[0]
+        chosen = self.results(self.say(self.bot(name="B", mac="act"), (MENU, {"menu": "File", "item": "New Note"})))[0]
         self.assertNotIn("Nothing was chosen", chosen)
 
     def test_settings_survive_older_apps_and_stored_bots(self) -> None:
