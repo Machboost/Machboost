@@ -5,6 +5,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_ROOT="$ROOT/apps/macos"
 MANIFEST="$APP_ROOT/Resources/RuntimeManifest.json"
 LOCKFILE="$APP_ROOT/runtime-requirements.lock"
+IMAGE_LOCKFILE="$APP_ROOT/runtime-image-requirements.lock"
 OUTPUT="${MACHBOOST_RUNTIME_OUTPUT:-$APP_ROOT/Resources/runtime}"
 CACHE="${MACHBOOST_BUILD_CACHE:-$HOME/Library/Caches/MachBoost/build}"
 
@@ -75,6 +76,15 @@ SITE_PACKAGES="$("$PYTHON" -c 'import sysconfig; print(sysconfig.get_paths()["pu
   --no-cache-dir \
   --no-compile \
   --no-deps \
+  --only-binary=:all: \
+  --target "$SITE_PACKAGES" \
+  --require-hashes \
+  --requirement "$IMAGE_LOCKFILE"
+"$PYTHON" -m pip install \
+  --disable-pip-version-check \
+  --no-cache-dir \
+  --no-compile \
+  --no-deps \
   --target "$SITE_PACKAGES" \
   "$ROOT"
 
@@ -91,6 +101,8 @@ import dflash_mlx
 import mlx
 import mlx_lm
 import mlx_vlm
+# Fails when an update to mflux starts to need a package that is left out.
+from mflux.models.z_image.variants.z_image import ZImage
 
 expected_python, expected_machboost = sys.argv[1:]
 assert platform.machine() == "arm64"
