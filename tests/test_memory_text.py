@@ -72,6 +72,10 @@ class OwnWordsTests(unittest.TestCase):
             ("I like tea", True, False),
             ("Tengo un perro y mi hermana un gato", True, False),
             ("ok great", False, False),
+            ("what is 23 times 3", False, True),
+            ("hey, tell a joke", False, True),
+            ("what a day, the boiler broke. Plumber comes on Friday", False, False),
+            ("Always answer in Spanish", False, False),
         ):
             with self.subTest(text=text):
                 self.assertEqual((about_themselves(text), only_asks(text)), (states, asks))
