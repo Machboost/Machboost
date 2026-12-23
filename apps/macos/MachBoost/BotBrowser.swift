@@ -114,6 +114,16 @@ final class BotBrowser: NSObject {
 
     private static let hiddenSize = NSSize(width: 1_180, height: 860)
     private static let dialogLimit = 300
+    /// How the browser introduces itself. A web view leaves out which browser it is, and many
+    /// sites then refuse it or send a broken page. This names the engine's version the way
+    /// every WebKit browser does, followed by MachBoost's own name.
+    static let identity: String = {
+        func version(_ bundle: Bundle?) -> String? {
+            bundle?.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        }
+        let engine = version(Bundle(path: "/Applications/Safari.app")) ?? "18.0"
+        return "Version/\(engine) Safari/605.1.15 MachBoost/\(version(.main) ?? "0")"
+    }()
 
     let webView: WKWebView
     private(set) var holder = Holder.nobody
@@ -149,6 +159,7 @@ final class BotBrowser: NSObject {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = dataStore
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
+        configuration.applicationNameForUserAgent = Self.identity
         page = BotWebPage(frame: NSRect(origin: .zero, size: Self.hiddenSize), configuration: configuration)
         webView = page
         self.serverPort = serverPort
