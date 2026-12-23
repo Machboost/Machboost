@@ -59,6 +59,7 @@ final class MacControlTests: XCTestCase {
             let log = await driver.log
             XCTAssertTrue(log.contains(expected), "\(log)")
         }
+        XCTAssertTrue(stage.events.contains("glide 100,10"), "The cursor goes to the menu.")
         let still = await control.perform(Self.action(.wait, seconds: 0))
         XCTAssertEqual(still.message, "The window did not change.")
     }
@@ -400,6 +401,7 @@ private actor FakeMacDriver: MacDriver {
         if let problem { throw problem }
         return CGRect(x: 0, y: 0, width: 20, height: 40)
     }
+    func frame(ofMenu name: String, in appID: String) -> CGRect { CGRect(x: 90, y: 0, width: 20, height: 20) }
     func press(_ target: MacTarget) { log.append("press \(target.ref)") }
     func type(_ text: String, into target: MacTarget, replacing: Bool) -> String? {
         log.append("type \(text) \(replacing)")
