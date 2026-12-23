@@ -53,7 +53,7 @@ from .coding_tools import (
 from .documents import TEXT_SUFFIXES, DocumentDesk
 from .public_fetch import FetchLimits
 from .sandbox import Blocked, Sandbox, Unconfined, explain, project_sandbox
-from .sandbox_seatbelt import GIT_PROGRAMS, reading_only
+from .sandbox_seatbelt import GIT_PROGRAMS, git_program, reading_only
 from .web_pages import PageReader, PublicPageReader, checked_url
 
 __all__ = [
@@ -630,7 +630,7 @@ class CodingWorkspace:
     def _git(self, *arguments: str) -> str:
         result = subprocess.run(
             # A repository can name programs for Git to run, and commands can write some of them.
-            reading_only(self.root, ["git", "-c", "core.fsmonitor=false", *arguments], runs=GIT_PROGRAMS),
+            reading_only(self.root, [git_program(), "-c", "core.fsmonitor=false", *arguments], runs=GIT_PROGRAMS),
             cwd=self.root,
             text=True,
             errors="replace",
