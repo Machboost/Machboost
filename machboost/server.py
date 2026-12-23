@@ -49,6 +49,7 @@ from .models import (
     catalog_rows,
     delete_cached_repositories,
     model_repositories,
+    orphaned_speed_addon,
     model_targets,
     ollama_model_manifest,
     ollama_show_metadata,
@@ -1664,7 +1665,10 @@ class RuntimeManager:
                 "bytes_removed": 0,
                 "unloaded": unloaded,
             }
+        addon = orphaned_speed_addon(resolution.model)
         result = delete_cached_repositories(model)
+        if addon is not None:
+            result["bytes_removed"] += delete_cached_repositories(addon)["bytes_removed"]
         result["unloaded"] = unloaded
         return result
 
