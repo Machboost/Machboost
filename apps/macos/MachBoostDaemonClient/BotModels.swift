@@ -92,8 +92,19 @@ public enum BotWebAccess: String, Codable, CaseIterable, Sendable {
     case off, ask, allow
 }
 
+/// Whether a bot may use the built-in browser.
+public enum BotBrowserAccess: String, Codable, CaseIterable, Sendable {
+    /// `ask` reads pages and follows links by itself, and asks before anything else.
+    case off, ask, act
+}
+
+/// How long a model reasons before it answers.
+public enum BotThinking: String, Codable, CaseIterable, Sendable {
+    case off, low, medium, high
+}
+
 /// What the editor sends. A missing budget leaves the server's limits alone.
-/// Teammates, web, and notify stay nil for servers that would reject them.
+/// Teammates, web, notify, browser, and thinking stay nil for servers that would reject them.
 public struct BotDraft: Encodable, Equatable, Sendable {
     public var id: String?
     public var name: String
@@ -107,6 +118,8 @@ public struct BotDraft: Encodable, Equatable, Sendable {
     public var teammates: [String]?
     public var web: BotWebAccess?
     public var notify: Bool?
+    public var browser: BotBrowserAccess?
+    public var thinking: BotThinking?
 
     public init(
         id: String? = nil,
@@ -120,7 +133,9 @@ public struct BotDraft: Encodable, Equatable, Sendable {
         budget: BotBudget? = nil,
         teammates: [String]? = nil,
         web: BotWebAccess? = nil,
-        notify: Bool? = nil
+        notify: Bool? = nil,
+        browser: BotBrowserAccess? = nil,
+        thinking: BotThinking? = nil
     ) {
         self.id = id
         self.name = name
@@ -134,11 +149,13 @@ public struct BotDraft: Encodable, Equatable, Sendable {
         self.teammates = teammates
         self.web = web
         self.notify = notify
+        self.browser = browser
+        self.thinking = thinking
     }
 
     enum CodingKeys: String, CodingKey {
         case id, name, instructions, model, enabled, schedule, grants, budget
-        case teammates, web, notify
+        case teammates, web, notify, browser, thinking
         case fileRoot = "file_root"
     }
 
@@ -157,6 +174,8 @@ public struct BotDraft: Encodable, Equatable, Sendable {
         try container.encodeIfPresent(teammates, forKey: .teammates)
         try container.encodeIfPresent(web, forKey: .web)
         try container.encodeIfPresent(notify, forKey: .notify)
+        try container.encodeIfPresent(browser, forKey: .browser)
+        try container.encodeIfPresent(thinking, forKey: .thinking)
     }
 }
 
@@ -263,10 +282,12 @@ public struct BotSummary: Decodable, Equatable, Identifiable, Sendable {
     public let fileRoot: String?
     public let budget: BotBudget
     public let status: BotStatus
-    /// The next three are nil when the server predates them.
+    /// The next five are nil when the server predates them.
     public let teammates: [String]?
     public let web: BotWebAccess?
     public let notify: Bool?
+    public let browser: BotBrowserAccess?
+    public let thinking: BotThinking?
     /// Risky combinations of access, in the server's words.
     public let warnings: [String]?
 
@@ -284,6 +305,8 @@ public struct BotSummary: Decodable, Equatable, Identifiable, Sendable {
         teammates: [String]? = nil,
         web: BotWebAccess? = nil,
         notify: Bool? = nil,
+        browser: BotBrowserAccess? = nil,
+        thinking: BotThinking? = nil,
         warnings: [String]? = nil
     ) {
         self.id = id
@@ -299,6 +322,8 @@ public struct BotSummary: Decodable, Equatable, Identifiable, Sendable {
         self.teammates = teammates
         self.web = web
         self.notify = notify
+        self.browser = browser
+        self.thinking = thinking
         self.warnings = warnings
     }
 
@@ -315,13 +340,15 @@ public struct BotSummary: Decodable, Equatable, Identifiable, Sendable {
             budget: budget,
             teammates: teammates,
             web: web,
-            notify: notify
+            notify: notify,
+            browser: browser,
+            thinking: thinking
         )
     }
 
     enum CodingKeys: String, CodingKey {
         case id, name, instructions, model, enabled, schedule, grants, budget, status
-        case teammates, web, notify, warnings
+        case teammates, web, notify, browser, thinking, warnings
         case fileRoot = "file_root"
     }
 }
@@ -334,15 +361,26 @@ public struct BotSettings: Decodable, Equatable, Sendable {
     public let inferencePolicy: InferencePolicy
     /// The longest message a bot accepts, if the server says.
     public let maxMessageChars: Int?
+    /// Missing when the server predates bots that browse and think.
+    public let browserActionSeconds: Double?
 
-    public init(inferencePolicy: InferencePolicy = .idle, maxMessageChars: Int? = nil) {
+    public init(
+        inferencePolicy: InferencePolicy = .idle,
+        maxMessageChars: Int? = nil,
+        browserActionSeconds: Double? = nil
+    ) {
         self.inferencePolicy = inferencePolicy
         self.maxMessageChars = maxMessageChars
+        self.browserActionSeconds = browserActionSeconds
     }
+
+    /// Whether a new bot may be sent with `browser` and `thinking`.
+    public var supportsBrowser: Bool { browserActionSeconds != nil }
 
     enum CodingKeys: String, CodingKey {
         case inferencePolicy = "inference_policy"
         case maxMessageChars = "max_message_chars"
+        case browserActionSeconds = "browser_action_seconds"
     }
 }
 
