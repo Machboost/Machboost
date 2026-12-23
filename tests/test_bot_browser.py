@@ -439,7 +439,7 @@ class BotBrowserTests(unittest.TestCase):
 
     def test_thinking_reaches_the_model_and_gets_its_own_room(self) -> None:
         self.say(self.bot(thinking="medium"))
-        self.assertEqual(self.prompts[0][2]["max_tokens"], 1024 + 2048)
+        self.assertEqual(self.prompts[0][2]["max_tokens"], BotBudget().max_tokens_per_step + 2048)
         seen = []
 
         class Runtime:

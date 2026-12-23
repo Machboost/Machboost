@@ -146,7 +146,7 @@ extension MachBoostAPI: MachBoostBotAPI {
 
     /// Leaves the characters that never need escaping alone: the server matches run
     /// IDs, which contain underscores, against the path as it was sent.
-    private static func escaped(_ value: String) -> String {
+    static func escaped(_ value: String) -> String {
         let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
         return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
     }

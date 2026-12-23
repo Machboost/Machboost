@@ -149,6 +149,7 @@ class MCPConnectorIntegrationTests(unittest.TestCase):
                 self.assertEqual([tool["name"] for tool in tools], ["echo"])
                 self.assertFalse(result["is_error"])
                 self.assertEqual(result["text"], "echo:connected")
+                manager.close()
             finally:
                 store.close()
 

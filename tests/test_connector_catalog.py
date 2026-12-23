@@ -46,7 +46,9 @@ class ConnectorCatalogTests(unittest.TestCase):
 
     def test_catalog_file_is_packaged(self) -> None:
         project = (Path(__file__).parents[1] / "pyproject.toml").read_text(encoding="utf-8")
-        self.assertIn(f'machboost = ["{CATALOG_FILE.name}"]', project)
+        packaged = project.split("[tool.setuptools.package-data]")[1]
+        for name in (CATALOG_FILE.name, "page_kit.css", "page_kit.js"):
+            self.assertIn(f'"{name}"', packaged)
 
 
 if __name__ == "__main__":

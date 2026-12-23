@@ -72,6 +72,45 @@ class BotCLITests(BotAPITestCase):
         self.ok("remove", "Brief")
         self.assertIn("no bots yet", self.ok("list"))
 
+    def test_the_main_bot_is_created_chosen_and_cleared(self) -> None:
+        code, _output, errors = self.run_cli("lead")
+        self.assertEqual(code, 2)
+        self.assertIn("bot lead --model", errors)
+        self.assertIn("MachBoost is your main bot", self.ok("lead", "--model", "test-model"))
+        self.assertIn("MachBoost (bot_", self.ok("lead"))
+        self.add()
+        self.ok("lead", "Brief")
+        self.assertIn("Brief", self.ok("lead"))
+        self.ok("lead", "--clear")
+        self.assertIsNone(self.service.store.lead())
+
+    def test_changes_can_be_listed_and_undone(self) -> None:
+        self.add()
+        crew = self.service.run_tools[0]
+        (bot,) = self.service.store.list()
+        change = crew.changes.record("run_1", bot, "created", {}, now=1.0)
+        self.assertIn(change.id, self.ok("changes"))
+        self.assertIn("undone: created Brief", self.ok("undo", change.id))
+        self.assertIn("(undone)", self.ok("changes"))
+        self.assertEqual(self.service.store.list(), [])
+
+    def test_pages_can_be_exported_shared_and_deleted(self) -> None:
+        self.add()
+        (bot,) = self.service.store.list()
+        pages = self.service.run_tools[1].pages
+        page = pages.save(bot.id, title="Week\x1b[2J", kind="html", source="<b>hi</b>", now=1.0)
+        self.assertNotIn("\x1b", self.ok("pages", "Brief"))
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / "week.html"
+            self.ok("page", page.id, "--export", str(target))
+            self.assertIn("<iframe", target.read_text())
+            self.assertEqual(self.run_cli("page", page.id, "--export", str(target))[0], 2)
+        self.assertIn("/p/", self.ok("page", page.id, "--share"))
+        self.assertIn("/p/", self.ok("pages"))
+        self.assertIn("no longer works", self.ok("page", page.id, "--no-share"))
+        self.ok("page", page.id, "--delete")
+        self.assertIn("no pages yet", self.ok("pages"))
+
     def test_run_history_and_logs(self) -> None:
         self.add()
         run_id = self.ok("run", "Brief").split()[-1]

@@ -6,6 +6,14 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from .bot_browser import BrowserBridge
+from .bot_crew import CrewTools, SQLiteChangeLog, ensure_lead
+from .bot_pages import (
+    SHARE_HEADERS,
+    SHARE_PATH,
+    PageTools,
+    SQLitePageStore,
+    page_document,
+)
 from .bots import (
     BotError,
     BotNotFound,
@@ -19,6 +27,7 @@ from .bots import (
 
 BOT_PATH = "/api/bots"
 RUN_PATH = f"{BOT_PATH}/runs/"
+PAGE_PATH = f"{BOT_PATH}/pages/"
 Response = tuple[int, dict[str, Any]]
 
 
@@ -28,13 +37,48 @@ def local_bot_service(
     """Build the service for a resident server. Nothing runs until start()."""
     store = SQLiteBotStore(path)
     browser = BrowserBridge(store.settings)
-    return BotService(
+    service = BotService(
         store,
         RuntimeBotModel(runtime, store.settings, models=models, teams=teams),
         GrantedBotTools(store, connectors, browser=browser),
         IdleInferenceGate(interactive_activity(runtime), store.settings),
         browser=browser,
     )
+    pages = SQLitePageStore(store.path)
+    service.run_tools = (
+        CrewTools(service, SQLiteChangeLog(store.path), pages=pages, models=installed_models),
+        PageTools(pages),
+    )
+    return service
+
+
+def installed_models() -> list[str]:
+    """Models on this Mac that can hold a conversation."""
+    from .models import catalog_rows
+
+    return [
+        str(row["name"])
+        for row in catalog_rows()
+        if row.get("cached")
+        and row.get("support") == "ready"
+        and "chat" in (row.get("capabilities") or ())
+    ]
+
+
+def shared_page(service: BotService, path: str) -> Optional[tuple[str, dict[str, str]]]:
+    """The page behind a share link and the headers it needs, or None if there is none.
+
+    The only bot route that needs no key: whoever has the link can read that one page.
+    """
+    if not path.startswith(SHARE_PATH):
+        return None
+    tools = _tools_of(service, PageTools)
+    page = tools.pages.shared(path.removeprefix(SHARE_PATH)) if tools else None
+    return None if page is None else (page_document(page), SHARE_HEADERS)
+
+
+def _tools_of(service: BotService, kind: type) -> Any:
+    return next((tools for tools in service.run_tools if isinstance(tools, kind)), None)
 
 
 def is_bot_path(path: str) -> bool:
@@ -55,7 +99,12 @@ class BotEndpoints:
             f"{BOT_PATH}/notes": self._notes,
             f"{BOT_PATH}/messages": self._messages,
             f"{BOT_PATH}/events": self._events,
+            f"{BOT_PATH}/pages": self._pages,
+            f"{BOT_PATH}/changes": self._changes,
         }
+        if path.startswith(PAGE_PATH):
+            page_id = path.removeprefix(PAGE_PATH)
+            return self._respond(path, lambda: self._page(page_id))
         if path.startswith(RUN_PATH):
             run_id = path.removeprefix(RUN_PATH)
             return self._respond(
@@ -77,6 +126,10 @@ class BotEndpoints:
             f"{BOT_PATH}/notes": self._save_note,
             f"{BOT_PATH}/notes/delete": self._delete_note,
             f"{BOT_PATH}/settings": self._settings,
+            f"{BOT_PATH}/lead": self._lead,
+            f"{BOT_PATH}/changes/undo": self._undo,
+            f"{BOT_PATH}/pages/delete": self._delete_page,
+            f"{BOT_PATH}/pages/share": self._share_page,
             # Listing tools starts connector processes, so it is not a GET.
             f"{BOT_PATH}/tools": self._tools,
             # Collecting an action hands it out, so it is not a GET either.
@@ -186,6 +239,64 @@ class BotEndpoints:
 
     def _settings(self, payload: dict[str, Any]) -> Response:
         return _ok("bot-settings", settings=self.service.update_settings(payload).to_dict())
+
+    def _lead(self, payload: dict[str, Any]) -> Response:
+        """Choose the main bot by ID, clear it with null, or create the built-in one."""
+        store = self.service.store
+        if "bot_id" in payload:
+            store.set_lead(None if payload["bot_id"] is None else _text(payload, "bot_id"))
+            lead = store.lead()
+            bot = store.get(lead) if lead else None
+        else:
+            bot = ensure_lead(self.service, _text(payload, "model"))
+        return _ok("bot-lead", bot=None if bot is None else {**bot.to_dict(), "lead": True})
+
+    @property
+    def _crew(self) -> CrewTools:
+        return self._part(CrewTools)
+
+    @property
+    def _page_store(self) -> Any:
+        return self._part(PageTools).pages
+
+    def _part(self, kind: type) -> Any:
+        tools = _tools_of(self.service, kind)
+        if tools is None:
+            raise BotNotFound("this server does not offer that")
+        return tools
+
+    def _changes(self, query: dict[str, list[str]]) -> Response:
+        changes = self._crew.changes.list(
+            run_id=query.get("run_id", [None])[0], **_integers(query, "limit")
+        )
+        return _ok("bot-changes", changes=[change.to_dict() for change in changes])
+
+    def _undo(self, payload: dict[str, Any]) -> Response:
+        return _ok("bot-change", change=self._crew.undo(_text(payload, "change_id")).to_dict())
+
+    def _pages(self, query: dict[str, list[str]]) -> Response:
+        pages = self._page_store.list(query.get("bot_id", [None])[0])
+        return _ok("bot-pages", pages=[page.to_dict() for page in pages])
+
+    def _page(self, page_id: str) -> Response:
+        page = self._page_store.get(page_id)
+        if page is None:
+            raise BotNotFound("page was not found")
+        return _ok("bot-page", page=page.to_dict(), document=page_document(page))
+
+    def _share_page(self, payload: dict[str, Any]) -> Response:
+        # Required, so an incomplete request can never publish anything.
+        shared = payload.get("shared")
+        if not isinstance(shared, bool):
+            raise ValueError("shared must be true or false")
+        page = self._page_store.share(_text(payload, "page_id"), shared)
+        return _ok("bot-page-shared", page=page.to_dict())
+
+    def _delete_page(self, payload: dict[str, Any]) -> Response:
+        page_id = _text(payload, "page_id")
+        if not self._page_store.delete(page_id):
+            raise BotNotFound("page was not found")
+        return _ok("bot-page-deleted", page_id=page_id, removed=True)
 
     def _tools(self, _payload: dict[str, Any]) -> Response:
         return _ok("bot-tools", **self.service.available_tools())

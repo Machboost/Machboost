@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 from datetime import datetime
 import json
-import os
 from pathlib import Path
 import re
 import sys
@@ -15,9 +14,8 @@ from urllib.parse import urlencode
 
 from .bots import ACTIVE_STATES, WEB_MODES, BotBudget
 from .client import MachBoostAPIError, MachBoostClient, ensure_server
+from .schedule_text import UNIT_SECONDS, WEEKDAYS, describe_schedule, local_timezone
 
-WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
-UNIT_SECONDS = {"m": 60, "h": 3_600, "d": 86_400}
 RUN_POLL_SECONDS = 1.0
 CHAT_POLL_SECONDS = 0.25
 CHAT_HELP = "Type a message. /clear forgets the conversation, /exit leaves."
@@ -77,7 +75,32 @@ def add_bot_commands(
     change.add_argument("--no-teammates", action="store_true", help="Remove every teammate.")
 
     chat = command("chat", _chat, "Talk with a bot.")
-    chat.add_argument("bot", help="Bot name or ID.")
+    chat.add_argument("bot", nargs="?", help="Bot name or ID; your main bot if left out.")
+
+    lead = command(
+        "lead", _lead, "Create or choose the main bot, which creates and runs other bots for you."
+    )
+    lead.add_argument("bot", nargs="?", help="Make this bot the main one.")
+    lead.add_argument("--model", help="Create the built-in main bot with this model.")
+    lead.add_argument("--clear", action="store_true", help="Have no main bot.")
+    changes = command("changes", _changes, "List what the main bot did to other bots.")
+    changes.add_argument("--json", action="store_true")
+    command("undo", _undo, "Undo one of the main bot's changes.").add_argument("change_id")
+
+    pages = command("pages", _pages, "List pages that bots made.")
+    pages.add_argument("bot", nargs="?", help="Bot name or ID.")
+    pages.add_argument("--json", action="store_true")
+    page = command("page", _page, "Export, share, or delete one page.")
+    page.add_argument("page_id")
+    action = page.add_mutually_exclusive_group(required=True)
+    action.add_argument("--export", type=Path, metavar="FILE", help="Save as one HTML file.")
+    action.add_argument(
+        "--share",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Turn a read-only link on or off. It works for people who can reach this server.",
+    )
+    action.add_argument("--delete", action="store_true")
 
     show = command("show", _show, "Show a bot's configuration, notes, and recent runs.")
     show.add_argument("bot", help="Bot name or ID.")
@@ -167,34 +190,12 @@ def weekday_numbers(value: str) -> list[int]:
     return sorted({WEEKDAYS.index(name) for name in names})
 
 
-def local_timezone(link: Path = Path("/etc/localtime")) -> str:
-    """The IANA name is needed so that a schedule follows daylight saving time."""
-    if name := os.environ.get("TZ", "").lstrip(":"):
-        return name
-    _, found, name = os.path.realpath(link).partition("/zoneinfo/")
-    return name if found else "UTC"
-
-
 def printable(text: str) -> str:
     """Bots repeat text from files and the web, which must not control the terminal."""
     return "".join(
         character if character.isprintable() or character in "\n\t" else "\N{REPLACEMENT CHARACTER}"
         for character in text
     )
-
-
-def describe_schedule(schedule: dict[str, Any]) -> str:
-    if schedule["kind"] == "interval":
-        seconds = int(schedule["every_seconds"])
-        for unit in ("d", "h", "m"):
-            if seconds % UNIT_SECONDS[unit] == 0:
-                return f"every {seconds // UNIT_SECONDS[unit]}{unit}"
-        return f"every {seconds}s"
-    if schedule["kind"] == "daily":
-        days = schedule["weekdays"]
-        when = "daily" if len(days) == 7 else ",".join(WEEKDAYS[day] for day in days)
-        return f"{when} {schedule['at']} {schedule['timezone']}"
-    return "manual"
 
 
 def _print_json(value: Any, output: TextIO) -> int:
@@ -421,8 +422,95 @@ def _run(client: MachBoostClient, args: argparse.Namespace, output: TextIO) -> i
     return 0 if run["state"] == "succeeded" else 1
 
 
+def _lead(client: MachBoostClient, args: argparse.Namespace, output: TextIO) -> int:
+    if sum((args.bot is not None, args.model is not None, args.clear)) > 1:
+        raise ValueError("use only one of a bot, --model, and --clear")
+    if args.clear:
+        client.post("/api/bots/lead", {"bot_id": None})
+        print("there is no main bot now", file=output)
+        return 0
+    if args.bot is not None:
+        payload = {"bot_id": _find(client, args.bot)["id"]}
+    elif args.model is not None:
+        payload = {"model": args.model}
+    else:
+        bot = _main_bot(client)
+        print(f"{printable(bot['name'])} ({bot['id']})", file=output)
+        return 0
+    bot = client.post("/api/bots/lead", payload)["bot"]
+    print(f"{printable(bot['name'])} is your main bot: machboost bot chat", file=output)
+    return 0
+
+
+def _main_bot(client: MachBoostClient) -> dict[str, Any]:
+    bot = next((item for item in client.get("/api/bots")["bots"] if item.get("lead")), None)
+    if bot is None:
+        raise ValueError("there is no main bot yet; create it with machboost bot lead --model NAME")
+    return bot
+
+
+def _changes(client: MachBoostClient, args: argparse.Namespace, output: TextIO) -> int:
+    changes = client.get("/api/bots/changes")["changes"]
+    if args.json:
+        return _print_json(changes, output)
+    for change in changes:
+        undone = "  (undone)" if change["undone_at"] else ""
+        print(
+            f"{_time(change['created_at'])}  {change['action']:<8} "
+            f"{printable(change['bot_name'])}  {change['id']}{undone}",
+            file=output,
+        )
+    if not changes:
+        print("the main bot has changed nothing", file=output)
+    return 0
+
+
+def _undo(client: MachBoostClient, args: argparse.Namespace, output: TextIO) -> int:
+    change = client.post("/api/bots/changes/undo", {"change_id": args.change_id})["change"]
+    print(f"undone: {change['action']} {printable(change['bot_name'])}", file=output)
+    return 0
+
+
+def _pages(client: MachBoostClient, args: argparse.Namespace, output: TextIO) -> int:
+    query = f"?{urlencode({'bot_id': _find(client, args.bot)['id']})}" if args.bot else ""
+    pages = client.get(f"/api/bots/pages{query}")["pages"]
+    if args.json:
+        return _print_json(pages, output)
+    for page in pages:
+        link = f"  {client.endpoint}{page['share_path']}" if page["share_path"] else ""
+        print(f"{page['id']}  {_time(page['updated_at'])}  {printable(page['title'])}{link}",
+              file=output)
+    if not pages:
+        print("no pages yet; ask a bot to make one", file=output)
+    return 0
+
+
+def _page(client: MachBoostClient, args: argparse.Namespace, output: TextIO) -> int:
+    if args.export is not None:
+        document = client.get(f"/api/bots/pages/{args.page_id}")["document"]
+        # Never replace a file someone may still need.
+        with args.export.expanduser().open("x", encoding="utf-8") as file:
+            file.write(document)
+        print(f"saved {args.export}", file=output)
+    elif args.delete:
+        client.post("/api/bots/pages/delete", {"page_id": args.page_id})
+        print("deleted the page and its link", file=output)
+    else:
+        page = client.post(
+            "/api/bots/pages/share", {"page_id": args.page_id, "shared": args.share}
+        )["page"]
+        if page["share_path"]:
+            print(f"{client.endpoint}{page['share_path']}", file=output)
+            print(
+                "Anyone with this link who can reach this server can read the page.", file=output
+            )
+        else:
+            print("the link no longer works", file=output)
+    return 0
+
+
 def _chat(client: MachBoostClient, args: argparse.Namespace, output: TextIO) -> int:
-    bot = _find(client, args.bot)
+    bot = _find(client, args.bot) if args.bot else _main_bot(client)
     overview = client.get("/api/bots")
     if overview["paused"]:
         print("all bots are paused, so replies wait for `machboost bot resume`", file=output)

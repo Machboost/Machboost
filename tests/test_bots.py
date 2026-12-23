@@ -736,6 +736,26 @@ class TalkingTests(BotTestCase):
         self.assertEqual(chat, [])
         self.assertEqual([tool["function"]["name"] for tool in job], ["save_note"])
 
+    def test_a_bot_that_only_promises_is_reminded_once(self) -> None:
+        promise = BotReply("I need to look at the files. Let me do that now.")
+        self.model.replies = [promise, tool_reply("list_files", {"path": "."}), BotReply("Two.")]
+        bot = self.bot(file_root=str(self.root))
+        run = self.run_bot(bot)
+        self.assertEqual((run.state, run.result), ("succeeded", "Two."))
+        self.assertIn("did not do it", self.model.requests[1]["messages"][-1]["content"])
+
+        self.model.requests.clear()
+        self.model.replies = [promise, promise]
+        run = self.run_bot(bot)
+        self.assertEqual((run.state, run.result), ("succeeded", promise.content))
+        self.assertEqual(len(self.model.requests), 2)
+
+        for text in ("Done. Let me know if I should look again.", "It says you will read it."):
+            self.model.requests.clear()
+            self.model.replies = [BotReply(text)]
+            self.assertEqual(self.run_bot(bot).result, text)
+            self.assertEqual(len(self.model.requests), 1)
+
     def test_a_missing_file_points_to_the_file_list(self) -> None:
         bot = self.bot(file_root=str(self.root))
         call = {"id": "1", "function": {"name": "read_file", "arguments": {"path": "README"}}}
@@ -1274,10 +1294,12 @@ class RuntimeModelTests(BotTestCase):
         self.addCleanup(runtime.close)
         store = SQLiteBotStore(self.root / "real.sqlite3")
         self.addCleanup(store.close)
+        connectors = MCPConnectorManager(self.extensions)
+        self.addCleanup(connectors.close)
         service = BotService(
             store,
             RuntimeBotModel(runtime, store.settings),
-            GrantedBotTools(store, MCPConnectorManager(self.extensions)),
+            GrantedBotTools(store, connectors),
             IdleInferenceGate(interactive_activity(runtime), store.settings),
         )
         service.update_settings({"idle_grace_seconds": 0, "poll_seconds": 0.01})
