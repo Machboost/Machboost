@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib
 import os
 import re
+import shutil
 import sys
 import threading
 import time
@@ -33,6 +34,41 @@ from ..vision import (
 from ..vision_auto import choose_vision_token_policy
 from ..vision_policy import choose_cold_vision
 from ..vision_tokens import configure_post_fusion_vision
+
+PROMPT_CACHE_IDLE_SECONDS = 24 * 60 * 60
+
+
+def prune_prompt_caches(
+    root: Path, *, keep: str, max_bytes: int, now: Optional[float] = None
+) -> list[str]:
+    """Hold the prompt caches of all models together to the limit of one.
+
+    Each model has a folder of its own, so without this every model that was ever used
+    would keep its share. The least recently used go first. Folders used within the last
+    day stay, because another loaded model may be reading them.
+    """
+    if not root.is_dir():
+        return []
+    now = time.time() if now is None else now
+    folders = []
+    for folder in root.iterdir():
+        if folder.is_symlink() or not folder.is_dir():
+            continue
+        stats = [item.stat() for item in folder.rglob("*") if item.is_file()]
+        used = max((item.st_mtime for item in stats), default=folder.stat().st_mtime)
+        folders.append((used, sum(item.st_size for item in stats), folder))
+    total = sum(size for _used, size, _folder in folders)
+    removed = []
+    for used, size, folder in sorted(folders, key=lambda item: item[0]):
+        if total <= max_bytes:
+            break
+        if folder.name == keep or now - used < PROMPT_CACHE_IDLE_SECONDS:
+            continue
+        shutil.rmtree(folder, ignore_errors=True)
+        total -= size
+        removed.append(folder.name)
+    return removed
+
 
 
 @dataclass(frozen=True)
@@ -1103,11 +1139,17 @@ class MLXVLMAccelerator:
                 except ValueError:
                     max_gb = 8.0
                 try:
-                    manager_options["disk"] = disk_store(
+                    max_bytes = int(max_gb * (1 << 30))
+                    store = disk_store(
                         disk_root,
                         namespace=self._apc_disk_namespace(),
                         num_workers=1,
-                        max_bytes=int(max_gb * (1 << 30)),
+                        max_bytes=max_bytes,
+                    )
+                    manager_options["disk"] = store
+                    # The store decides its folder's name, so ask it rather than guess.
+                    prune_prompt_caches(
+                        disk_root, keep=Path(store.dir).name, max_bytes=max_bytes
                     )
                 except Exception:
                     # Disk persistence is an acceleration tier, never a reason
