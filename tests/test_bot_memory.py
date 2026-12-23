@@ -6,6 +6,7 @@ import sqlite3
 import threading
 from types import SimpleNamespace
 import unittest
+from unittest import mock
 
 from machboost.bot_memory import (
     EARLIER,
@@ -523,6 +524,10 @@ class RecallTests(MemoryTestCase):
 
         self.tell(bot, "Which animal is mine?")
         self.assertIn("beagle", self.prompt())
+        with mock.patch.object(embedder, "embed", side_effect=RuntimeError("busy")):
+            with self.assertLogs("machboost.bot_memory", "WARNING"):
+                self.tell(bot, "Which animal is mine?")
+        self.assertIn("bicycle", self.prompt())
         embedder.loaded = False
         self.tell(bot, "Which animal is mine?")
         self.assertIn("bicycle", self.prompt())
