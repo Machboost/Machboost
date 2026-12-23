@@ -44,9 +44,10 @@ IMAGE_MODELS = {
             revision="f4ddfcec21b9aab1b0e72c3da877d392234f3fbb",
             parts=("text_encoder", "tokenizer", "transformer", "vae"),
             download_size_gb=5.9,
-            minimum_memory_gb=16.0,
-            working_memory_gb=9.0,
-            steps=8,
+            minimum_memory_gb=24.0,
+            working_memory_gb=9.5,
+            # Eight steps took 60% longer and looked no better.
+            steps=5,
         ),
     )
 }
