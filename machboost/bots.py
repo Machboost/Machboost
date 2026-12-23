@@ -372,6 +372,7 @@ class BotConfig:
     thinking: str = "off"
     notify: bool = True
     pages: bool = True
+    images: bool = False
     budget: BotBudget = field(default_factory=BotBudget)
     created_at: float = 0.0
     updated_at: float = 0.0
@@ -394,6 +395,7 @@ class BotConfig:
         _choice(self.thinking, "thinking", THINKING_LEVELS)
         _boolean(self.notify, "notify")
         _boolean(self.pages, "pages")
+        _boolean(self.images, "images")
         if len({(grant.server_id, grant.tool) for grant in self.grants}) != len(self.grants):
             raise ValueError("each tool can be granted only once")
 
@@ -2892,6 +2894,10 @@ class BotService:
                 raise BotNotFound("bot was not found")
         if self.browser is not None:
             self.browser.forget(bot_id)
+        for tools in self.run_tools:
+            forget = getattr(tools, "forget", None)
+            if forget is not None:
+                forget(bot_id)
 
     def run_now(self, bot_id: str) -> BotRun:
         run = self.store.enqueue(bot_id, trigger="manual", now=self.wall_clock())
@@ -2946,6 +2952,11 @@ class BotService:
 
     def events(self, *, after: int = 0, limit: int = 100) -> tuple[list[BotEvent], int]:
         return self.store.events(after=after, limit=limit)
+
+    def is_stopping(self, run_id: str) -> bool:
+        """Whether a run was cancelled, paused, or is being parked, for tools that take long."""
+        stop = self._active.get(run_id)
+        return stop is not None and stop.is_set()
 
     def _stop(self, run_id: str) -> None:
         stop = self._active.get(run_id)
