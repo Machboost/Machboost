@@ -10,6 +10,8 @@ import threading
 import time
 from typing import Callable, Optional, Protocol, Sequence
 
+from .sandbox import Blocked, Sandbox, SandboxError, Unconfined
+
 SHELL = "/bin/zsh"
 POLL_SECONDS = 0.05
 # Time for output to arrive after a command ends.
@@ -20,10 +22,6 @@ STOP_SECONDS = 3.0
 MAX_BACKGROUND = 8
 MAX_BUFFERED_CHARS = 200_000
 READ_BYTES = 64 * 1024
-# Set for MachBoost itself and not meant for the commands it runs.
-PRIVATE_VARIABLES = (
-    "MACHBOOST_API_TOKEN", "MACHBOOST_API_KEY", "PYTHONDONTWRITEBYTECODE", "PYTHONUNBUFFERED",
-)
 # Reads "+ group" and "- group" lines. Its input closes when MachBoost ends for any
 # reason, a crash included, and then it stops every group that is still listed.
 GUARD_SCRIPT = """
@@ -37,6 +35,9 @@ done
 for group in $groups; do kill -KILL -- "-$group" 2>/dev/null; done
 """
 
+# How programs report what the system refused, in any letter case.
+REFUSED = "peration not permitted"
+
 OutputListener = Callable[[str], None]
 
 
@@ -48,9 +49,13 @@ class CommandResult:
     process_id: Optional[str] = None
     timed_out: bool = False
     cancelled: bool = False
+    # What the sandbox refused, when the command failed.
+    blocked: tuple[Blocked, ...] = ()
 
 
 class CommandRunner(Protocol):
+    sandbox: Sandbox
+
     def run(
         self,
         command: str,
@@ -138,8 +143,9 @@ class _Running:
 class ProcessRunner:
     """Run commands in their own process groups, in the foreground or the background."""
 
-    def __init__(self, root: os.PathLike[str] | str) -> None:
+    def __init__(self, root: os.PathLike[str] | str, *, sandbox: Optional[Sandbox] = None) -> None:
         self.root = str(root)
+        self.sandbox: Sandbox = sandbox or Unconfined()
         self._background: dict[str, _Running] = {}
         self._foreground: set[_Running] = set()
         self._lock = threading.Lock()
@@ -173,14 +179,19 @@ class ProcessRunner:
         code = running.process.returncode
         if code is None and not background:
             self._end(running)
-            return CommandResult(running.take(), None, timed_out=True)
+            output = running.take()
+            return CommandResult(output, None, timed_out=True, blocked=self._blocked(output))
         if code is not None:
             running.finished.wait(DRAIN_SECONDS)
         if running.alive():
             # Either asked for, or left behind by something like "server &".
             return CommandResult(running.take(), code, process_id=self._keep(running))
         self._forget(running)
-        return CommandResult(running.take(), code)
+        output = running.take()
+        return CommandResult(output, code, blocked=self._blocked(output) if code or REFUSED in output else ())
+
+    def _blocked(self, output: str) -> tuple[Blocked, ...]:
+        return tuple(self.sandbox.blocked(output))
 
     def read(
         self, process_id: str, *, wait: float = 0, cancel: Optional[threading.Event] = None
@@ -235,18 +246,22 @@ class ProcessRunner:
             guard.wait()
 
     def _start(self, command: str, on_output: Optional[OutputListener]) -> _Running:
-        environment = {
-            name: value for name, value in os.environ.items() if name not in PRIVATE_VARIABLES
-        }
+        with self._lock:
+            sessions = [item.process.pid for item in (*self._background.values(), *self._foreground)]
+        try:
+            launch = self.sandbox.launch(SHELL, command, sessions=sessions)
+        except (OSError, subprocess.SubprocessError) as exc:
+            # Never run it unprotected instead.
+            raise SandboxError(f"The sandbox could not start: {exc}") from exc
         with self._lock:
             if self._closed:
                 raise RuntimeError("the coding session has ended")
             self._ensure_guard()
             try:
                 process = subprocess.Popen(
-                    [SHELL, "-lc", command],
+                    launch.arguments,
                     cwd=self.root,
-                    env=environment,
+                    env=launch.environment,
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT,
