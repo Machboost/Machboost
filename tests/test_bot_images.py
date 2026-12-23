@@ -115,6 +115,19 @@ class ToolTests(base.BotTestCase):
         request = self.images.requests[-1]
         self.assertEqual((request.seed, request.height), (77, 1216))
 
+    def test_a_model_sees_the_whole_latest_description(self) -> None:
+        bot = self.bot(images=True)
+        prompt = "a fox in the snow, " + "soft light, " * 20 + "watercolor"
+        self.draw(bot, {"prompt": prompt})
+        self.draw(bot, {"prompt": prompt[:80] + "..."})
+        (tool,) = [
+            tool["function"] for tool in self.model.requests[-1]["tools"]
+            if tool["function"]["name"] == MAKE_IMAGE
+        ]
+        self.assertIn(prompt, tool["parameters"]["properties"]["image_id"]["description"])
+        # Repeating the start of it is a mistake that would only cost a minute.
+        self.assertEqual(len(self.images.requests), 1)
+
     def test_another_bots_picture_cannot_be_used(self) -> None:
         first, second = self.bot(images=True), self.bot(name="Other", images=True)
         self.draw(first, {"prompt": "a fox", "shape": "tall"})
