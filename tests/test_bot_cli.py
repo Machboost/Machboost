@@ -111,6 +111,25 @@ class BotCLITests(BotAPITestCase):
         self.ok("page", page.id, "--delete")
         self.assertIn("no pages yet", self.ok("pages"))
 
+    def test_memory_can_be_searched_changed_and_forgotten(self) -> None:
+        self.ok("add", "Brief", "--model", "m", "--instructions", "x")
+        self.assertIn("nothing remembered yet", self.ok("memory", "Brief"))
+        added = self.ok("memory", "Brief", "--add", "My sister is Ana").split()[-1]
+        self.ok("memory", "Brief", "--add", "I like tea")
+        found = self.ok("memory", "Brief", "--search", "SISTER")
+        self.assertIn("you added\n  My sister is Ana", found)
+        self.assertNotIn("tea", found)
+
+        self.ok("memory", "Brief", "--edit", added, "My sister is Eva")
+        self.ok("memory", "Brief", "--share", added)
+        self.assertIn("(shared with every bot)\n  My sister is Eva", self.ok("memory", "Brief"))
+        self.ok("memory", "Brief", "--unshare", added)
+        self.assertNotIn("shared", self.ok("memory", "Brief"))
+        self.ok("memory", "Brief", "--delete", added)
+        self.ok("set", "Brief", "--no-memory")
+        self.assertIn("memory is off", self.ok("memory", "Brief"))
+        self.assertIn("forgot 1 memories", self.ok("memory", "Brief", "--forget-everything"))
+
     def test_run_history_and_logs(self) -> None:
         self.add()
         run_id = self.ok("run", "Brief").split()[-1]
