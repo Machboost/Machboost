@@ -584,6 +584,8 @@ public struct BotTool: Decodable, Equatable, Identifiable, Sendable {
     public let tool: String
     public let description: String?
     public let fingerprint: String
+    /// Whether it seems to only look things up. Nil on servers that do not say.
+    public let readOnly: Bool?
     public var id: String { "\(serverID)/\(tool)" }
 
     public init(
@@ -591,19 +593,22 @@ public struct BotTool: Decodable, Equatable, Identifiable, Sendable {
         serverName: String,
         tool: String,
         description: String?,
-        fingerprint: String
+        fingerprint: String,
+        readOnly: Bool? = nil
     ) {
         self.serverID = serverID
         self.serverName = serverName
         self.tool = tool
         self.description = description
         self.fingerprint = fingerprint
+        self.readOnly = readOnly
     }
 
     enum CodingKeys: String, CodingKey {
         case tool, description, fingerprint
         case serverID = "server_id"
         case serverName = "server_name"
+        case readOnly = "read_only"
     }
 }
 
