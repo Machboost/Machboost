@@ -67,6 +67,8 @@ class CommandRunner(Protocol):
 
     def stop(self, process_id: str) -> CommandResult: ...
 
+    def news(self) -> list[tuple[str, CommandResult]]: ...
+
     def running(self) -> list[tuple[str, str]]: ...
 
     def close(self) -> None: ...
@@ -207,6 +209,13 @@ class ProcessRunner:
         self._end(running)
         self._drop(process_id)
         return CommandResult(running.take(), running.process.returncode)
+
+    def news(self) -> list[tuple[str, CommandResult]]:
+        """What background commands printed since anyone looked, and which have ended."""
+        with self._lock:
+            known = list(self._background)
+        results = [(process_id, self.read(process_id)) for process_id in known]
+        return [(process_id, item) for process_id, item in results if item.output or not item.process_id]
 
     def running(self) -> list[tuple[str, str]]:
         with self._lock:
