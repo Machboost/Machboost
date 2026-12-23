@@ -2885,6 +2885,9 @@ class BotService:
                 files=payload.get("files", "read"),
                 files_ask=payload.get("files_ask", True),
             )
+        elif existing is not None and bot.files != existing.files and "files_ask" not in payload:
+            # Not having to ask before edits says nothing about commands.
+            bot = replace(bot, files_ask=True)
         if bot.file_root is None:
             bot = replace(bot, files="read", files_ask=True)
         known = set(existing.teammates) if existing is not None else set()
