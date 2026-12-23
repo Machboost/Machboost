@@ -280,6 +280,7 @@ typealias Conversation = MachBoostPersistence.Conversation
 typealias ChatMessage = MachBoostPersistence.ChatMessage
 typealias ChatAttachment = MachBoostPersistence.ChatAttachment
 typealias AttachmentStore = MachBoostPersistence.AttachmentStore
+typealias PictureStore = MachBoostPersistence.PictureStore
 typealias ConversationExporter = MachBoostPersistence.ConversationExporter
 
 typealias ServerConfiguration = MachBoostDaemonClient.ServerConfiguration
