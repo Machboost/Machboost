@@ -207,8 +207,8 @@ class MeaningRules:
     certainty: float = 0.3
 
     def broken(self, prompt: str) -> Optional[str]:
-        # The request cannot close its own frame.
-        prompt = re.sub(r"</?\s*request\s*>", " ", prompt, flags=re.IGNORECASE)
+        # Without these the request cannot end its frame or its turn, as in <|im_end|>.
+        prompt = re.sub(r"[<>]", " ", prompt)
         for reason, question in QUESTIONS.items():
             scores = self.judge(FRAME.format(prompt=prompt, question=question), (YES, NO))
             if scores[YES] >= self.certainty:
