@@ -12,7 +12,8 @@ from machboost.bot_api import BotEndpoints
 from machboost.bot_crew import REQUEST_ACCESS, CrewTools, SQLiteChangeLog, ensure_lead
 from machboost.bot_files import FileTools, SQLiteFileChangeLog
 from machboost.bots import BROWSER_BUDGET, BotBudget, BotReply
-from machboost.sandbox import Unconfined
+from machboost.sandbox import Access, Unconfined
+from machboost.sandbox_grants import FileGrants
 from machboost.sandbox_seatbelt import Seatbelt
 from tests import test_bots as base
 
@@ -99,6 +100,9 @@ class AccessTests(FileBotCase):
         self.assertEqual((moved.files, moved.files_ask), ("read", True))
         kept = self.service.configure({"id": bot.id, "files": "run", "files_ask": False, "name": "New"})
         self.assertEqual((kept.files, kept.files_ask), ("run", False))
+        self.service.configure({"id": bot.id, "files": "edit", "files_ask": False})
+        raised = self.service.configure({"id": bot.id, "files": "run"})
+        self.assertEqual((raised.files, raised.files_ask), ("run", True))
         gone = self.service.configure({"id": bot.id, "file_root": None})
         self.assertEqual((gone.files, gone.files_ask, gone.budget), ("read", True, BotBudget()))
         with self.assertRaises(ValueError):
@@ -226,6 +230,13 @@ class CommandTests(FileBotCase):
         self.assertNotIn("canary", result)
         self.assertIn("[Blocked by the sandbox]", result)
 
+    def test_what_the_owner_allowed_for_their_own_work_is_not_for_bots(self) -> None:
+        FileGrants().add(str(self.root), Access("read", str(self.base / "secret")))
+        run = self.ask(
+            self.worker(files_ask=False), tool_reply("run_command", {"command": f"cat {self.base}/secret"}), BotReply("ok")
+        )
+        self.assertNotIn("canary", self.results(run)[0])
+
     def test_the_owner_can_let_one_command_reach_one_thing_once(self) -> None:
         command = tool_reply("run_command", {"command": f"cat {self.base}/secret"})
         # Asked about what is new, even though this bot otherwise need not ask.
@@ -251,7 +262,7 @@ class CommandTests(FileBotCase):
         self.assertFalse((self.root / "late").exists())
 
     def test_without_a_sandbox_no_command_runs(self) -> None:
-        with mock.patch("machboost.coding.project_sandbox", return_value=Unconfined()):
+        with mock.patch("machboost.bot_files.project_sandbox", return_value=Unconfined()):
             run = self.ask(
                 self.worker(files_ask=False), tool_reply("run_command", {"command": "touch made"}), BotReply("ok")
             )
