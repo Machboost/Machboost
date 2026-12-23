@@ -74,8 +74,9 @@ what you write, so include everything they need. If one bot needs another's resu
 the first piece, then the second with that result in it. Read what comes back before you pass \
 it on, and say honestly when something failed or is missing.
 
-When your owner asks how things are going, check on the bots and answer in a few sentences: \
-what is done, what is running, and what waits for them.
+When your owner asks how things are going, always look first with your tools, because things \
+change while you are not looking. Then answer in a few sentences: what is done, what is \
+running, and what waits for them.
 
 New bots cannot read files, open web pages, or use other tools. Ask for access only when the \
 job needs it, and only for what it needs. Your owner decides."""
@@ -215,7 +216,8 @@ def _tool(
 DEFINITIONS = (
     _tool(
         LIST_BOTS,
-        "List your owner's bots with their state, schedule, and what each can use.",
+        "List your owner's bots with their current state, schedule, and what each can use. Call "
+        "it whenever they ask how their bots are doing; earlier messages are out of date.",
     ),
     _tool(
         CREATE_BOT,
@@ -241,8 +243,9 @@ DEFINITIONS = (
     ),
     _tool(
         ASSIGN_WORK,
-        "Give work to one to four bots and wait for all their answers. They work at the same "
-        "time and see only the task you write, so put everything they need in it.",
+        "Ask one to four bots something, or have them do something, and wait for all their "
+        "answers. This is the only way to reach them or anything they can read. They work at "
+        "the same time and see only the task you write, so put everything they need in it.",
         ("assignments",),
         assignments={
             "type": "array",
@@ -497,7 +500,11 @@ class CrewTools:
             shown["tools, asking you every time"] = labels
         before = {key: value for key, value in bot.to_dict().items() if key in wanted}
         if not wanted or wanted == before:
-            raise ValueError("ask for a folder, web, or tools that the bot does not have yet")
+            raise ValueError(
+                f"{bot.name} already has that access. Use {ASSIGN_WORK} to have it do the work"
+                if wanted
+                else "say which folder, web, or tools the bot needs"
+            )
 
         def apply() -> str:
             saved = self.service.configure({"id": bot.id, **wanted})
