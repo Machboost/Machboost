@@ -949,6 +949,13 @@ public final class MachBoostAPI: MachBoostAPIProtocol, @unchecked Sendable {
         return try await perform(request)
     }
 
+    func upload<Response: Decodable>(_ path: String, body: Data, contentType: String) async throws -> Response {
+        var request = try request(path: path, method: "POST")
+        request.setValue(contentType, forHTTPHeaderField: "Content-Type")
+        request.httpBody = body
+        return try await perform(request)
+    }
+
     private func perform<Response: Decodable>(_ request: URLRequest) async throws -> Response {
         let (data, response) = try await session.data(for: request)
         try validate(response: response, data: data)
