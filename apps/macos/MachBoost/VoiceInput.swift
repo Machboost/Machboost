@@ -234,6 +234,9 @@ struct SpokenDraft: Equatable {
         wasEdited(draft) ? draft : original
     }
 
+    /// Whether nothing was typed before talking.
+    var isAlone: Bool { before.isEmpty }
+
     func wasEdited(_ draft: String) -> Bool { draft != written }
 
     /// Nil when the text was changed by hand, which is then left alone.
