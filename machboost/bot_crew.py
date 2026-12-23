@@ -25,6 +25,7 @@ from .bots import (
     DAY_SECONDS,
     FILE_MODES,
     NOTE_TOOL,
+    SEARCH_TOOL,
     TEAMMATE_TRIGGER,
     BotConfig,
     BotConflict,
@@ -39,6 +40,7 @@ from .bots import (
     _one_line as one_line,
     validated_file_root,
 )
+from .coding_tools import coding_tools
 from .schedule_text import describe_schedule, parsed_schedule
 
 LIST_BOTS = "list_bots"
@@ -512,9 +514,15 @@ class CrewTools:
         shown: dict[str, Any] = {}
         files = text(arguments, "files").lower()
         folder = text(arguments, "folder")
+        # Models also name the tools that come with a folder. Asking for one means the folder.
+        built_in = {tool["function"]["name"] for tool in (*coding_tools(), SEARCH_TOOL)}
+        named = listed(arguments.get("tools"))
+        names = [name for name in named if name.strip() not in built_in]
+        if len(names) < len(named):
+            files = files or "read"
         others = any(flag(arguments.get(name)) for name in ("web", "browser", "images"))
         if not folder and bot.file_root is None and (
-            files or not (others or listed(arguments.get("tools")))
+            files or not (others or names)
         ):
             folder = lead.file_root or ""
         if folder:
@@ -541,7 +549,7 @@ class CrewTools:
         if flag(arguments.get("images")):
             wanted["images"] = True
             shown["making pictures"] = {"from": bot.images, "to": True}
-        if names := listed(arguments.get("tools")):
+        if names:
             grants, labels = self._grants(bot, names)
             wanted["grants"] = grants
             shown["tools"] = labels
