@@ -195,6 +195,11 @@ final class AppState {
     }
 
     /// Run a bot action and show any failure. Returns whether it worked.
+    /// The address other people use for shared pages, or nil while only this Mac can open them.
+    var pageShareEndpoint: URL? {
+        configuration.lanEnabled ? configuration.advertisedEndpoint : nil
+    }
+
     @discardableResult
     func performBotAction(
         _ action: @MainActor (any MachBoostBotAPI) async throws -> Void
