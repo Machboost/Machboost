@@ -560,6 +560,21 @@ class CodingWorkspaceTests(unittest.TestCase):
         self.assertIn("Stopped bg1", stopped.content)
         self.assertEqual(workspace.runner.running(), [])
 
+    def test_what_a_server_printed_comes_with_the_next_command(self):
+        workspace = self.workspace()
+        workspace.execute(call("run_command", {
+            "command": "while [ ! -e go ]; do sleep 0.05; done; echo server failed; touch seen; "
+                       "while [ ! -e end ]; do sleep 0.05; done; exit 5",
+            "background": True,
+        }))
+        wait = "until [ -e seen ]; do sleep 0.05; done; sleep 0.2"
+        first = workspace.execute(call("run_command", {"command": f"touch go; {wait}; echo asked"}))
+        self.assertTrue(first.content.startswith("exit_code=0\nasked\n\n[bg1 is running.]\nserver failed"))
+        second = workspace.execute(call("run_command", {"command": "touch end; sleep 0.5; exit 1"}))
+        self.assertIn("[bg1 has ended with exit_code=5.]", second.content)
+        third = workspace.execute(call("run_command", {"command": "true"}))
+        self.assertEqual(third.content, "exit_code=0")
+
     def test_a_command_given_as_words_is_quoted(self):
         result = self.workspace().execute(
             call("run_command", {"command": "printf", "arguments": ["%s", "a b; echo c"]})
