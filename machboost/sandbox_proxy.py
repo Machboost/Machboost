@@ -7,12 +7,13 @@ looks up names itself, because a name lookup alone can already carry data out.
 
 from __future__ import annotations
 
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 import select
 import socket
 import threading
 from typing import BinaryIO, Callable, Optional, Protocol
 
+from .local_server import LocalHTTPServer
 from .public_fetch import AddressDenied, Fetcher, FetchLimits, PublicFetcher, is_public
 
 HTTPS_PORT = 443
@@ -59,7 +60,7 @@ class SiteProxy:
         class Handler(_Handler):
             owner = proxy
 
-        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self._server = LocalHTTPServer(("127.0.0.1", 0), Handler)
         self._server.daemon_threads = True
         self.port = self._server.server_address[1]
         threading.Thread(target=self._server.serve_forever, name="machboost-site-proxy", daemon=True).start()
