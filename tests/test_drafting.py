@@ -291,7 +291,8 @@ class DraftedDecodingTests(unittest.TestCase):
             self.tokens(engine, request)
         self.assertEqual(self.tokens(engine, request), self.expected(request))
         self.assertEqual(
-            engine.snapshot()["drafting"], {"active": False, "reason": "out of memory"}
+            engine.snapshot()["drafting"],
+            {"active": False, "reason": "it failed during a reply", "error": "out of memory"},
         )
 
     def test_a_draft_that_cannot_load_or_help_leaves_the_model_working(self):
@@ -302,7 +303,8 @@ class DraftedDecodingTests(unittest.TestCase):
 
         self.assertFalse(engine.call(engine.backend.enable_drafting, broken))
         self.assertEqual(
-            engine.snapshot()["drafting"], {"active": False, "reason": "weights are incomplete"}
+            engine.snapshot()["drafting"],
+            {"active": False, "reason": "it could not be loaded", "error": "weights are incomplete"},
         )
         self.draft.evaluate = lambda tokens: (_ for _ in ()).throw(RuntimeError("bad shapes"))
         self.assertFalse(engine.call(engine.backend.enable_drafting, lambda: self.draft))
