@@ -132,9 +132,11 @@ class _Handler(BaseHTTPRequestHandler):
         site, path = (GO_SUMS_SITE, path[len(GO_SUMS):]) if path.startswith(GO_SUMS) else (GO_SITE, path)
         try:
             found = self.owner.fetcher.fetch(f"https://{site}/{path}", GO_LIMITS, accept="*/*")
-        except (OSError, ValueError):
-            # Go asks for things that do not exist as a matter of course.
-            self.send_error(404)
+        except (OSError, ValueError) as exc:
+            # Go asks for things that do not exist as a matter of course. A connection that
+            # failed is something else, and must not look like a package that is missing.
+            failed = isinstance(exc, OSError) or isinstance(exc.__cause__, OSError)
+            self.send_error(*((502, "The package could not be downloaded") if failed else (404,)))
             return
         self._answer(found.data, found.content_type)
 
