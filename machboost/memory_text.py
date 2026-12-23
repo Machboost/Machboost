@@ -105,6 +105,15 @@ _FIRST_PERSON = re.compile(
 )
 
 
+# Many people leave the question mark out.
+_STARTS_ASKING = re.compile(
+    r"(?:(?:ok|okay|and|so|hey|hi|please)\b\W*)*(?:what|what['’]?s|who|who['’]?s|whose|when|where|"
+    r"why|how|which|is|are|was|were|can|could|do|does|did|will|would|should|tell|explain|define|"
+    r"translate|calculate|spell|fix)\b",
+    re.IGNORECASE,
+)
+
+
 def about_themselves(text: str) -> bool:
     """Whether someone states something about themselves, rather than only asking."""
     return any(
@@ -116,7 +125,8 @@ def about_themselves(text: str) -> bool:
 def only_asks(text: str) -> bool:
     """A question that says nothing about whoever asks it."""
     return not _FIRST_PERSON.search(text) and all(
-        sentence.endswith("?") for sentence in _SENTENCES.split(text)
+        sentence.endswith("?") or _STARTS_ASKING.match(sentence)
+        for sentence in _SENTENCES.split(text)
     )
 
 
