@@ -107,6 +107,7 @@ class CodingHost:
             "tools": [
                 {"effect": tool.effect, "repeatable": tool.repeatable, "definition": tool.definition()}
                 for tool in TOOLS
+                if tool.offered
             ],
             "prompt": coding_prompt("{policy}", guidance),
             "guidance": sources,
