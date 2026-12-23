@@ -12,7 +12,7 @@ import time
 from typing import Any, Callable, Optional, Sequence, TextIO
 from urllib.parse import urlencode
 
-from .bots import ACTIVE_STATES, WEB_MODES, BotBudget
+from .bots import ACTIVE_STATES, FILE_MODES, WEB_MODES, BotBudget
 from .client import MachBoostAPIError, MachBoostClient, ensure_server
 from .schedule_text import UNIT_SECONDS, WEEKDAYS, describe_schedule, local_timezone
 
@@ -52,6 +52,17 @@ def add_bot_commands(
     add.add_argument("--days", type=weekday_numbers, metavar="mon,tue", help="Days for --daily.")
     add.add_argument("--timezone", help="Time zone for --daily, such as Europe/Madrid.")
     add.add_argument("--folder", type=Path, help="Let the bot read files in this folder.")
+    add.add_argument(
+        "--files",
+        choices=FILE_MODES,
+        help="What it may do in the folder: read (default), edit, or run commands and edit. It asks "
+        "you before every edit and command.",
+    )
+    add.add_argument(
+        "--files-without-asking",
+        action="store_true",
+        help="Let it edit and run in the folder without asking. Commands stay in the sandbox.",
+    )
     add.add_argument(
         "--ask",
         action="append",
@@ -346,6 +357,8 @@ def _add(client: MachBoostClient, args: argparse.Namespace, output: TextIO) -> i
     }
     if args.folder is not None:
         payload["file_root"] = str(args.folder.expanduser().resolve())
+        if args.files not in (None, "read"):
+            payload |= {"files": args.files, "files_ask": not args.files_without_asking}
     if args.max_steps is not None:
         payload["budget"] = {"max_steps": args.max_steps}
     saved = client.post("/api/bots", payload)
@@ -376,7 +389,8 @@ def _show(client: MachBoostClient, args: argparse.Namespace, output: TextIO) -> 
         f"model:    {bot['model']}",
         f"schedule: {describe_schedule(bot['schedule'])}",
         f"next run: {_time(bot['status']['next_run_at'])}",
-        f"folder:   {bot['file_root'] or 'none'}",
+        f"folder:   {bot['file_root'] or 'none'}"
+        + (f" ({bot['files']}{', asks' if bot['files_ask'] else ''})" if bot.get("files", "read") != "read" else ""),
         f"web:      {bot['web']}",
         f"teammates: {', '.join(names.get(item, item) for item in bot['teammates']) or 'none'}",
         *(
