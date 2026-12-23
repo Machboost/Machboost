@@ -130,6 +130,27 @@ enum CodingTranscript {
     }
 }
 
+/// Notices a reply that announces work instead of doing it, as `machboost/coding_turns.py`
+/// does. Smaller models often end with "I will now fix the tests" and no tool call.
+enum CodingTurn {
+    static let maximumNudges = 2
+    static let nudge = "You said what you would do but called no tool, so nothing has happened. Do it now by calling a tool. Only if the whole request is already complete, say so in one sentence."
+    private static let closingCharacters = 300
+
+    /// Once something was changed or run, earlier sentences usually describe what was
+    /// done, so only the end of the reply counts.
+    static func announcesWork(_ reply: String, acted: Bool) -> Bool {
+        let prose = reply.replacingOccurrences(
+            of: #"(?s)```.*?(?:```|\z)"#, with: "", options: .regularExpression
+        ).trimmingCharacters(in: .whitespacesAndNewlines)
+        let part = acted ? String(prose.suffix(closingCharacters)) : prose
+        return part.range(
+            of: #"\b(?:I(?:['’]ll| will| am going to|['’]m going to)|let me(?! know)|let['’]s|(?:next|now),? I)\b"#,
+            options: [.regularExpression, .caseInsensitive]
+        ) != nil
+    }
+}
+
 extension [APIChatMessage] {
     /// Adds a remark from the user's side. Several chat templates refuse two user
     /// messages in a row, so it joins the last one when there is one.
