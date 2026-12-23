@@ -44,6 +44,7 @@ from .bot_browser import (
 )
 from .code_search import candidate_files
 from .coding import MAX_FILE_BYTES, SKIP_DIRECTORIES, CodingWorkspace, coding_tools
+from .coding_tools import normalized_arguments
 from .mac_apps import MAC_MODES, MacApp, allowed_apps
 from .scheduler import RequestAdmissionError
 from .public_fetch import FetchLimits
@@ -2193,6 +2194,9 @@ class GrantedBotTools:
             if check.request:
                 return self._call_connector(bot, name, arguments, cancel_event)
             workspace = self._workspace(str(bot.file_root))
+            # Checked under the names the workspace will use, or a synonym would slip past.
+            arguments = normalized_arguments(name, arguments)
+            call = {**call, "function": {"name": name, "arguments": arguments}}
             if name == "read_file" and _is_secret(workspace.root, arguments.get("path")):
                 return ToolResult(
                     "Denied: bots cannot open files that usually hold passwords or keys", "denied"

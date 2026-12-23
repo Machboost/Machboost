@@ -18,6 +18,10 @@ final class DaemonManager {
     private(set) var ownsProcess = false
     private(set) var authenticationRequired = false
 
+    private static let commandVariables: Set<String> = [
+        "HOME", "LC_ALL", "LOGNAME", "SHELL", "TMPDIR", "USER",
+    ]
+
     private var process: Process?
     private var outputPipe: Pipe?
     private let sourceRootOverride: URL?
@@ -233,6 +237,22 @@ final class DaemonManager {
             }
             return text
         }.value
+    }
+
+    /// How to start the coding tools with the same runtime as the server.
+    func codingHostLaunch() throws -> CodingHostLaunch {
+        let launch = try runtimeLaunch()
+        let inherited = ProcessInfo.processInfo.environment
+        // Commands inherit this, so it holds only what a login shell needs to start.
+        var environment = inherited.filter { Self.commandVariables.contains($0.key) }
+        environment["PATH"] = inherited["PATH"] ?? "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+        environment["LANG"] = inherited["LANG"] ?? "en_US.UTF-8"
+        return CodingHostLaunch(
+            executable: launch.executable,
+            arguments: launch.prefixArguments,
+            workingDirectory: launch.workingDirectory,
+            environment: Self.launchEnvironment(base: environment, apiToken: nil)
+        )
     }
 
     private func waitUntilReady(api: MachBoostAPI, process: Process) async throws {

@@ -40,6 +40,9 @@ final class AppState {
     private static let localPoolID = UUID(uuidString: "00000000-0000-0000-0000-000000000000")!
 
     let daemon = DaemonManager()
+    @ObservationIgnored lazy var codingHosts = CodingHostPool { [daemon] in
+        try daemon.codingHostLaunch()
+    }
     let hostDiscovery = MachBoostHostDiscovery()
     let bots: BotsModel
     private let usesUITestAPI: Bool
