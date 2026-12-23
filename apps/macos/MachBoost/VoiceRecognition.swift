@@ -64,7 +64,8 @@ final class AnalyzerSpeechRecognizer: SpeechRecognizing {
                     if result.isFinal { settled += text }
                 }
                 let text = try await final
-                output.yield(text.isEmpty ? settled : text)
+                // Only the careful one takes loud static for words, about once in six times.
+                output.yield(text.isEmpty || !settled.contains(where: \.isLetter) ? settled : text)
                 output.finish()
             } catch {
                 output.finish(throwing: error)
