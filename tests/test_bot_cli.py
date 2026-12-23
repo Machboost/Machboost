@@ -16,8 +16,10 @@ from machboost.bot_cli import (
     run_bot,
     weekday_numbers,
 )
+from machboost.bot_files import FileTools
 from machboost.bots import BotReply
 from machboost.client import MachBoostClient
+from machboost.coding import FileChange
 from tests.test_bot_api import BotAPITestCase
 
 
@@ -71,6 +73,27 @@ class BotCLITests(BotAPITestCase):
         self.assertEqual(json.loads(self.ok("show", bot.id, "--json"))["bot"]["id"], bot.id)
         self.ok("remove", "Brief")
         self.assertIn("no bots yet", self.ok("list"))
+
+    def test_file_access_edits_and_undo(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            self.add("--folder", folder, "--files", "edit")
+            (bot,) = self.service.store.list()
+            self.assertEqual((bot.files, bot.files_ask), ("edit", True))
+            self.ok("set", "Brief", "--files-without-asking")
+            self.assertFalse(self.service.store.get(bot.id).files_ask)
+            self.assertIn("(edit)", self.ok("show", "Brief"))
+            self.ok("set", "Brief", "--files", "run")
+            self.assertIn("(run, asks)", self.ok("show", "Brief"))
+            self.assertIn("changed no files", self.ok("edits", "Brief"))
+
+            (root / "a").write_text("new\n")
+            log = next(tools for tools in self.service.run_tools if isinstance(tools, FileTools)).changes
+            run = self.service.run_now(bot.id)
+            change = log.record(self.service.store.get(bot.id), run, FileChange("a", b"old\n", b"new\n"), now=1e10)
+            self.assertIn("-old\n+new\n", self.ok("edits", "Brief"))
+            self.assertIn("undone: a", self.ok("undo", change.id))
+            self.assertEqual((root / "a").read_text(), "old\n")
 
     def test_the_main_bot_is_created_chosen_and_cleared(self) -> None:
         code, _output, errors = self.run_cli("lead")
