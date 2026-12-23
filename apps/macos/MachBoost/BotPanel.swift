@@ -3,13 +3,14 @@ import SwiftUI
 
 /// What can be open beside a bot's conversation.
 enum BotPanelTab: String, CaseIterable, Identifiable {
-    case browser, runs, notes, about
+    case browser, pages, runs, notes, about
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
         case .browser: "Browser"
+        case .pages: "Pages"
         case .runs: "Runs"
         case .notes: "Notes"
         case .about: "About"
@@ -19,6 +20,7 @@ enum BotPanelTab: String, CaseIterable, Identifiable {
     var symbol: String {
         switch self {
         case .browser: "globe"
+        case .pages: "chart.bar.doc.horizontal"
         case .runs: "clock.arrow.circlepath"
         case .notes: "note.text"
         case .about: "slider.horizontal.3"
@@ -37,20 +39,23 @@ struct BotPanel<Page: View>: View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Spacer(minLength: 0)
-                HStack(spacing: 2) {
-                    ForEach(tabs) { item in button(item) }
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 2) { ForEach(tabs) { button($0, showsTitles: true) } }
+                    HStack(spacing: 2) { ForEach(tabs) { button($0, showsTitles: false) } }
                 }
                 .padding(3)
                 .background(AppStyle.inset, in: Capsule())
                 Spacer(minLength: 0)
             }
+            .padding(.leading, 12)
+            .padding(.trailing, 40)
             .overlay(alignment: .trailing) {
                 Button(action: close) { Image(systemName: "xmark") }
                     .buttonStyle(AppIconButtonStyle())
+                    .padding(.trailing, 10)
                     .accessibilityLabel("Close side panel")
                     .help("Close side panel")
             }
-            .padding(.horizontal, 12)
             .frame(height: 54)
             page(tab)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -65,12 +70,14 @@ struct BotPanel<Page: View>: View {
         .padding(.top, 2)
     }
 
-    private func button(_ item: BotPanelTab) -> some View {
+    private func button(_ item: BotPanelTab, showsTitles: Bool) -> some View {
         let isSelected = item == tab
         return Button { tab = item } label: {
             HStack(spacing: 5) {
                 Image(systemName: item.symbol).font(.system(size: 11, weight: .medium))
-                Text(item.title).font(.system(size: 12, weight: .medium)).lineLimit(1).fixedSize()
+                if isSelected || showsTitles {
+                    Text(item.title).font(.system(size: 12, weight: .medium)).lineLimit(1).fixedSize()
+                }
             }
             .foregroundStyle(isSelected ? AppStyle.ink : AppStyle.inkMuted)
             .padding(.horizontal, 11)
@@ -80,6 +87,7 @@ struct BotPanel<Page: View>: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(item.title)
+        .help(item.title)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
