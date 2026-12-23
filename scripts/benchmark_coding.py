@@ -2,8 +2,9 @@
 """Have a local model solve small repository tasks with `machboost code`.
 
 Every task runs in a throwaway repository and is judged by checks the model never
-sees. The agent works without approvals, so on macOS it runs in a sandbox that cannot
-write to home folders.
+sees. The agent works without approvals, so it runs in a sandbox that can write only to
+its own repository and temporary folder, and reach only this Mac. Models do try to
+install packages.
 """
 
 from __future__ import annotations
@@ -28,7 +29,11 @@ SCHEMA_VERSION = "machboost.coding_benchmark.v1"
 DEFAULT_ENDPOINT = "http://127.0.0.1:11435"
 DEFAULT_TIMEOUT_SECONDS = 180
 CHECK_TIMEOUT_SECONDS = 60
-SANDBOX = '(version 1)(allow default)(deny file-write* (subpath "/Users"))'
+SANDBOX = (
+    '(version 1)(allow default)(deny file-write*)'
+    '(allow file-write* (subpath (param "FOLDER")) (literal "/dev/null") (literal "/dev/tty"))'
+    '(deny network-outbound)(allow network-outbound (remote ip "localhost:*") (remote unix-socket))'
+)
 TOOL_LINE = re.compile(r"^tool> (\S+) \[(\w+)\]", re.MULTILINE)
 
 
@@ -392,9 +397,13 @@ def run_task(task: Task, args: argparse.Namespace) -> Outcome:
             "--permission-mode", "bypass", "--max-tool-rounds", str(args.max_tool_rounds),
             "--temperature", str(args.temperature),
         ]
-        if shutil.which("sandbox-exec"):
-            command = ["sandbox-exec", "-p", SANDBOX, *command]
-        environment = {**os.environ, "PYTHONPATH": str(args.source), "PYTHONDONTWRITEBYTECODE": "1"}
+        temporary = root.parent / "tmp"
+        temporary.mkdir()
+        command = ["sandbox-exec", "-D", f"FOLDER={root.parent}", "-p", SANDBOX, *command]
+        environment = {
+            **os.environ, "PYTHONPATH": str(args.source), "PYTHONDONTWRITEBYTECODE": "1",
+            "TMPDIR": str(temporary),
+        }
         prompt = task.prompt.replace("{port}", port)
         started = time.monotonic()
         transcript = ""
@@ -456,6 +465,8 @@ def main(argv: Sequence[str] | None = None, *, solve: Callable[..., Outcome] = r
     parser.add_argument("--transcripts", type=Path, help="Folder for full transcripts.")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args(argv)
+    if solve is run_task and not shutil.which("sandbox-exec"):
+        parser.error("this needs sandbox-exec, which comes with macOS")
     chosen = [
         task for task in tasks()
         if not args.only or any(text in task.name for text in args.only)
