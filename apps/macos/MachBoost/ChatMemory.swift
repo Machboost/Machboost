@@ -65,7 +65,9 @@ struct ChatMemorySettings: View {
                 Divider()
                 HStack {
                     Spacer()
-                    Button("Done") { isShown = false }.keyboardShortcut(.defaultAction)
+                    Button("Done") { isShown = false }
+                        .buttonStyle(.appPrimary)
+                        .keyboardShortcut(.defaultAction)
                 }
                 .padding(14)
             }
