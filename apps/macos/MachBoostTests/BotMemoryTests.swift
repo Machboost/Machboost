@@ -38,6 +38,7 @@ final class BotMemoryTests: XCTestCase {
         try await api.changeBotMemory(id: "m", .content("I like coffee"))
         try await api.changeBotMemory(id: "m", .shared(true))
         try await api.changeBotMemory(id: "m", .current(false))
+        try await api.changeBotMemory(id: "m", .keep)
         try await api.deleteBotMemory(id: "m")
         try await api.forgetBotMemory(botID: "b")
         try await api.setBotMemory(botID: "b", enabled: false)
@@ -48,6 +49,7 @@ final class BotMemoryTests: XCTestCase {
             "POST /api/bots/memory content=I like coffee memory_id=m",
             "POST /api/bots/memory memory_id=m shared=1",
             "POST /api/bots/memory current=0 memory_id=m",
+            "POST /api/bots/memory keep=1 memory_id=m",
             "POST /api/bots/memory/delete memory_id=m",
             "POST /api/bots/memory/forget bot_id=b",
             "POST /api/bots id=b memory=0",
