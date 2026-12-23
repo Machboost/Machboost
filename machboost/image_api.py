@@ -120,7 +120,11 @@ def handle_images(handler: Any, payload: dict[str, Any], request_id: str) -> Non
         raise
     except Exception as exc:
         # The status line is already sent, so the stream has to carry the problem.
-        code = getattr(exc, "code", None) or getattr(exc, "reason", None) or "image_failed"
+        causes = (exc, exc.__cause__)
+        code = next(
+            filter(None, (getattr(item, name, None) for item in causes for name in ("code", "reason"))),
+            "image_failed",
+        )
         send({"type": "error", "error": {"message": str(exc), "code": code}})
 
 
