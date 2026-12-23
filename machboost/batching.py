@@ -398,7 +398,8 @@ class MLXBatchBackend:
             getattr(layer, "max_size", 0) for layer in probe
         )
         self._drafting: Optional[SoloDrafting] = None
-        self._drafting_error: Optional[str] = None
+        # Why guessing is off: words for people, and the error behind them.
+        self._drafting_off: Optional[tuple[str, Optional[str]]] = None
         self._batch = self._new_batch()
         self._self_check()
 
@@ -421,11 +422,11 @@ class MLXBatchBackend:
             planner = GuessPlanner(self._measure_drafting(model))
         except Exception as exc:
             # Guessing is optional, so nothing about it may stop the model.
-            self._drafting_error = str(exc) or type(exc).__name__
+            self._drafting_off = ("it could not be loaded", str(exc) or type(exc).__name__)
             self.reset()
             return False
         if not planner.count():
-            self._drafting_error = "no speed gain measured on this Mac"
+            self._drafting_off = ("no speed gain measured on this Mac", None)
             return False
         self._drafting = SoloDrafting(model, planner)
         return True
@@ -433,8 +434,9 @@ class MLXBatchBackend:
     def drafting_info(self) -> Optional[dict[str, Any]]:
         if self._drafting is not None:
             return {"active": True, "reason": None, **self._drafting.snapshot()}
-        if self._drafting_error is not None:
-            return {"active": False, "reason": self._drafting_error}
+        if self._drafting_off is not None:
+            reason, error = self._drafting_off
+            return {"active": False, "reason": reason, "error": error}
         return None
 
     def _measure_drafting(self, model: DraftModel) -> list[float]:
@@ -571,7 +573,8 @@ class MLXBatchBackend:
                 result = self._drafting.step(self._batch._generation_batch, request)
         except Exception as exc:
             # This reply is lost, but later ones must not fail the same way.
-            self._drafting, self._drafting_error = None, str(exc) or type(exc).__name__
+            self._drafting = None
+            self._drafting_off = ("it failed during a reply", str(exc) or type(exc).__name__)
             raise
         if result is None:
             return None
