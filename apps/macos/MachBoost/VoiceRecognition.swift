@@ -22,15 +22,17 @@ enum SpeechRecognizers {
 }
 
 /// Apple's on-device model for macOS 26 and later. It has no network mode at all.
+///
+/// It listens twice. One analyzer guesses early, so that words appear while speaking.
+/// The other waits for more context and is more accurate, so its words are the ones that
+/// stay. Measured together in one analyzer, both turn out as inaccurate as the early one.
 @available(macOS 26, *)
 final class AnalyzerSpeechRecognizer: SpeechRecognizing {
     private let locale: Locale
     private let session = Locked(Session())
 
     private struct Session {
-        var analyzer: SpeechAnalyzer?
-        var input: AsyncStream<AnalyzerInput>.Continuation?
-        var converter: AudioFormatConverter?
+        var lines: [AnalyzerLine] = []
         var work: Task<Void, Never>?
     }
 
@@ -40,8 +42,6 @@ final class AnalyzerSpeechRecognizer: SpeechRecognizing {
 
     func start() async throws -> AsyncThrowingStream<String, Error> {
         let language = try await Self.installedLanguage(for: locale)
-        // One guesses early, so that words appear while speaking. The other waits for
-        // more context and is more accurate, so its words are the ones that stay.
         let early = SpeechTranscriber(
             locale: language, transcriptionOptions: [],
             reportingOptions: [.volatileResults, .fastResults], attributeOptions: []
@@ -50,70 +50,47 @@ final class AnalyzerSpeechRecognizer: SpeechRecognizing {
             locale: language, transcriptionOptions: [],
             reportingOptions: [], attributeOptions: []
         )
-        let modules: [any SpeechModule] = [early, careful]
-        guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: modules) else {
+        guard let earlyLine = try await AnalyzerLine(early), let carefulLine = try await AnalyzerLine(careful) else {
             throw VoiceProblem.languageUnavailable(VoiceLanguage.name(of: locale))
         }
-        let analyzer = SpeechAnalyzer(modules: modules)
-        try await analyzer.prepareToAnalyze(in: format)
-        let (audio, input) = AsyncStream<AnalyzerInput>.makeStream()
         let (words, output) = AsyncThrowingStream<String, Error>.makeStream()
-        try await analyzer.start(inputSequence: audio)
-
         let work = Task {
             do {
-                async let careful = Self.finalText(of: careful)
+                async let final = Self.finalText(of: careful)
                 var settled = ""
                 for try await result in early.results {
                     let text = String(result.text.characters)
                     output.yield(settled + text)
                     if result.isFinal { settled += text }
                 }
-                let text = try await careful
+                let text = try await final
                 output.yield(text.isEmpty ? settled : text)
                 output.finish()
             } catch {
                 output.finish(throwing: error)
             }
         }
-        session.withLock {
-            $0 = Session(
-                analyzer: analyzer, input: input,
-                converter: AudioFormatConverter(to: format), work: work
-            )
-        }
+        session.withLock { $0 = Session(lines: [earlyLine, carefulLine], work: work) }
         return words
     }
 
     func append(_ buffer: AVAudioPCMBuffer) {
-        session.withLock {
-            guard let input = $0.input, let converted = $0.converter?.convert(buffer) else { return }
-            input.yield(AnalyzerInput(buffer: converted))
-        }
+        session.withLock { $0.lines.forEach { $0.append(buffer) } }
     }
 
     func finish() {
-        guard let analyzer = endInput() else { return }
-        Task {
-            do {
-                try await analyzer.finalizeAndFinishThroughEndOfInput()
-            } catch {
-                await analyzer.cancelAndFinishNow()
-            }
-        }
+        takeLines().forEach { $0.finish() }
     }
 
     func cancel() {
         session.withLock { $0.work?.cancel() }
-        guard let analyzer = endInput() else { return }
-        Task { await analyzer.cancelAndFinishNow() }
+        takeLines().forEach { $0.cancel() }
     }
 
-    private func endInput() -> SpeechAnalyzer? {
+    private func takeLines() -> [AnalyzerLine] {
         session.withLock {
-            defer { $0.input = nil; $0.analyzer = nil }
-            $0.input?.finish()
-            return $0.analyzer
+            defer { $0.lines = [] }
+            return $0.lines
         }
     }
 
@@ -134,6 +111,47 @@ final class AnalyzerSpeechRecognizer: SpeechRecognizing {
             throw VoiceProblem.languageNotDownloaded(supported)
         }
         return supported
+    }
+}
+
+/// One analyzer and the audio going into it, used only while its owner holds a lock.
+@available(macOS 26, *)
+private final class AnalyzerLine: @unchecked Sendable {
+    private let analyzer: SpeechAnalyzer
+    private let input: AsyncStream<AnalyzerInput>.Continuation
+    private let converter: AudioFormatConverter
+
+    init?(_ transcriber: SpeechTranscriber) async throws {
+        guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber]) else {
+            return nil
+        }
+        let (audio, input) = AsyncStream<AnalyzerInput>.makeStream()
+        analyzer = SpeechAnalyzer(modules: [transcriber])
+        self.input = input
+        converter = AudioFormatConverter(to: format)
+        try await analyzer.prepareToAnalyze(in: format)
+        try await analyzer.start(inputSequence: audio)
+    }
+
+    func append(_ buffer: AVAudioPCMBuffer) {
+        guard let converted = converter.convert(buffer) else { return }
+        input.yield(AnalyzerInput(buffer: converted))
+    }
+
+    func finish() {
+        input.finish()
+        Task { [analyzer] in
+            do {
+                try await analyzer.finalizeAndFinishThroughEndOfInput()
+            } catch {
+                await analyzer.cancelAndFinishNow()
+            }
+        }
+    }
+
+    func cancel() {
+        input.finish()
+        Task { [analyzer] in await analyzer.cancelAndFinishNow() }
     }
 }
 
