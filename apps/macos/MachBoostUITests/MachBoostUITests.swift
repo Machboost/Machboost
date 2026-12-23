@@ -40,15 +40,15 @@ final class MachBoostUITests: XCTestCase {
             app.buttons["Continue"].click()
         }
 
-        XCTAssertTrue(app.staticTexts["Chats"].exists)
-        XCTAssertTrue(app.staticTexts["Bots"].exists)
+        XCTAssertTrue(app.buttons["Chats"].exists)
+        XCTAssertTrue(app.buttons["Bots"].exists)
         XCTAssertTrue(app.staticTexts["Connections"].exists)
         XCTAssertTrue(app.staticTexts["Models"].exists)
         XCTAssertTrue(app.staticTexts["Server"].exists)
         XCTAssertTrue(app.staticTexts["Settings"].exists)
         XCTAssertFalse(app.buttons["reasoning-effort-selector"].exists)
         XCTAssertLessThan(
-            app.staticTexts["Chats"].frame.minY,
+            app.buttons["Chats"].frame.minY,
             app.staticTexts["Apps"].frame.minY
         )
     }
@@ -545,7 +545,7 @@ final class MachBoostUITests: XCTestCase {
         let continueButton = app.buttons["Continue"]
         XCTAssertTrue(continueButton.waitForExistence(timeout: 5))
         continueButton.click()
-        XCTAssertTrue(app.staticTexts["Chats"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["Chats"].waitForExistence(timeout: 3))
     }
 
     @MainActor
@@ -679,33 +679,93 @@ final class MachBoostUITests: XCTestCase {
     }
 
     @MainActor
-    func testBotChoiceOpensAConversationThatReplies() {
-        let app = launchApp(environment: ["MACHBOOST_UI_TEST_BOTS": "1"])
-        XCTAssertTrue(app.buttons["New chat"].waitForExistence(timeout: 10))
-        let choice = app.descendants(matching: .any)["choose-bot"].firstMatch
-        XCTAssertTrue(choice.waitForExistence(timeout: 10))
-        focus(choice)
-        XCTAssertTrue(app.menuItems["New bot…"].waitForExistence(timeout: 3))
-        app.menuItems["Weekly TODO sweep"].click()
+    func testWritingToANewBotStartsItWithoutAForm() {
+        let app = launchApp()
+        XCTAssertTrue(app.buttons["new-chat"].waitForExistence(timeout: 10))
+        app.buttons["Bots"].click()
 
+        // With no bots yet, the tab itself is the place to start one.
+        let composer = app.textFields["bot-composer"]
+        XCTAssertTrue(composer.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["start-bot"].exists)
+        focus(composer)
+        composer.typeText("hey\r")
+
+        XCTAssertTrue(app.buttons["sidebar-bot-My bot"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.sheets.count, 0)
+        XCTAssertTrue(app.staticTexts["hey"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Fixture reply to your message."].waitForExistence(timeout: 10))
+
+        // A starter needs no typing at all.
+        app.buttons["start-bot"].click()
+        let starter = app.buttons["Start Study buddy"]
+        XCTAssertTrue(starter.waitForHittable(timeout: 5))
+        starter.click()
+        XCTAssertTrue(app.staticTexts["Talk to Study buddy"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["sidebar-bot-Study buddy"].exists)
+    }
+
+    @MainActor
+    func testChatsAndBotsHaveSeparateListsAndKeepTheirPlace() {
+        let app = launchApp(environment: [
+            "MACHBOOST_UI_TEST_BOTS": "many",
+            "MACHBOOST_UI_TEST_CHATS": "40",
+        ])
+        let chat = app.buttons.containing(NSPredicate(format: "label BEGINSWITH %@", "Dinner ideas 2")).firstMatch
+        let bot = app.buttons["sidebar-bot-Issue triage"]
+        XCTAssertTrue(chat.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Today"].exists)
+        XCTAssertFalse(bot.exists)
+        chat.click()
+
+        app.buttons["Bots"].click()
+        XCTAssertTrue(bot.waitForExistence(timeout: 5))
+        XCTAssertFalse(chat.exists)
+        XCTAssertFalse(app.staticTexts["Today"].exists)
+        XCTAssertTrue(app.textFields["Search bots"].exists)
+        bot.click()
+        XCTAssertTrue(app.staticTexts["Issue triage wants to use add_comment"].waitForExistence(timeout: 5))
+
+        app.buttons["Chats"].click()
+        XCTAssertTrue(chat.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.textFields["bot-composer"].exists)
+        app.buttons["Bots"].click()
+        XCTAssertTrue(app.staticTexts["Issue triage wants to use add_comment"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testBotRepliesAppearWhileTheyAreWritten() {
+        let app = launchApp(environment: ["MACHBOOST_UI_TEST_BOTS": "1"])
+        openBot("Weekly TODO sweep", in: app)
         XCTAssertTrue(app.staticTexts["Talk to Weekly TODO sweep"].waitForExistence(timeout: 5))
         let composer = app.textFields["bot-composer"]
-        XCTAssertTrue(composer.waitForExistence(timeout: 5))
         focus(composer)
         composer.typeText("Anything urgent?\r")
+
         XCTAssertTrue(app.staticTexts["Anything urgent?"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["stop-bot"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any)["bot-live-text"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["stop-bot"].exists)
+        XCTAssertFalse(app.staticTexts["Fixture reply to your message."].exists)
+
         XCTAssertTrue(app.staticTexts["Fixture reply to your message."].waitForExistence(timeout: 10))
         XCTAssertTrue(app.buttons["stop-bot"].waitForNonExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["sidebar-bot-Weekly TODO sweep"].exists)
+        XCTAssertFalse(app.descendants(matching: .any)["bot-live-text"].firstMatch.exists)
+    }
+
+    @MainActor
+    func testChatRepliesAppearWhileTheyAreWritten() {
+        let app = launchApp()
+        send("Stream a long reply", in: app)
+        XCTAssertTrue(app.staticTexts.containing(
+            NSPredicate(format: "value CONTAINS %@", "of a long reply.")
+        ).firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["stop-generation"].exists)
     }
 
     @MainActor
     func testBotConversationShowsTeammatesToolsAndApprovals() {
         let app = launchApp(environment: ["MACHBOOST_UI_TEST_BOTS": "1"])
-        let brief = app.buttons["sidebar-bot-Morning project brief"]
-        XCTAssertTrue(brief.waitForExistence(timeout: 10))
-        brief.click()
+        openBot("Morning project brief", in: app)
         XCTAssertTrue(app.staticTexts["to Issue triage"].waitForExistence(timeout: 5))
         app.buttons["activity-run_chat"].click()
         XCTAssertTrue(app.buttons.containing(
@@ -769,9 +829,9 @@ final class MachBoostUITests: XCTestCase {
             "MACHBOOST_UI_TEST_BOTS": "1",
             "MACHBOOST_UI_TEST_NOTIFICATION_CLICK": "1",
         ])
-        XCTAssertTrue(app.buttons["New chat"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["new-chat"].waitForExistence(timeout: 10))
         app.typeKey("w", modifierFlags: .command)
-        XCTAssertTrue(app.buttons["New chat"].waitForNonExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["new-chat"].waitForNonExistence(timeout: 3))
 
         XCTAssertTrue(app.staticTexts["Issue triage wants to use add_comment"].waitForExistence(timeout: 20))
         XCTAssertTrue(app.textFields["bot-composer"].exists)
@@ -804,7 +864,10 @@ final class MachBoostUITests: XCTestCase {
         ])
         XCTAssertTrue(app.buttons["bot-run_brief"].waitForExistence(timeout: 10))
         XCTAssertFalse(app.textFields["bot-composer"].exists)
-        XCTAssertFalse(app.descendants(matching: .any)["choose-bot"].exists)
+        // Without conversations there is nothing to write to, so the form still opens.
+        app.buttons["start-bot"].click()
+        XCTAssertTrue(app.buttons["save-bot"].waitForExistence(timeout: 5))
+        app.buttons["Cancel"].click()
         XCTAssertFalse(app.buttons["toggle-browser"].exists)
     }
 
@@ -883,6 +946,15 @@ final class MachBoostUITests: XCTestCase {
     @MainActor
     private func focus(_ element: XCUIElement) {
         element.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+    }
+
+    @MainActor
+    private func openBot(_ name: String, in app: XCUIApplication) {
+        XCTAssertTrue(app.buttons["Bots"].waitForExistence(timeout: 10))
+        app.buttons["Bots"].click()
+        let row = app.buttons["sidebar-bot-\(name)"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.click()
     }
 
     @MainActor
