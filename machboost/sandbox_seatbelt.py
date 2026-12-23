@@ -9,11 +9,13 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import replace
+from functools import lru_cache
 import json
 import os
 from pathlib import Path
 import re
 import secrets
+import shutil
 import subprocess
 import sys
 import threading
@@ -167,6 +169,28 @@ def build_profile(
 
 # What Git itself is made of. Large file storage is the one extension people rely on.
 GIT_PROGRAMS = r"^(/usr/bin/git|/bin/(sh|bash)|/(Applications|Library|opt|usr/local|nix)/.*/(git|git-[a-z-]+))$"
+
+
+APPLE_GIT = "/usr/bin/git"
+XCRUN = "/usr/bin/xcrun"
+XCRUN_SECONDS = 60
+
+
+@lru_cache(maxsize=1)
+def git_program() -> str:
+    """The Git to confine with `reading_only`.
+
+    Apple's only passes the call on. To find the real one in Xcode it starts other programs
+    and writes a file, and a confined Git can do neither.
+    """
+    git = shutil.which("git") or "git"
+    if git != APPLE_GIT:
+        return git
+    try:
+        found = subprocess.run([XCRUN, "--find", "git"], capture_output=True, text=True, timeout=XCRUN_SECONDS)
+    except (OSError, subprocess.TimeoutExpired):
+        return git
+    return found.stdout.strip() if found.returncode == 0 and found.stdout.startswith("/") else git
 
 
 def reading_only(root: Path, arguments: Sequence[str], *, runs: str = "") -> list[str]:
