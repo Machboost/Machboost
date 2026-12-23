@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import json
 import sqlite3
 import threading
@@ -11,6 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, AsyncIterator, Iterable, Optional, Sequence
 
+from .mcp_sessions import ConnectorSessions, PersistentSessions, plain_error
 from .storage import private_file
 
 
@@ -378,19 +378,29 @@ class ExtensionStore:
         )
 
 
+MAX_SERVER_TOOLS = 1_000
+
+
 class MCPConnectorManager:
-    def __init__(self, store: ExtensionStore) -> None:
+    def __init__(
+        self, store: ExtensionStore, *, sessions: Optional[ConnectorSessions] = None
+    ) -> None:
         self.store = store
+        self.sessions = sessions or PersistentSessions(self._connect, store.server)
+
+    def close(self) -> None:
+        self.sessions.close()
 
     def list_tools(self, server_id: str) -> list[dict[str, Any]]:
         server = self._required_server(server_id)
         try:
-            tools = asyncio.run(self._list_tools(server))
+            tools = self.sessions.submit(self._list_tools(server))
         except Exception as exc:
+            reason = plain_error(exc)
             self.store.record_server_status(
-                server.id, status="error", error=str(exc), tool_count=0
+                server.id, status="error", error=reason, tool_count=0
             )
-            raise RuntimeError(f"{server.name}: {exc}") from exc
+            raise RuntimeError(f"{server.name}: {reason}") from exc
         self.store.record_server_status(
             server.id, status="ready", tool_count=len(tools), error=None
         )
@@ -439,22 +449,30 @@ class MCPConnectorManager:
         if not server.enabled:
             raise ValueError(f"connector is disabled: {server.name}")
         try:
-            return asyncio.run(
+            return self.sessions.submit(
                 self._call_tool(server, str(name or "").strip(), arguments or {})
             )
         except Exception as exc:
+            reason = plain_error(exc)
             self.store.record_server_status(
                 server.id,
                 status="error",
-                error=str(exc),
+                error=reason,
                 tool_count=server.tool_count,
             )
-            raise RuntimeError(f"{server.name}: {exc}") from exc
+            raise RuntimeError(f"{server.name}: {reason}") from exc
 
     async def _list_tools(self, server: MCPServerConfig) -> list[dict[str, Any]]:
-        async with self._client(server) as client:
-            result = await client.list_tools()
-        tools = getattr(result, "tools", ())
+        tools: list[Any] = []
+        async with self.sessions.client(server) as client:
+            cursor: Optional[str] = None
+            # Servers may answer in pages. The cap only stops one that never ends.
+            while len(tools) < MAX_SERVER_TOOLS:
+                result = await client.list_tools(cursor=cursor, cache_mode="bypass")
+                tools.extend(getattr(result, "tools", ()))
+                cursor = getattr(result, "next_cursor", None)
+                if not cursor:
+                    break
         return [
             {
                 "server_id": server.id,
@@ -476,7 +494,7 @@ class MCPConnectorManager:
     ) -> dict[str, Any]:
         if not name:
             raise ValueError("MCP tool name is required")
-        async with self._client(server) as client:
+        async with self.sessions.client(server) as client:
             result = await client.call_tool(name, arguments)
         content = [_model_dump(item) for item in getattr(result, "content", ())]
         text = _mcp_result_text(content, getattr(result, "structured_content", None))
@@ -497,9 +515,10 @@ class MCPConnectorManager:
         }
 
     @asynccontextmanager
-    async def _client(self, server: MCPServerConfig) -> AsyncIterator[Any]:
+    async def _connect(self, server: MCPServerConfig, log: Any) -> AsyncIterator[Any]:
         try:
             from mcp import Client, StdioServerParameters
+            from mcp.client.stdio import stdio_client
         except ImportError as exc:
             raise RuntimeError(
                 "MCP support is missing. Reinstall MachBoost to restore its connector runtime."
@@ -510,7 +529,7 @@ class MCPConnectorManager:
                 args=list(server.args),
                 env=dict(server.env) or None,
             )
-            async with Client(parameters) as client:
+            async with Client(stdio_client(parameters, errlog=log)) as client:
                 yield client
             return
         if not server.headers:
@@ -560,7 +579,8 @@ def _mcp_result_text(content: Sequence[Any], structured: Any) -> str:
             resource = item["resource"]
             if isinstance(resource, dict) and resource.get("text"):
                 parts.append(str(resource["text"]))
-    if structured is not None:
+    # Servers that describe their output send it twice, as text and as data.
+    if structured is not None and not any(_repeats(part, structured) for part in parts):
         scalar_result = (
             structured.get("result")
             if isinstance(structured, dict) and set(structured) == {"result"}
@@ -569,6 +589,16 @@ def _mcp_result_text(content: Sequence[Any], structured: Any) -> str:
         if not isinstance(scalar_result, str) or scalar_result not in parts:
             parts.append(json.dumps(structured, ensure_ascii=False, separators=(",", ":")))
     return "\n\n".join(parts).strip()
+
+
+def _repeats(text: str, structured: Any) -> bool:
+    if isinstance(structured, dict) and len(structured) == 1:
+        if text.strip() == str(next(iter(structured.values()))).strip():
+            return True
+    try:
+        return bool(json.loads(text) == structured)
+    except ValueError:
+        return False
 
 
 MCP_GATEWAY_TOOLS: tuple[dict[str, Any], ...] = (
