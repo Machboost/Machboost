@@ -379,8 +379,9 @@ PAGE_TOOL = function_tool(
     "Show your owner an interactive web page you write: a calculator, game, tracker, form, or "
     "diagram. For numbers and charts use show_dashboard instead. Send one HTML document with "
     "all style and script inline. It works offline: nothing loads from the internet and "
-    "nothing is saved. Colors --text, --muted, --surface, --line, --accent follow light and "
-    "dark mode, and MachBoost.chart(element, {type, title, labels, series}) draws a chart.",
+    "nothing is saved. Text, inputs, buttons, and tables are already styled for light and dark "
+    "mode, so write little CSS and take colors only from --text, --muted, --surface, --line, "
+    "--accent. MachBoost.chart(element, {type, title, labels, series}) draws a chart.",
     {
         "type": "object",
         "properties": {"title": _TEXT, "html": _TEXT, "page_id": _PAGE_ID},
