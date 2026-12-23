@@ -45,7 +45,8 @@ final class UITestBotFixture: @unchecked Sendable {
         BotMemory(id: "memory_2", content: "Please keep answers short, I read them on my phone.", words: "style", saidAt: Date.now.timeIntervalSince1970 - 30 * 86_400, shared: true),
         BotMemory(id: "memory_3", content: "Our flour comes on Tuesdays.", words: "delivery", saidAt: Date.now.timeIntervalSince1970 - 20 * 86_400, replacedAt: Date.now.timeIntervalSince1970 - 2 * 86_400),
         BotMemory(id: "memory_4", content: "The flour comes on Fridays now.", words: "delivery", saidAt: Date.now.timeIntervalSince1970 - 2 * 86_400),
-        BotMemory(id: "memory_5", content: "Release notes drafted; import tests still failing on Friday.", source: .noted, saidAt: Date.now.timeIntervalSince1970 - 86_400)
+        BotMemory(id: "memory_5", content: "Release notes drafted; import tests still failing on Friday.", source: .noted, saidAt: Date.now.timeIntervalSince1970 - 86_400),
+        BotMemory(id: "memory_6", content: "The retry guide now recommends waiting 30 seconds.", source: .noted, saidAt: Date.now.timeIntervalSince1970 - 3_600, held: true)
     ]
 
     init(mode: String = environment(environmentKey)) {
@@ -812,15 +813,16 @@ extension UITestMachBoostAPI: MachBoostBotMemoryAPI {
         botFixture.editMemories { memories in
             guard let index = memories.firstIndex(where: { $0.id == id }) else { return }
             let old = memories[index]
-            var (content, shared, replacedAt) = (old.content, old.shared, old.replacedAt)
+            var (content, shared, replacedAt, held) = (old.content, old.shared, old.replacedAt, old.held)
             switch change {
             case .content(let text): content = text
             case .shared(let value): shared = value
             case .current(let value): replacedAt = value ? nil : Date.now.timeIntervalSince1970
+            case .keep: held = false
             }
             memories[index] = BotMemory(
                 id: id, content: content, words: old.words, source: old.source,
-                saidAt: old.saidAt, replacedAt: replacedAt, shared: shared
+                saidAt: old.saidAt, replacedAt: replacedAt, shared: shared, held: held
             )
         }
     }
