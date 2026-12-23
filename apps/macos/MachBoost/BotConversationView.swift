@@ -11,7 +11,6 @@ struct BotConversationView: View {
 
     @Environment(AppState.self) private var appState
     @State private var panel: BotPanelTab?
-    @State private var browser: BotBrowser?
     @State private var isClearing = false
     let bot: BotSummary
     let showAll: () -> Void
@@ -56,6 +55,10 @@ struct BotConversationView: View {
         }
         .background(AppStyle.canvas)
         .task(id: activeRun?.id) { await follow() }
+        .onChange(of: needsBrowser, initial: true) { _, needed in
+            // Seeing the page is the point, so it opens by itself, but never over another tab.
+            if needed, panel == nil { withAnimation(.snappy(duration: 0.24)) { panel = .browser } }
+        }
         .onAppear {
             bots.openBotID = bot.id
 #if DEBUG
@@ -188,17 +191,16 @@ struct BotConversationView: View {
     private func page(_ tab: BotPanelTab) -> some View {
         switch tab {
         case .browser:
-            if let browser {
-                BotBrowserView(
-                    browser: browser,
-                    botName: bot.name,
-                    messageLimit: bots.overview?.settings.maxMessageChars ?? BotSharedPage.defaultMessageLimit,
-                    share: send,
-                    close: { panel = nil }
-                )
-            } else {
-                Color.clear.onAppear { browser = BotBrowser() }
-            }
+            BotBrowserView(
+                browser: bots.browsers.browser(for: bot.id),
+                bot: bot,
+                access: browserAccess,
+                risk: BotRisk.browser(bot.draft, teammates: teammates),
+                messageLimit: bots.overview?.settings.maxMessageChars ?? BotSharedPage.defaultMessageLimit,
+                setAccess: { access in change { $0.browser = access } },
+                share: send,
+                clearData: { Task { await bots.browsers.clearData(for: bot.id) } }
+            )
         case .runs: scroll { BotRunsView(bot: bot) }
         case .notes: scroll { BotNotesView(bot: bot) }
         case .about: scroll { BotAboutView(bot: bot, edit: edit) }
@@ -225,10 +227,20 @@ struct BotConversationView: View {
     }
 
     private func openInBrowser(_ url: URL) {
-        let current = browser ?? BotBrowser()
-        browser = current
-        current.open(url)
+        bots.browsers.browser(for: bot.id).open(url)
         panel = .browser
+    }
+
+    private var browserAccess: BotBrowserAccess? {
+        bots.overview?.settings.supportsBrowser == true ? bot.browser ?? .off : nil
+    }
+
+    private var teammates: [BotSummary] { (bot.teammates ?? []).compactMap(bots.bot) }
+
+    /// Whether the bot is using its browser, or needs its owner there.
+    private var needsBrowser: Bool {
+        guard let browser = bots.browsers.existing(bot.id) else { return false }
+        return browser.holder == .bot || browser.takeover != nil
     }
 
     // MARK: Actions
@@ -304,6 +316,9 @@ struct BotConversationView: View {
         case "notes": panel = .notes
         case "about": panel = .about
         case "browser-empty": panel = .browser
+        case "browser-bot":
+            if let url = BotBrowserAddress.url(from: "example.com/import-retries") { openInBrowser(url) }
+            bots.browsers.browser(for: bot.id).beginBotAction("Reading the page")
         case "browser", "share":
             if let url = BotBrowserAddress.url(from: "example.com/import-retries") { openInBrowser(url) }
         default: break
@@ -457,7 +472,8 @@ private struct BotChatView: View {
 
     /// Shown before the first message only, so that it does not nag.
     private var modelWarning: String? {
-        guard bot.fileRoot != nil || !bot.grants.isEmpty || (bot.web ?? .off) != .off else { return nil }
+        guard bot.fileRoot != nil || !bot.grants.isEmpty || (bot.web ?? .off) != .off
+            || (bot.browser ?? .off) != .off else { return nil }
         return appState.botModels.first { $0.name == bot.model }?.toolWarning
     }
 
@@ -501,13 +517,21 @@ private struct BotChatView: View {
                 teammates: bot.teammates?.count ?? 0,
                 isRisky: isRisky,
                 setFileRoot: { root in change { $0.fileRoot = root } },
-                setWeb: { web in change { $0.web = web } }
+                setWeb: { web in change { $0.web = web } },
+                browser: bots.overview?.settings.supportsBrowser == true ? bot.browser ?? .off : nil,
+                setBrowser: { access in change { $0.browser = access } }
             ) {
                 Divider()
                 Button("Schedule, tools, and teammates…", action: edit)
             }
         } trailing: {
-            BotModelButton(selection: bot.model, select: { model in change { $0.model = model } }, openModels: openModels)
+            BotModelButton(
+                selection: bot.model,
+                select: { model in change { $0.model = model } },
+                thinking: bot.thinking,
+                setThinking: { level in change { $0.thinking = level } },
+                openModels: openModels
+            )
             if let activeRun {
                 BotRoundButton(title: "Stop \(bot.name)", symbol: "stop.fill", filled: false) { stop(activeRun) }
                     .keyboardShortcut(.escape, modifiers: [])
