@@ -248,6 +248,15 @@ class EngineTests(unittest.TestCase):
         self.assertTrue(self.engine.alive)
         self.assertEqual(self.make("owl"), b"png")
 
+    def test_a_picture_nobody_can_receive_is_stopped(self):
+        def leave(_step):
+            raise BrokenPipeError
+
+        with self.assertRaises(BrokenPipeError):
+            self.make("fox", steps=1000, on_step=leave)
+        # The next one would time out if the first were still being made.
+        self.assertEqual(self.make("owl"), b"png")
+
     def test_a_worker_that_does_not_stop_is_ended(self):
         cancel = threading.Event()
         cancel.set()
