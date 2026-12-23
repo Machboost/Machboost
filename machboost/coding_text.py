@@ -15,10 +15,15 @@ from typing import Callable, Optional, Sequence
 LINE_NUMBER = re.compile(r"^\s*\d+(?: {2}|\t|\|)")
 RANGE_HEADER = re.compile(r"^-\d+(?:,\d+)? \+\d+(?:,\d+)? @@ ?")
 MAX_HINT_CHARS = 200
+MAX_SHOWN_LINES = 12
 
 
 class EditError(ValueError):
     """The edit does not fit the file. The message says how to correct it."""
+
+
+class AlreadyEdited(EditError):
+    """The file seems to hold what an edit would have put there."""
 
 
 @dataclass(frozen=True)
@@ -55,9 +60,24 @@ def apply_edits(text: str, edits: Sequence[Edit]) -> tuple[str, int]:
             text, count = _apply_edit(text, edit)
         except EditError as exc:
             where = f"edit {index} of {len(edits)}: " if len(edits) > 1 else ""
-            raise EditError(f"{where}{exc}") from exc
+            raise type(exc)(f"{where}{exc}") from exc
         places += count
     return (text.replace("\n", "\r\n") if windows else text), places
+
+
+def changed_lines(before: str, after: str) -> str:
+    """The lines an edit left behind, so that nobody has to read the file again to see them."""
+    old, new = before.splitlines(), after.splitlines()
+    start = 0
+    while start < min(len(old), len(new)) and old[start] == new[start]:
+        start += 1
+    end = 0
+    while end < min(len(old), len(new)) - start and old[-1 - end] == new[-1 - end]:
+        end += 1
+    lines = new[start : len(new) - end]
+    if not 0 < len(lines) <= MAX_SHOWN_LINES:
+        return ""
+    return "\n".join(f"{start + index + 1:>6}  {line[:MAX_HINT_CHARS]}" for index, line in enumerate(lines))
 
 
 def _apply_edit(text: str, edit: Edit) -> tuple[str, int]:
@@ -67,7 +87,7 @@ def _apply_edit(text: str, edit: Edit) -> tuple[str, int]:
     if old == new:
         raise EditError(
             "old_text and new_text are the same, so nothing would change. "
-            "Put the corrected code in new_text."
+            "If the file already is as it should be, go on. Otherwise put the corrected code in new_text."
         )
     count = text.count(old)
     if count and edit.replace_all:
@@ -80,6 +100,12 @@ def _apply_edit(text: str, edit: Edit) -> tuple[str, int]:
     if count == 1:
         return text.replace(old, new, 1), 1
     found = _loose_block(text, old, new)
+    if found is None and new.strip() and new in text:
+        line = text.count("\n", 0, text.index(new)) + 1
+        raise AlreadyEdited(
+            f"old_text is not in the file, but new_text already is, at line {line}. "
+            "If that is this change, it is done: go on with what is left."
+        )
     if found is None:
         raise EditError(f"old_text must match exactly once; found 0 matches.{nearest(text, old)}")
     start, end, replacement = found
