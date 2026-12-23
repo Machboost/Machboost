@@ -6,7 +6,7 @@ import SwiftUI
 /// In-memory bots for UI tests and design review. Nothing here generates text,
 /// reaches the network, or posts a real notification.
 final class UITestBotFixture: @unchecked Sendable {
-    /// `1` starts with sample bots, `legacy` also behaves like a server without conversations.
+    /// `1` starts with sample bots, `many` adds a crowd of them, `legacy` also behaves like a server without conversations.
     static let environmentKey = "MACHBOOST_UI_TEST_BOTS"
 
     static let isActive = environment("MACHBOOST_UI_TESTING") == "1"
@@ -49,9 +49,22 @@ final class UITestBotFixture: @unchecked Sendable {
         approvals = isPopulated ? [Self.sampleApproval] : []
         messages = isPopulated ? Self.sampleMessages : []
         earlierRuns = isPopulated ? [Self.chatRun] : []
+        if mode == "many" { addCrowd() }
         guard isPopulated, let state = Self.runState else { return }
         setLastRun(botID: Self.botID, state: state)
         if state == .waitingApproval { approvals.append(Self.webApproval(botID: Self.botID)) }
+    }
+
+    /// Enough bots to overflow the sidebar, with names of every length.
+    private func addCrowd() {
+        let names = ["Invoice checker", "Reading list", "Quarterly numbers for the northern region team", "Chef", "Travel"]
+        for index in 0 ..< 30 {
+            let name = "\(names[index % names.count]) \(index + 1)"
+            let id = save(BotDraft(name: name, instructions: "Help with \(name).", model: "qwen2.5:3b", teammates: [], web: .off))
+            if index.isMultiple(of: 2) {
+                _ = append("Here is what I found about \(name). It is longer than one row.", botID: id, role: .bot, sender: id, runID: nil)
+            }
+        }
     }
 
     private static func environment(_ key: String, default value: String = "") -> String {
@@ -247,7 +260,12 @@ final class UITestBotFixture: @unchecked Sendable {
         }) else {
             throw MachBoostAPIError.server(status: 404, message: "run was not found")
         }
-        return BotRunDetail(run: run, steps: Self.steps(for: run.state))
+        let isWriting = lock.withLock { replies[run.botID] != nil }
+        return BotRunDetail(
+            run: run,
+            steps: isWriting ? [] : Self.steps(for: run.state),
+            partial: isWriting ? "Fixture reply" : nil
+        )
     }
 
     func pendingApprovals() -> [BotApproval] {
