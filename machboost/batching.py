@@ -119,6 +119,8 @@ class PromptCacheSettings:
     max_size: int = 8
     max_bytes: int = 2 * 1024 * 1024 * 1024
     namespace: str = "default"
+    # How much of the end will differ next time, for caches that cannot be cut back.
+    tail_tokens: int = CHECKPOINT_TAIL_TOKENS
 
 
 @dataclass(frozen=True)
@@ -510,12 +512,13 @@ class MLXBatchBackend:
                     cache, rest = None, prompt
         cached = len(prompt) - len(rest)
         segments = [rest]
+        tail = request.prompt_cache.tail_tokens
         if (
             store is not None
             and not self._trimmable
-            and len(rest) > CHECKPOINT_MIN_TOKENS
+            and len(rest) > max(CHECKPOINT_MIN_TOKENS, tail)
         ):
-            segments = [rest[:-CHECKPOINT_TAIL_TOKENS], rest[-CHECKPOINT_TAIL_TOKENS:]]
+            segments = [rest[:-tail], rest[-tail:]]
         sampler, processors = self._sampler(request, len(prompt))
         machine = self._generate.SequenceStateMachine(
             {"normal": [((token,), None) for token in request.stop_tokens]}

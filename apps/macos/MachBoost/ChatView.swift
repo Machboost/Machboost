@@ -1869,7 +1869,7 @@ struct ChatView: View {
                 try Task.checkCancellation()
                 var coding: CodingTools?
                 if let codingWorkspace { coding = try await openCodingTools(codingWorkspace) }
-                let messages = try requestMessages(
+                var messages = try requestMessages(
                     currentUser: user,
                     excluding: assistant,
                     images: images,
@@ -1878,6 +1878,9 @@ struct ChatView: View {
                     ),
                     codingPrompt: coding?.toolbox.prompt(for: permissionMode)
                 )
+                // What is remembered never leaves for a paid API or another person's server.
+                let usesMemory = appState.inferenceMode == .local && routeMode == .localOnly && coding == nil
+                if usesMemory { messages = await ChatMemory.reminded(messages, about: text, using: appState.api) }
                 try await runGenerationLoop(
                     requestPrefix: requestPrefix,
                     messages: messages,
@@ -1886,6 +1889,7 @@ struct ChatView: View {
                 )
                 replyCompleted = true
                 try? modelContext.save()
+                if usesMemory { await ChatMemory.remember(text, model: conversation.model, using: appState.api) }
                 if autoSummarize {
                     try await compactContextIfNeeded(force: false)
                 }
@@ -2013,7 +2017,8 @@ struct ChatView: View {
                     // same conversation prefix. Changing this key discards the
                     // resident KV state and turns a quick continuation into a
                     // full prompt prefill.
-                    affinityKey: conversationAffinityKey
+                    affinityKey: conversationAffinityKey,
+                    temporaryLastMessage: ChatMemory.isOn && !codingActive ? true : nil
                 ),
                 // Dev mode reads targeted files through tools; injecting the whole
                 // repository map here duplicates context and delays the first token.

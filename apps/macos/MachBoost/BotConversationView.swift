@@ -92,8 +92,13 @@ struct BotConversationView: View {
             Button("Clear conversation", role: .destructive) {
                 Task { await attempt { try await bots.clearMessages(botID: bot.id, using: appState.api) } }
             }
+            if bots.memories[bot.id] != nil {
+                Button("Clear and forget everything", role: .destructive) {
+                    Task { await attempt { try await bots.clearMessages(botID: bot.id, forgetting: true, using: appState.api) } }
+                }
+            }
         } message: {
-            Text("\(bot.name) keeps its notes, settings, and run history, and still answers messages that are waiting. This cannot be undone.")
+            Text("\(bot.name) keeps what it remembers about you, its settings, and its run history, and still answers messages that are waiting. This cannot be undone.")
         }
     }
 
@@ -138,7 +143,7 @@ struct BotConversationView: View {
                     }
                     .buttonStyle(AppIconButtonStyle(selected: panel != nil))
                     .accessibilityLabel(panel == nil ? "Open side panel" : "Close side panel")
-                    .help(panel == nil ? "Open the browser, runs, notes, and settings" : "Close side panel")
+                    .help(panel == nil ? "Open the browser, runs, memory, and settings" : "Close side panel")
                     .accessibilityIdentifier("toggle-panel")
                 }
                 menu
@@ -221,7 +226,16 @@ struct BotConversationView: View {
         case .mac: scroll { BotMacView(bot: bot, control: bots.mac, change: change) }
         case .pages: BotPagesView(bot: bot, openPageID: $openPageID)
         case .runs: scroll { BotRunsView(bot: bot) }
-        case .notes: scroll { BotNotesView(bot: bot) }
+        case .memory:
+            scroll {
+                if let list = bots.memories[bot.id] {
+                    BotMemoryView(owner: .bot(bot), list: list) { isOn in
+                        Task { await attempt { try await bots.setMemory(isOn, botID: bot.id, using: appState.api) } }
+                    }
+                } else {
+                    BotNotesView(bot: bot)
+                }
+            }
         case .about: scroll { BotAboutView(bot: bot, edit: edit) }
         }
     }
@@ -345,7 +359,7 @@ struct BotConversationView: View {
     private func openUITestScreen() {
         switch UITestBotFixture.screen {
         case "runs": panel = .runs
-        case "notes": panel = .notes
+        case "memory": panel = .memory
         case "about": panel = .about
         case "browser-empty": panel = .browser
         case "mac": panel = .mac
