@@ -682,11 +682,11 @@ final class MachBoostUITests: XCTestCase {
         let app = launchApp()
         XCTAssertTrue(app.buttons["new-chat"].waitForExistence(timeout: 10))
         app.buttons["Bots"].click()
+        XCTAssertTrue(app.buttons["start-bot"].waitForExistence(timeout: 5))
+        app.buttons["start-bot"].click()
 
-        // With no bots yet, the tab itself is the place to start one.
+        XCTAssertTrue(app.textFields["new-bot-name"].waitForExistence(timeout: 5))
         let composer = app.textFields["bot-composer"]
-        XCTAssertTrue(composer.waitForExistence(timeout: 10))
-        XCTAssertTrue(app.buttons["start-bot"].exists)
         focus(composer)
         composer.typeText("hey\r")
 
@@ -702,6 +702,38 @@ final class MachBoostUITests: XCTestCase {
         starter.click()
         XCTAssertTrue(app.staticTexts["Talk to Study buddy"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["sidebar-bot-Study buddy"].exists)
+    }
+
+    @MainActor
+    func testMainBotMakesABotThatCanBeUndone() {
+        let app = launchApp()
+        XCTAssertTrue(app.buttons["Bots"].waitForExistence(timeout: 10))
+        // The tab opens on the main bot, which is made on first use.
+        app.buttons["Bots"].click()
+        XCTAssertTrue(app.staticTexts["What can I get going for you?"].waitForExistence(timeout: 5))
+        let composer = app.textFields["bot-composer"]
+        focus(composer)
+        composer.typeText("Make me a research bot\r")
+
+        XCTAssertTrue(app.descendants(matching: .any)["bot-change"].firstMatch.waitForExistence(timeout: 15))
+        XCTAssertTrue(app.buttons["sidebar-bot-Researcher"].waitForExistence(timeout: 5))
+        app.buttons["Undo"].click()
+        XCTAssertTrue(app.buttons["sidebar-bot-Researcher"].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["sidebar-bot-MachBoost"].exists)
+    }
+
+    @MainActor
+    func testPagesOpenBesideTheConversation() {
+        let app = launchApp(environment: [
+            "MACHBOOST_UI_TEST_BOTS": "1",
+            "MACHBOOST_UI_TEST_DESTINATION": "bot",
+        ])
+        let card = app.buttons["bot-page-card"]
+        XCTAssertTrue(card.waitForExistence(timeout: 10))
+        card.click()
+        XCTAssertTrue(app.descendants(matching: .any)["bot-page-menu"].firstMatch.waitForExistence(timeout: 5))
+        app.buttons["Close page"].click()
+        XCTAssertTrue(app.buttons["Close side panel"].exists)
     }
 
     @MainActor
