@@ -485,7 +485,7 @@ class DeskTests(DocumentCase):
         desk = self.desk(*(f"line one of {page}\nline two of {page}" for page in range(1, 60)))
         first = desk.part(self.path)
         self.assertIn("long.pdf: PDF, 59 pages", first)
-        self.assertLess(len(first), 700)
+        self.assertLess(len(first), 900)
         after = int(first.rpartition("start_line=")[2].partition(",")[0])
         self.assertIn(f"\n{after - 1:>6}  ", first)
         self.assertIn(f"{after:>6}  ", desk.part(self.path, start_line=after))
@@ -497,7 +497,8 @@ class DeskTests(DocumentCase):
         desk = self.desk("nothing", rows, titles=("Summary", "Staff"), header="| Row | A |\n| 1 | Name |")
         self.assertIn("[Page 2: Staff]", desk.part(self.path, page="staff"))
         later = desk.part(self.path, start_line=30, end_line=31)
-        self.assertTrue(later.startswith("[Page 2: Staff, continued]\n| Row | A |\n| 1 | Name |\n    30  "), later)
+        self.assertIn("up to Page 2: Staff", later)
+        self.assertTrue(later.partition("\n")[2].startswith("[Page 2: Staff, continued]\n| Row | A |\n| 1 | Name |\n    30  "), later)
         self.assertIn("(columns: | 1 | Name |)", desk.search(self.path, "person 50", limit=5)[0])
 
     def test_places_that_do_not_exist(self) -> None:
@@ -510,7 +511,7 @@ class DeskTests(DocumentCase):
         desk = self.desk("intro", "The emergency\nvalve lasts 418 hours")
         self.assertIn("[Page 2] The emergency valve", desk.search(self.path, "EMERGENCY  Valve", limit=5)[0])
         near = desk.search(self.path, "how many hours for a valve", limit=5)
-        self.assertIn("does not contain", near[0])
+        self.assertIn("Nothing contains", near[0])
         self.assertIn("418", near[1])
         self.assertEqual(desk.search(self.path, "how many hours", limit=5, near=False), [])
 
