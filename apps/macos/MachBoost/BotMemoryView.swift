@@ -36,7 +36,9 @@ struct BotMemoryView: View {
             if !notes.isEmpty {
                 VStack(alignment: .leading, spacing: 5) {
                     AppSectionLabel("\(owner.name)'s own notes")
-                    Text("Written during runs. They may repeat text from pages or files, so they never count as your words.")
+                    Text(notes.contains { $0.held == true }
+                        ? "\(owner.name) read web pages, apps, or other bots before it wrote some of these, so it uses them only once you keep them."
+                        : "Written during runs. They may repeat text from pages or files, so they never count as your words.")
                         .font(.system(size: 11.5))
                         .foregroundStyle(AppStyle.inkMuted)
                         .fixedSize(horizontal: false, vertical: true)
@@ -217,6 +219,14 @@ private struct BotMemoryRow: View {
                             .font(.system(size: 11))
                             .foregroundStyle(AppStyle.inkMuted)
                         if memory.shared { AppBadge("All bots", color: AppStyle.accent) }
+                        if memory.held == true { AppBadge("Not used yet", color: AppStyle.amber) }
+                    }
+                    if memory.held == true {
+                        HStack(spacing: 6) {
+                            Button("Keep") { change(.keep) }.buttonStyle(.appSecondary)
+                            Button("Delete", action: delete).buttonStyle(.appGhost)
+                        }
+                        .controlSize(.small)
                     }
                 }
             }
