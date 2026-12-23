@@ -70,6 +70,56 @@ final class BotConversationTests: XCTestCase {
         XCTAssertEqual(activity?.output, "no")
     }
 
+    // MARK: Live text and lists
+
+    func testLiveTextIsReadFromTheServerAndOptional() throws {
+        let run = #""run":{"id":"r","bot_id":"bot","trigger":"message","state":"running","queued_at":1,"steps":0,"tool_calls":0,"tokens":0}"#
+        func detail(_ extra: String) throws -> BotRunDetail {
+            try JSONDecoder().decode(BotRunDetail.self, from: Data("{\(run),\"steps\":[]\(extra)}".utf8))
+        }
+        XCTAssertEqual(try detail(#","partial":"Hel""#).partial, "Hel")
+        XCTAssertNil(try detail("").partial)
+    }
+
+    @MainActor
+    func testChatsAreGroupedByDay() throws {
+        let calendar = Calendar.current
+        let now = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 5, day: 20, hour: 9)))
+        let chats = [0, 1, 2, 7, 8, 30, 31].map { days in
+            let chat = Conversation(model: "m")
+            chat.title = "\(days)"
+            // Late in the evening, so that hours alone would give the wrong day.
+            let day = calendar.date(byAdding: .day, value: -days, to: now) ?? now
+            chat.updatedAt = days == 0 ? now : calendar.date(bySettingHour: 23, minute: 0, second: 0, of: day) ?? day
+            return chat
+        }
+
+        let groups = ChatGroup.groups(chats, now: now)
+
+        XCTAssertEqual(groups.map(\.title), ["Today", "Yesterday", "Previous 7 days", "Previous 30 days", "Older"])
+        XCTAssertEqual(groups.map { $0.conversations.map(\.title) }, [["0"], ["1"], ["2", "7"], ["8", "30"], ["31"]])
+    }
+
+    func testSmallModelsWarnAboutTools() {
+        func model(_ size: Double?, _ capabilities: [String] = ["chat", "tools"]) -> CatalogModel {
+            CatalogModel(
+                name: "m", displayName: "M", repository: nil, backend: "mlx", capabilities: capabilities,
+                cached: true, cachedPath: nil, recommended: false, tested: true, downloadSizeGB: nil,
+                diskSizeGB: size, minimumMemoryGB: nil, support: "ready", supportReason: nil
+            )
+        }
+        XCTAssertNotNil(model(2.3).toolWarning)
+        XCTAssertNil(model(15).toolWarning)
+        XCTAssertNil(model(nil).toolWarning)
+        XCTAssertNotNil(model(15, ["chat"]).toolWarning)
+    }
+
+    func testEveryPageKnowsItsList() {
+        XCTAssertEqual(SidebarMode(.conversation(UUID())), .chats)
+        for page in [SidebarDestination.bot("b"), .bots, .newBot] { XCTAssertEqual(SidebarMode(page), .bots) }
+        XCTAssertNil(SidebarMode(.models))
+    }
+
     // MARK: Unread and notifications
 
     @MainActor
