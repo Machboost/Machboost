@@ -418,6 +418,19 @@ class HostileFileTests(DocumentCase):
         self.assertIn("is empty", self.refusal("b.docx", b""))
         self.assertIn("Save it as .xlsx", self.refusal("c.xls", b"x"))
 
+    def test_an_answer_that_makes_no_sense_is_refused(self) -> None:
+        lying = self.root / "lying.py"
+        for answer in ('{"kind": "PDF"}', '{"kind":"a","unit":"b","sections":[{"number":"x"}],"notes":[]}', "[]", "no"):
+            with self.subTest(answer=answer), mock.patch.object(documents, "WORKER", lying):
+                lying.write_text(f"print({answer!r})")
+                self.assertIn("could not be read", self.refusal("a.html", "x"))
+
+    def test_a_file_without_permission(self) -> None:
+        path = self.file("a.html", "x")
+        path.chmod(0)
+        with self.assertRaisesRegex(DocumentError, "could not be opened"):
+            IsolatedDocumentReader(DocumentLimits()).read(path)
+
     @unittest.skipUnless(ON_MAC, "the sandbox is part of macOS")
     def test_the_worker_can_reach_nothing(self) -> None:
         secret = self.file("secret.txt", "private")
