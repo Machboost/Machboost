@@ -21,7 +21,6 @@ struct BotConversationView: View {
 
     @Environment(AppState.self) private var appState
     @State private var section = Section.chat
-    @State private var browser: BotBrowser?
     @State private var showsBrowser = false
     @State private var isClearing = false
     let bot: BotSummary
@@ -47,10 +46,10 @@ struct BotConversationView: View {
                     if !showsBrowser || sideBySide {
                         content.frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
                     }
-                    if showsBrowser, let browser {
+                    if showsBrowser {
                         if sideBySide { Divider() }
                         BotBrowserView(
-                            browser: browser,
+                            browser: bots.browsers.browser(for: bot.id),
                             botName: bot.name,
                             messageLimit: bots.overview?.settings.maxMessageChars
                                 ?? BotSharedPage.defaultMessageLimit,
@@ -292,10 +291,8 @@ struct BotConversationView: View {
 
     /// Created on first use, so conversations without browsing never start WebKit.
     private func showBrowser() -> BotBrowser {
-        let current = browser ?? BotBrowser()
-        browser = current
         showsBrowser = true
-        return current
+        return bots.browsers.browser(for: bot.id)
     }
 
 #if DEBUG
