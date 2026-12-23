@@ -13,6 +13,7 @@ from machboost.batching import (
     validate_max_batch,
 )
 from machboost.scheduler import ReplicaPool
+from machboost.server import batch_request_options
 
 
 class CountingBackend:
@@ -306,6 +307,17 @@ class BatchedAcceleratorTests(unittest.TestCase):
         accelerator.service.embed = embed
         self.assertEqual(accelerator.embed(["a", "bcd"]), [[1.0], [3.0]])
         self.assertEqual(threads, ["worker", "worker"])
+
+    def test_a_temporary_last_message_moves_the_saved_prompt_before_it(self):
+        accelerator = self.accelerator()
+        messages = [{"role": "user", "content": "abcde"}]
+        usual = PromptCacheSettings().tail_tokens
+        for options, expected in (
+            ({}, usual),
+            ({"temporary_last_message": True}, usual + 5),
+        ):
+            settings = batch_request_options(accelerator, options, None, messages=messages)
+            self.assertEqual(settings["prompt_cache"].tail_tokens, expected)
 
     def test_models_that_cannot_batch_still_serve_one_at_a_time(self):
         def unsupported(service, *, max_batch):
