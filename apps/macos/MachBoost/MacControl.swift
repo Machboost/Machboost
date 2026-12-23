@@ -321,8 +321,10 @@ final class MacControl {
             try act()
             progress.note = try await driver.type(action.text ?? "", into: target, replacing: action.replace == true)
         case .menu:
+            let path = action.path ?? []
+            if path.count > 1 { try await stage.glide(to: driver.frame(ofMenu: path[0], in: appID)) }
             try act()
-            progress.note = try await driver.choose(action.path ?? [], in: appID, window: action.window)
+            progress.note = try await driver.choose(path, in: appID, window: action.window)
         case .keys:
             let shortcut = MacShortcut(key: action.key ?? "", modifiers: action.modifiers ?? [])
             try act()
