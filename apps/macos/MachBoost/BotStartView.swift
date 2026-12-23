@@ -10,6 +10,9 @@ struct BotStartView: View {
     @State private var model = ""
     @State private var fileRoot: String?
     @State private var web = BotWebAccess.off
+    /// Nil until chosen, which leaves the choice to what suits the model.
+    @State private var chosenBrowser: BotBrowserAccess?
+    @State private var thinking = BotThinking.off
     @State private var isWorking = false
     /// Kept after a failed message, so that trying again does not make a second bot.
     @State private var createdID: String?
@@ -33,7 +36,7 @@ struct BotStartView: View {
             }
             if model.isEmpty {
                 modelNotice
-            } else if fileRoot != nil || web != .off, let warning = selectedModel?.toolWarning {
+            } else if fileRoot != nil || web != .off || browser != .off, let warning = selectedModel?.toolWarning {
                 BotModelWarning(text: warning)
             }
             BotComposer(
@@ -48,10 +51,18 @@ struct BotStartView: View {
                     web: web,
                     isRisky: fileRoot != nil && web != .off,
                     setFileRoot: { fileRoot = $0 },
-                    setWeb: { web = $0 }
+                    setWeb: { web = $0 },
+                    browser: supportsBrowser ? browser : nil,
+                    setBrowser: { chosenBrowser = $0 }
                 ) {}
             } trailing: {
-                BotModelButton(selection: model, select: { model = $0 }, openModels: openModels)
+                BotModelButton(
+                    selection: model,
+                    select: { model = $0 },
+                    thinking: supportsBrowser ? thinking : nil,
+                    setThinking: { thinking = $0 },
+                    openModels: openModels
+                )
             }
         }
         .background(AppStyle.canvas)
@@ -125,6 +136,14 @@ struct BotStartView: View {
     }
 
     private var typedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var supportsBrowser: Bool { bots.overview?.settings.supportsBrowser == true }
+
+    /// On from the start for models that handle tools well. It still asks before it acts.
+    /// A bot with private files starts without it, because a page could draw them out.
+    private var browser: BotBrowserAccess {
+        chosenBrowser ?? (selectedModel?.toolWarning == nil && fileRoot == nil ? .ask : .off)
+    }
+
     private var trimmedText: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var canStart: Bool {
         !trimmedText.isEmpty && !model.isEmpty && !isWorking && appState.serverIsRunning
@@ -151,7 +170,9 @@ struct BotStartView: View {
             fileRoot: fileRoot,
             teammates: [],
             web: web,
-            notify: true
+            notify: true,
+            browser: supportsBrowser ? browser : nil,
+            thinking: supportsBrowser ? thinking : nil
         )
         isWorking = true
         Task {
