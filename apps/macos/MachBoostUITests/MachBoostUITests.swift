@@ -705,6 +705,23 @@ final class MachBoostUITests: XCTestCase {
     }
 
     @MainActor
+    func testSpokenWordsWaitInTheMessageBox() {
+        let app = launchApp()
+        XCTAssertTrue(app.buttons["Bots"].waitForExistence(timeout: 10))
+        app.buttons["Bots"].click()
+        let composer = app.textFields["bot-composer"]
+        XCTAssertTrue(composer.waitForExistence(timeout: 5))
+
+        app.buttons["voice-button"].click()
+        let heard = NSPredicate(format: "value == %@", "Which invoices are overdue?")
+        expectation(for: heard, evaluatedWith: composer)
+        waitForExpectations(timeout: 5)
+
+        XCTAssertTrue(app.buttons["Talk"].waitForExistence(timeout: 5), "A pause turns the microphone off")
+        XCTAssertFalse(app.staticTexts["Which invoices are overdue?"].exists, "Nothing is sent without asking")
+    }
+
+    @MainActor
     func testMainBotMakesABotThatCanBeUndone() {
         let app = launchApp()
         XCTAssertTrue(app.buttons["Bots"].waitForExistence(timeout: 10))

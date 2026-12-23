@@ -1049,6 +1049,7 @@ struct ChatView: View {
 
     private var composer: some View {
         VStack(alignment: .leading, spacing: 0) {
+            VoiceStatus()
             TextField("Message MachBoost", text: $draft, axis: .vertical)
                     .focused($composerIsFocused)
                     .textFieldStyle(.plain)
@@ -1097,6 +1098,7 @@ struct ChatView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
+                VoiceButton(text: $draft) { send() }
                 Group {
                     if isGenerating {
                         Button {
@@ -1149,9 +1151,18 @@ struct ChatView: View {
         .shadow(color: .black.opacity(0.07), radius: 20, x: 0, y: 8)
         .animation(.easeOut(duration: 0.15), value: composerIsFocused)
         .modifier(BotColumn())
+        .modifier(ReplyReader(reply: replyToRead) { reply in
+            let message = conversation.messages.first { $0.id.uuidString == reply.id }
+            guard let message, !message.wasCancelled else { return nil }
+            return reply.ending(with: message.content)
+        })
         .padding(.top, 8)
         .padding(.bottom, 16)
         .background(AppStyle.canvas)
+    }
+
+    private var replyToRead: ReplyReader.Reply? {
+        activeAssistant.map { .init(id: $0.id.uuidString, text: $0.content) }
     }
 
     private var reasoningButton: some View {

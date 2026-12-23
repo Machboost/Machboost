@@ -37,6 +37,10 @@
 	<string>Copyright © 2026 MachBoost contributors. MIT licensed.</string>
 	<key>MachBoostRepository</key>
 	<string>$(MACHBOOST_REPOSITORY)</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>MachBoost listens only while you talk to it. Your voice stays on this Mac and is never kept.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>MachBoost turns what you say into text on this Mac, without the internet.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>MachBoost discovers and connects to inference hosts on your local network.</string>
 	<key>NSBonjourServices</key>

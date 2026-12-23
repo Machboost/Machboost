@@ -15,6 +15,7 @@ struct BotComposer<Leading: View, Trailing: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
+            VoiceStatus()
             TextField(placeholder, text: $text, axis: .vertical)
                 .focused(isFocused)
                 .textFieldStyle(.plain)
@@ -26,9 +27,11 @@ struct BotComposer<Leading: View, Trailing: View>: View {
                 .onSubmit(submit)
                 .accessibilityIdentifier("bot-composer")
             HStack(spacing: 6) {
-                leading
-                Spacer(minLength: 4)
+                // Wraps in a small window, so that talking and sending stay in reach.
+                AppFlowLayout(spacing: 6, rowSpacing: 6) { leading }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 trailing
+                VoiceButton(text: $text, submit: submit)
                 BotRoundButton(title: "Send message", symbol: "arrow.up", filled: true, action: submit)
                     .opacity(canSend ? 1 : 0.35)
                     .disabled(!canSend)
