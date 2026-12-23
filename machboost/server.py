@@ -6325,6 +6325,15 @@ def supports_batching(accelerator: Any) -> bool:
     return callable(getattr(accelerator, "batch_info", None))
 
 
+def token_count(accelerator: Any, text: str) -> int:
+    """Count tokens with a text or a vision model, or at least never too few."""
+    processor = getattr(accelerator, "processor", None)
+    for source in (getattr(accelerator, "service", None), getattr(processor, "tokenizer", processor)):
+        if callable(encode := getattr(source, "encode", None)):
+            return len(encode(text))
+    return len(text.encode("utf-8"))
+
+
 def batch_request_options(
     accelerator: Any,
     options: dict[str, Any],
@@ -6338,7 +6347,7 @@ def batch_request_options(
     if options.get("temporary_last_message") and messages:
         # The next request repeats everything before this message, but not the message.
         text = str(messages[-1].get("content") or "")
-        tail = settings.tail_tokens + len(accelerator.service.encode(text))
+        tail = settings.tail_tokens + token_count(accelerator, text)
         settings = replace(settings, tail_tokens=tail)
     return {
         "prompt_cache": settings,
