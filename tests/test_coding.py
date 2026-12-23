@@ -341,6 +341,13 @@ class CodingWorkspaceTests(unittest.TestCase):
         self.assertEqual(done.status, "done", done.content)
         self.assertEqual(path.read_text(), "def welcome():\n    return 'hi'\n")
 
+    def test_a_pointless_edit_does_not_spoil_the_others(self):
+        result = self.workspace().execute(call("replace_in_file", {
+            "path": "src/app.py", "old_text": "greet", "new_text": "greet",
+            "edits": [{"old_text": "hello", "new_text": "hi"}],
+        }))
+        self.assertEqual(result.status, "done", result.content)
+
     def test_a_file_is_replaced_only_after_all_of_it_was_read(self):
         path = self.root / "long.txt"
         path.write_text("line\n" * 500)
