@@ -395,7 +395,7 @@ def run_task(task: Task, args: argparse.Namespace) -> Outcome:
             args.python, "-m", "machboost", "code", args.model,
             "--endpoint", args.endpoint, "--no-autostart", "--workspace", str(root),
             "--permission-mode", "bypass", "--max-tool-rounds", str(args.max_tool_rounds),
-            "--temperature", str(args.temperature),
+            "--temperature", str(args.temperature), "--think", args.think,
         ]
         temporary = root.parent / "tmp"
         temporary.mkdir()
@@ -459,6 +459,7 @@ def main(argv: Sequence[str] | None = None, *, solve: Callable[..., Outcome] = r
     parser.add_argument("--python", default=sys.executable)
     parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--temperature", type=float, default=0.3, help="Above zero, repeats differ.")
+    parser.add_argument("--think", default="off", help="Reasoning level, or off.")
     parser.add_argument("--only", action="append", help="Run only tasks whose name contains this.")
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_SECONDS)
     parser.add_argument("--max-tool-rounds", type=int, default=30)
