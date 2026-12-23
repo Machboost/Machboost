@@ -488,12 +488,14 @@ struct BotApprovalCard: View {
     private var isWeb: Bool { BotFormat.isWebPage(approval.call) }
     private var address: String? { BotFormat.webAddress(approval.call) }
     private var warning: String? { request?.warning ?? address.flatMap(BotRisk.address) }
-    private var request: BotBrowserRequest? { BotBrowserRequest(approval.call) }
+    private var request: (any BotActionRequest)? {
+        BotBrowserRequest(approval.call) ?? BotMacRequest(approval.call)
+    }
     private var isTakeover: Bool { BotBrowserTakeover(approval) != nil }
 
     private var title: String {
         if isWeb { return "\(botName) wants to read a web page" }
-        if let summary = approval.call.summary { return "\(botName): \(BotFormat.visible(summary))" }
+        if request == nil, let summary = approval.call.summary { return "\(botName): \(BotFormat.visible(summary))" }
         return "\(botName) wants to \(request?.action ?? "use \(approval.call.tool)")"
     }
 
@@ -511,12 +513,14 @@ struct BotApprovalCard: View {
     private var source: String {
         if isWeb { return "Public web" }
         if BotBrowserRequest.isBuiltIn(approval.call) { return "Browser" }
+        if BotMacRequest.isBuiltIn(approval.call) { return "Mac apps" }
         if approval.call.summary != nil { return "Your bots" }
         return appState.mcpServers.first { $0.id == approval.call.serverID }?.name ?? "Connector"
     }
 
     private func resolve(approve: Bool) {
         isAnswering = true
+        if approve, BotMacRequest.isBuiltIn(approval.call) { appState.bots.mac.invite(approval.call.botID) }
         Task {
             await appState.performBotAction {
                 try await $0.resolveBotApproval(approval, approve: approve)
