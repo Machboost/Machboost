@@ -7,11 +7,57 @@ enum SidebarDestination: Hashable {
     case apps
     case bots
     case bot(String)
+    case newBot
     case connections
     case extensions
     case models
     case server
     case settings
+}
+
+/// Which kind of conversation the sidebar lists.
+enum SidebarMode: Hashable {
+    case chats
+    case bots
+
+    /// The list a page belongs to, or nil for pages that belong to neither.
+    init?(_ destination: SidebarDestination?) {
+        switch destination {
+        case .conversation: self = .chats
+        case .bots, .bot, .newBot: self = .bots
+        default: return nil
+        }
+    }
+}
+
+/// Chats under headings such as "Today", so a long list stays easy to scan.
+struct ChatGroup: Identifiable {
+    let title: String
+    let conversations: [Conversation]
+    var id: String { title }
+
+    static func groups(
+        _ conversations: [Conversation], now: Date = .now, calendar: Calendar = .current
+    ) -> [ChatGroup] {
+        let titles = ["Today", "Yesterday", "Previous 7 days", "Previous 30 days", "Older"]
+        let grouped = Dictionary(grouping: conversations) { conversation in
+            let days = calendar.dateComponents(
+                [.day],
+                from: calendar.startOfDay(for: conversation.updatedAt),
+                to: calendar.startOfDay(for: now)
+            ).day ?? 0
+            switch days {
+            case ...0: return titles[0]
+            case 1: return titles[1]
+            case ...7: return titles[2]
+            case ...30: return titles[3]
+            default: return titles[4]
+            }
+        }
+        return titles.compactMap { title in
+            grouped[title].map { ChatGroup(title: title, conversations: $0) }
+        }
+    }
 }
 
 enum InferenceMode: String, Codable, CaseIterable, Sendable {
