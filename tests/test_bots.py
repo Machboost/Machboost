@@ -798,6 +798,11 @@ class SecretFileTests(BotTestCase):
         for name in (".env", ".env.local", "server.pem", "ID_RSA", "innocent.txt", "./.env"):
             with self.subTest(name=name):
                 self.assertEqual(use("read_file", path=name).status, "denied")
+        for synonym in ("file_path", "filename", "filePath", "File"):
+            with self.subTest(synonym=synonym):
+                self.assertEqual(use("read_file", **{synonym: ".env"}).status, "denied")
+                self.assertIn("passwords or keys", use("read_file", **{synonym: ".env"}).content)
+                self.assertIn("token here", use("read_file", **{synonym: "notes.md"}).content)
         for name in (".env.example", "notes.md"):
             self.assertIn("token here", use("read_file", path=name).content)
         found = {row.split(":")[0] for row in use("search_files", query="token").content.splitlines()}
