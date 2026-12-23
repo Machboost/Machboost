@@ -380,7 +380,9 @@ answered, once nobody is using a model, and only while it is loaded. Text from p
 tools, and other bots is never kept as something you said, and neither is text that looks
 pasted. Lines that look like they hold a password, key, card number, or code are not kept.
 These checks can miss, so look through the memory now and then. Notes a bot saves during a
-run are kept apart, because they may repeat text it has read. Each bot's memory is its own
+run are kept apart, because they may repeat text it has read. If it read a web page, a Mac
+app, a connector, or another bot's words first, it cannot use the note until you allow it
+with `--keep` or in the app. Each bot's memory is its own
 unless you share a line with `--share`. Clearing a conversation keeps the memory; deleting
 the bot deletes both. In the app, chats can have a memory too: turn it on in **Settings**.
 
