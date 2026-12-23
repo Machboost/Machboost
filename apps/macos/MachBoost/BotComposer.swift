@@ -112,6 +112,10 @@ struct BotAccessMenu<More: View>: View {
     /// Nil on servers whose bots cannot use a browser.
     var browser: BotBrowserAccess?
     var setBrowser: (BotBrowserAccess) -> Void = { _ in }
+    /// Nil on servers whose bots can only read.
+    var files: BotFileAccess?
+    var filesAsk = true
+    var setFiles: (BotFileAccess, Bool) -> Void = { _, _ in }
     @ViewBuilder let more: More
 
     var body: some View {
@@ -128,13 +132,22 @@ struct BotAccessMenu<More: View>: View {
     }
 
     private var summary: String {
-        BotFormat.access(fileRoot: fileRoot, web: web, tools: tools, teammates: teammates, browser: browser ?? .off)
+        BotFormat.access(
+            fileRoot: fileRoot, web: web, tools: tools, teammates: teammates, browser: browser ?? .off,
+            files: files ?? .read, filesAsk: filesAsk
+        )
     }
 
     private var chips: [(text: String, symbol: String, help: String)] {
         var chips: [(String, String, String)] = []
         if let fileRoot {
-            chips.append((URL(fileURLWithPath: fileRoot).lastPathComponent, "folder", "Can read \(fileRoot)"))
+            let symbol = switch files ?? .read {
+            case .read: "folder"
+            case .edit: "square.and.pencil"
+            case .run: "terminal"
+            }
+            let help = BotFormat.files(files ?? .read, asks: filesAsk) + " " + fileRoot
+            chips.append((URL(fileURLWithPath: fileRoot).lastPathComponent, symbol, help))
         }
         if let browser, browser != .off {
             chips.append(("Browser", "macwindow", browser == .act ? "Uses its browser by itself" : "Uses its browser, and asks before it acts"))
@@ -147,7 +160,7 @@ struct BotAccessMenu<More: View>: View {
 
     private func menu(@ViewBuilder label: () -> some View) -> some View {
         Menu {
-            Section("Folder it can read") {
+            Section(files == nil ? "Folder it can read" : "Folder") {
                 if let fileRoot {
                     Text(verbatim: fileRoot)
                     Button("Change folder…", action: choose)
@@ -155,6 +168,9 @@ struct BotAccessMenu<More: View>: View {
                 } else {
                     Button("Choose folder…", action: choose)
                 }
+            }
+            if fileRoot != nil, let files {
+                Section("In this folder") { BotFileAccessPicker(access: files, asks: filesAsk, set: setFiles) }
             }
             if let browser {
                 Section("Browser") {
