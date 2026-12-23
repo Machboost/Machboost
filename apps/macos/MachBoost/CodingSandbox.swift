@@ -198,7 +198,23 @@ enum ConfinedGit {
 
     static let executable = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
 
+    /// The Git behind `/usr/bin/git`, which only passes the call on. To find it in Xcode it
+    /// starts other programs and writes a file, and in here it can do neither.
+    private static let git: String = {
+        let process = Process()
+        let output = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
+        process.arguments = ["--find", "git"]
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return "/usr/bin/git" }
+        let found = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        process.waitUntilExit()
+        let path = found.trimmingCharacters(in: .whitespacesAndNewlines)
+        return process.terminationStatus == 0 && path.hasPrefix("/") ? path : "/usr/bin/git"
+    }()
+
     static func arguments(_ arguments: [String]) -> [String] {
-        ["-p", profile, "/usr/bin/git", "-c", "core.fsmonitor=false"] + arguments
+        ["-p", profile, git, "-c", "core.fsmonitor=false"] + arguments
     }
 }
