@@ -70,6 +70,26 @@ SITE_PACKAGES="$("$PYTHON" -c 'import sysconfig; print(sysconfig.get_paths()["pu
   --target "$SITE_PACKAGES" \
   --require-hashes \
   --requirement "$LOCKFILE"
+
+# MLX puts its kernels for the M5's Neural Accelerators only in the build for
+# macOS 26.2 and later. machboost/mlx_build.py picks it on those systems.
+MODERN_MLX="$OUTPUT/mlx-macos26"
+awk '/^[a-z]/ { keep = /^mlx(-metal)?==/ } keep' "$LOCKFILE" > "$WORK/mlx-requirements.lock"
+"$PYTHON" -m pip install \
+  --disable-pip-version-check \
+  --no-cache-dir \
+  --no-compile \
+  --no-deps \
+  --only-binary=:all: \
+  --platform macosx_26_0_arm64 \
+  --python-version 3.13 \
+  --implementation cp \
+  --abi cp313 \
+  --target "$MODERN_MLX" \
+  --require-hashes \
+  --requirement "$WORK/mlx-requirements.lock"
+rm -rf "$MODERN_MLX/mlx/include" "$MODERN_MLX/mlx/share" "$MODERN_MLX/bin"
+
 "$PYTHON" -m pip install \
   --disable-pip-version-check \
   --no-cache-dir \
@@ -85,8 +105,10 @@ find "$OUTPUT" -type d -name __pycache__ -prune -exec rm -rf {} +
 import json
 import platform
 import sys
+from pathlib import Path
 
 import machboost
+from machboost.mlx_build import modern_build
 import dflash_mlx
 import mlx
 import mlx_lm
@@ -96,6 +118,7 @@ expected_python, expected_machboost = sys.argv[1:]
 assert platform.machine() == "arm64"
 assert platform.python_version() == expected_python
 assert machboost.__version__ == expected_machboost
+assert modern_build(Path(sys.prefix).parent, "26.2") is not None
 print(json.dumps({
     "machboost": machboost.__version__,
     "dflash_mlx": getattr(dflash_mlx, "__version__", "installed"),
