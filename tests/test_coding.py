@@ -603,6 +603,8 @@ class CodingWorkspaceTests(unittest.TestCase):
         self.assertIn(str(self.root), prompt)
         self.assertIn("'plan' permissions", prompt)
         self.assertIn("Never claim a file changed", prompt)
+        self.assertIn("Installed: ", prompt)
+        self.assertIn("python3", prompt)
 
 
 if __name__ == "__main__":
