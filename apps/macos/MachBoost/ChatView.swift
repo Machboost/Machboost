@@ -91,7 +91,8 @@ struct ChatView: View {
         responsiveChatSurface
         .fileImporter(
             isPresented: $isImporting,
-            allowedContentTypes: [.image, .plainText, .sourceCode, .folder],
+            allowedContentTypes: [.image, .plainText, .sourceCode, .folder, .commaSeparatedText, .html]
+                + AttachmentStore.documentTypes,
             allowsMultipleSelection: true,
             onCompletion: importAttachments
         )
@@ -1033,25 +1034,8 @@ struct ChatView: View {
                             .frame(width: 440, height: 320)
                         }
                     }
-                    ForEach(conversation.orderedAttachments) { attachment in
-                        HStack(spacing: 6) {
-                            Image(systemName: attachment.kind == .image ? "photo" : "doc.text")
-                            Text(attachment.displayName)
-                                .lineLimit(1)
-                            Button {
-                                remove(attachment)
-                            } label: {
-                                Image(systemName: "xmark.circle.fill")
-                            }
-                            .buttonStyle(.plain)
-                            .help("Remove context")
-                        }
-                        .font(.caption)
-                        .foregroundStyle(AppStyle.ink)
-                        .padding(.horizontal, 10)
-                        .frame(height: 28)
-                        .background(AppStyle.surface, in: Capsule())
-                        .overlay(Capsule().strokeBorder(AppStyle.line, lineWidth: 1))
+                    ForEach(attachedFiles.shown) { attachment in
+                        AttachmentChip(attachment: attachment) { remove(attachment) }
                     }
                 }
                 .padding(.horizontal, 24)
@@ -1090,7 +1074,7 @@ struct ChatView: View {
                 }
                 .buttonStyle(AppIconButtonStyle())
                 .accessibilityLabel("Attach files")
-                .help("Attach text, code, folder, or image")
+                .help("Attach documents, text, code, a folder, or images")
 
                 AppFlowLayout(spacing: 4, rowSpacing: 4) {
                     developerModeButton
@@ -1856,6 +1840,9 @@ struct ChatView: View {
                     currentUser: user,
                     excluding: assistant,
                     images: images,
+                    attachedText: try await attachedFiles.context(
+                        question: text, api: appState.documentAPI
+                    ),
                     codingPrompt: coding?.toolbox.prompt(for: permissionMode)
                 )
                 try await runGenerationLoop(
@@ -2363,6 +2350,7 @@ struct ChatView: View {
         currentUser: ChatMessage,
         excluding assistant: ChatMessage,
         images: [ChatAttachment],
+        attachedText: String?,
         codingPrompt: String?
     ) throws -> [APIChatMessage] {
         var messages: [APIChatMessage] = []
@@ -2391,13 +2379,9 @@ struct ChatView: View {
                 )
             )
         }
-        if appState.inferenceMode == .team,
-           let attachmentContext = try remoteTextAttachmentContext() {
+        if let attachedText {
             messages.append(
-                APIChatMessage(
-                    role: MessageRole.system.rawValue,
-                    content: attachmentContext
-                )
+                APIChatMessage(role: MessageRole.system.rawValue, content: attachedText)
             )
         }
         let imageReferences = try imageReferences(images)
@@ -2448,20 +2432,8 @@ struct ChatView: View {
         }
     }
 
-    private func remoteTextAttachmentContext() throws -> String? {
-        let attachments = conversation.orderedAttachments.filter { $0.kind == .text }
-        guard !attachments.isEmpty else { return nil }
-        var remaining = 128_000
-        var sections: [String] = []
-        for attachment in attachments where remaining > 0 {
-            let data = try Data(contentsOf: URL(fileURLWithPath: attachment.importedPath))
-            let chunk = data.prefix(min(data.count, min(64_000, remaining)))
-            sections.append(
-                "FILE: \(attachment.displayName)\n\(String(decoding: chunk, as: UTF8.self))"
-            )
-            remaining -= chunk.count
-        }
-        return "Explicitly attached local files:\n\n" + sections.joined(separator: "\n\n")
+    private var attachedFiles: AttachedFiles {
+        AttachedFiles(attachments: conversation.orderedAttachments, contextLength: contextWindow)
     }
 
     private func toolError(_ message: String) -> String {
@@ -2492,9 +2464,7 @@ struct ChatView: View {
         if extensionToolsEnabled && appState.mcpServers.contains(where: \.enabled) {
             additionalBytes += (try? JSONEncoder().encode(ExtensionTools.definitions).count) ?? 0
         }
-        additionalBytes += Int(min(200_000, conversation.orderedAttachments
-            .filter { $0.kind == .text }
-            .reduce(Int64(0)) { $0 + max(0, $1.byteCount) }))
+        additionalBytes += attachedFiles.estimatedBytes
         return ConversationCompaction.estimatedTokens(
             summary: conversation.contextSummary,
             messages: effectiveContextMessages,
