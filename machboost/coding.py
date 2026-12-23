@@ -7,6 +7,7 @@ it run. Whoever decides sees the prepared result, never the model's own descript
 
 from __future__ import annotations
 
+import ast
 from contextlib import suppress
 from dataclasses import dataclass, field
 import difflib
@@ -21,6 +22,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import warnings
 from typing import Any, Callable, Optional, Sequence
 
 from .coding_process import SHELL, CommandResult, CommandRunner, OutputListener, ProcessRunner, describe_running
@@ -289,7 +291,7 @@ class CodingWorkspace:
 
                 def action(_cancel, _on_output, changes=changes, summary=summary) -> str:
                     self._write(changes)
-                    return summary
+                    return summary + "".join(_syntax_problem(change) for change in changes)
             else:
                 handler = getattr(self, f"_{name}")
                 self._check(name, arguments)
@@ -868,6 +870,28 @@ class CodingWorkspace:
         if text is None:
             raise ValueError(f"not a UTF-8 text file: {self._relative(path)}")
         return text
+
+
+def _syntax_problem(change: FileChange) -> str:
+    """Say at once when an edit left a file that cannot even be read by its language."""
+    text = _decoded(change.after) if change.after else None
+    if not text:
+        return ""
+    try:
+        if change.path.endswith(".py"):
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                ast.parse(text)
+        elif change.path.endswith(".json"):
+            json.loads(text)
+    except (SyntaxError, ValueError, RecursionError, MemoryError) as exc:
+        reason = getattr(exc, "msg", None) or str(exc)
+        number = getattr(exc, "lineno", None)
+        where = f" on line {number}" if number else ""
+        lines = text.splitlines()
+        shown = f": {_clipped_line(lines[number - 1], MAX_MATCH_CHARS)!r}" if number and number <= len(lines) else ""
+        return f"\nWarning: {change.path} now has a syntax error{where} ({reason}){shown}. Fix it."
+    return ""
 
 
 def _decoded(data: Optional[bytes]) -> Optional[str]:
