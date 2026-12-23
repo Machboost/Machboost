@@ -65,7 +65,10 @@ def _apply_edit(text: str, edit: Edit) -> tuple[str, int]:
     if not old:
         raise EditError("old_text is empty")
     if old == new:
-        raise EditError("old_text and new_text are the same")
+        raise EditError(
+            "old_text and new_text are the same, so nothing would change. "
+            "Put the corrected code in new_text."
+        )
     count = text.count(old)
     if count and edit.replace_all:
         return text.replace(old, new), count
