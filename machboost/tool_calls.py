@@ -342,6 +342,7 @@ class _GemmaValueParser:
     """Parse Gemma's delimiter-safe tool argument notation."""
 
     string_delimiter = '<|"|>'
+    _next_argument = re.compile(r",\s*[A-Za-z_]\w*\s*:")
 
     def __init__(self, text: str, index: int = 0) -> None:
         self.text = text
@@ -400,6 +401,9 @@ class _GemmaValueParser:
             self._whitespace()
             if self._current() == "]":
                 self.index += 1
+                return result
+            # Gemma sometimes forgets to close a list of objects before the next argument.
+            if isinstance(result[-1], dict) and self._next_argument.match(self.text, self.index):
                 return result
             self._consume(",")
 

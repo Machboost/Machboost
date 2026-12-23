@@ -266,18 +266,23 @@ machboost code muse-glimmer:30b \
   --show-stats
 ```
 
-The coding loop can list and read files, search with ripgrep, make exact block
-replacements, create or delete files, run shell commands, and show the Git diff.
-`manual` asks before edits and commands, `accept-edits` approves file edits but
-asks before commands, `plan` blocks mutations, and `bypass` allows workspace
+The coding loop can list files or find them by name, read them, search their contents,
+make one or several edits to a file, write whole files, patch several files at once, and
+delete files. It runs shell commands and shows their output live, keeps servers running in
+the background until they are stopped, shows the Git diff, reads public web pages, and
+keeps a visible plan. The Mac app's Dev mode uses the same tools.
+`manual` asks before edits, commands, and web pages, `accept-edits` approves file edits
+but asks before the rest, `plan` blocks mutations, and `bypass` allows workspace
 actions without prompts. Built-in file tools cannot escape the selected workspace
-or access `.git` metadata. Shell commands run with your user permissions, not in an
+or access `.git` metadata, and files that usually hold secrets, such as `.env`, need your
+approval even to read. An approval shows the full change and covers nothing else. Every
+command MachBoost starts ends with it, even after a crash. Shell commands run with your user permissions, not in an
 OS sandbox; review commands before approving them. Tool results include failure
 status and output, and file edits show a diff preview. Use `/changes` for changes
 made by this session's file tools, or `/diff` for the whole Git working tree,
-including pre-existing and shell-command edits. `/mode`, `/workspace`, and `/tools`
-are also available. The agent follows `AGENTS.md` and `CLAUDE.md` in the workspace
-root. When a session nears the context window it shortens old tool output, then
+including pre-existing and shell-command edits. `/mode`, `/workspace`, `/tools`, and
+`/jobs` are also available. The agent follows `AGENTS.md` and `CLAUDE.md` in the workspace
+root and knows the skills in `.agents/skills` and `.claude/skills`. When a session nears the context window it shortens old tool output, then
 summarizes earlier turns; `/compact` does this on request. It uses up to 65,536
 tokens of the model's context unless `--ctx` sets another limit. After 100 tool
 rounds (`--max-tool-rounds`) it stops and summarizes what remains. This is an early

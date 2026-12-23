@@ -61,9 +61,7 @@ enum ExtensionTools {
                 callID: call.id,
                 name: call.function.name,
                 content: "Choose a tool and call call_mcp_tool with its exact server_id and name.\n"
-                    + String(decoding: data, as: UTF8.self),
-                changedPath: nil,
-                changePatch: nil
+                    + String(decoding: data, as: UTF8.self)
             )
         case "call_mcp_tool":
             let serverID = try requiredString(arguments, keys: ["server_id", "serverId"])
@@ -85,9 +83,7 @@ enum ExtensionTools {
             return CodingToolResult(
                 callID: call.id,
                 name: call.function.name,
-                content: content,
-                changedPath: nil,
-                changePatch: nil
+                content: content
             )
         default:
             throw CodingWorkspaceError.invalidArguments("Unknown extension tool: \(call.function.name)")

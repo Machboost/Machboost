@@ -74,17 +74,14 @@ enum WorkspaceChanges {
         let branch = (try? git(root, ["branch", "--show-current"]).trimmed)
             .flatMap { $0.isEmpty ? nil : $0 }
             ?? "detached"
-        let successful = activities.filter {
-            $0.state == .succeeded && $0.changedPath != nil && $0.changePatch != nil
-        }
+        let successful = activities.filter { $0.state == .succeeded }.flatMap(\.fileChanges)
         var orderedPaths: [String] = []
         var changesByPath: [String: WorkspaceChange] = [:]
-        for activity in successful {
-            guard let path = activity.changedPath, let patch = activity.changePatch else {
-                continue
-            }
+        for change in successful {
+            let path = change.path, patch = change.patch
             let counts = diffCounts(patch)
-            let status = patch.contains("--- /dev/null") ? "Created" : "Edited"
+            let status = patch.hasPrefix("--- /dev/null") ? "Created"
+                : patch.contains("\n+++ /dev/null") ? "Deleted" : "Edited"
             if let existing = changesByPath[path] {
                 changesByPath[path] = WorkspaceChange(
                     path: path,

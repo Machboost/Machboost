@@ -5,28 +5,35 @@ import UniformTypeIdentifiers
 
 @MainActor
 private final class ToolApprovalCoordinator: ObservableObject {
-    @Published private(set) var call: APIToolCall?
+    @Published private(set) var approval: ToolApproval?
     private var continuation: CheckedContinuation<Bool, Never>?
 
-    func request(_ call: APIToolCall) async -> Bool {
+    func request(_ approval: ToolApproval) async -> Bool {
         await withCheckedContinuation { continuation in
             self.continuation = continuation
-            self.call = call
+            self.approval = approval
         }
     }
 
     func resolve(_ approved: Bool) {
         guard let continuation else {
-            call = nil
+            approval = nil
             return
         }
         self.continuation = nil
-        call = nil
+        approval = nil
         continuation.resume(returning: approved)
     }
 }
 
+private typealias CodingTools = (service: any CodingToolService, toolbox: CodingToolbox)
+
 struct ChatView: View {
+    private static let loopRequest = "You were repeating the same text, so it was stopped. Do not go over it again. Make the next tool call that moves the work forward, or give your final answer."
+    private static let maximumLoopRetries = 2
+    /// How often the output of a running command is shown.
+    private static let outputInterval: TimeInterval = 0.2
+    private static let maximumLiveOutput = 20_000
     private static let bottomAnchor = "machboost-chat-bottom"
 
     @Environment(AppState.self) private var appState
@@ -59,6 +66,7 @@ struct ChatView: View {
     @State private var workspaceChangesTask: Task<Void, Never>?
     @State private var isPreparingCodingPrefix = false
     @State private var codingPrefixRequestID: String?
+    @State private var codingToolbox: CodingToolbox?
     @State private var maxTokensDraft = ""
     @State private var summaryThresholdDraft = "90"
     @FocusState private var composerIsFocused: Bool
@@ -107,21 +115,11 @@ struct ChatView: View {
                 Text(downloadMessage(for: model))
             }
         }
-        .confirmationDialog(
-            toolApprovalTitle,
-            isPresented: Binding(
-                get: { toolApproval.call != nil },
-                set: { if !$0 { resolveToolApproval(false) } }
-            )
-        ) {
-            Button(toolApprovalAction) {
-                resolveToolApproval(true)
-            }
-            Button("Deny", role: .cancel) { resolveToolApproval(false) }
-        } message: {
-            if let call = toolApproval.call {
-                Text(CodingWorkspace.approvalDetail(of: call))
-            }
+        .sheet(item: Binding(
+            get: { toolApproval.approval },
+            set: { if $0 == nil { resolveToolApproval(false) } }
+        )) { approval in
+            ToolApprovalView(approval: approval, answer: resolveToolApproval)
         }
         .confirmationDialog(
             "Bypass repository permissions?",
@@ -138,7 +136,7 @@ struct ChatView: View {
                 pendingPermissionMode = nil
             }
         } message: {
-            Text("MachBoost will approve every repository tool automatically. The model still cannot access files outside the selected repository.")
+            Text("MachBoost will approve every tool automatically: file changes, commands, and web pages. File tools stay inside the selected repository, but a command can do anything you can do in Terminal.")
         }
         .onAppear {
             migrateOptionalOutputLimit()
@@ -184,6 +182,12 @@ struct ChatView: View {
             cancelCodingPrefixPreparation()
             workspaceChangesTask?.cancel()
             hubSearchTask?.cancel()
+        }
+        .task(id: selectedWorkspace?.path) {
+            codingToolbox = nil
+            guard codingSessionAvailable, let selectedWorkspace else { return }
+            // Problems are reported when the tools are needed.
+            _ = try? await openCodingTools(selectedWorkspace)
         }
         .task(id: codingWarmupKey) {
             await prepareCodingPrefixIfNeeded()
@@ -1614,11 +1618,22 @@ struct ChatView: View {
         }
     }
 
+    /// The tools for the selected repository, started if they are not running.
+    private func openCodingTools(_ workspace: WorkspaceSummary) async throws -> CodingTools {
+        let service = try appState.codingHosts.host(conversation: conversation.id, root: workspace.path)
+        let toolbox = try await service.open()
+        codingToolbox = toolbox
+        return (service, toolbox)
+    }
+
     private func prepareCodingPrefixIfNeeded() async {
         guard
             codingSessionAvailable,
             !isGenerating,
-            conversation.orderedMessages.isEmpty
+            conversation.orderedMessages.isEmpty,
+            let selectedWorkspace,
+            let toolbox = try? await openCodingTools(selectedWorkspace).toolbox,
+            !Task.isCancelled
         else { return }
         let requestID = "coding-prefix-\(UUID().uuidString.lowercased())"
         codingPrefixRequestID = requestID
@@ -1635,7 +1650,7 @@ struct ChatView: View {
             messages: [
                 APIChatMessage(
                     role: MessageRole.system.rawValue,
-                    content: CodingWorkspace.systemPrompt(for: permissionMode)
+                    content: toolbox.prompt(for: permissionMode)
                 ),
                 APIChatMessage(role: MessageRole.user.rawValue, content: "Ready."),
             ],
@@ -1649,7 +1664,7 @@ struct ChatView: View {
             workspaceTopK: nil,
             workspaceMaxChars: nil,
             reasoningStrength: effectiveReasoningStrength,
-            tools: CodingWorkspace.tools(for: permissionMode),
+            tools: toolbox.definitions(for: permissionMode),
             machboost: .init(
                 route: .init(mode: ChatRouteMode.localOnly.rawValue),
                 memory: "off"
@@ -1822,8 +1837,8 @@ struct ChatView: View {
         activeRequestID = requestPrefix
         let workspace = selectedWorkspace
             ?? (uiTestCodingFixtureEnabled ? appState.workspaces.first : nil)
-        let codingActive = ((codingMode && codingSessionAvailable) || uiTestCodingFixtureEnabled)
-            && workspace != nil
+        let codingWorkspace = (codingMode && codingSessionAvailable) || uiTestCodingFixtureEnabled
+            ? workspace : nil
         generationTask = Task { @MainActor in
             var replyCompleted = false
             do {
@@ -1835,18 +1850,19 @@ struct ChatView: View {
                     try await compactContextIfNeeded(force: false, excluding: user)
                 }
                 try Task.checkCancellation()
+                var coding: CodingTools?
+                if let codingWorkspace { coding = try await openCodingTools(codingWorkspace) }
                 let messages = try requestMessages(
                     currentUser: user,
                     excluding: assistant,
                     images: images,
-                    codingActive: codingActive
+                    codingPrompt: coding?.toolbox.prompt(for: permissionMode)
                 )
                 try await runGenerationLoop(
                     requestPrefix: requestPrefix,
                     messages: messages,
                     assistant: assistant,
-                    workspace: workspace,
-                    codingActive: codingActive
+                    coding: coding
                 )
                 replyCompleted = true
                 try? modelContext.save()
@@ -1907,19 +1923,24 @@ struct ChatView: View {
         requestPrefix: String,
         messages initialMessages: [APIChatMessage],
         assistant: ChatMessage,
-        workspace: WorkspaceSummary?,
-        codingActive: Bool
+        coding: CodingTools?
     ) async throws {
+        let codingActive = coding != nil
         var transcript = initialMessages
         var allToolCalls: [APIToolCall] = []
         var activities: [CodingToolActivity] = []
         var timeline: [AssistantTimelineEntry] = []
         var turnMetrics = GenerationTurnMetrics()
-        var completedToolResults = CodingToolResultCache()
+        var completedToolResults = CodingToolResultCache(
+            repeatable: (coding?.toolbox.repeatableTools ?? []).union(["search_mcp_tools"])
+        )
+        var loops = 0
+        var nudges = 0
+        var acted = false
         var forceFinalResponse = false
         let usesExtensionTools = extensionToolsEnabled
             && appState.mcpServers.contains { $0.enabled }
-        let availableTools = (codingActive ? CodingWorkspace.tools(for: permissionMode) : [])
+        let availableTools = (coding?.toolbox.definitions(for: permissionMode) ?? [])
             + (usesExtensionTools ? ExtensionTools.definitions : [])
         let toolsActive = !availableTools.isEmpty
         defer {
@@ -2012,6 +2033,8 @@ struct ChatView: View {
             var roundToolCalls: [APIToolCall] = []
             var hasVisibleRoundContent = false
             var hasVisibleRoundOutput = false
+            var guards = (thinking: RepetitionGuard(), answer: RepetitionGuard())
+            var isLooping = false
             for try await event in try appState.streamChat(
                 request,
                 preferredHostID: conversation.preferredInferenceHostID
@@ -2073,6 +2096,14 @@ struct ChatView: View {
                     )
                 }
                 flushStreamingText(force: event.done)
+                if toolsActive {
+                    let thinkingLoops = guards.thinking.feed(event.message?.thinking ?? "")
+                    let answerLoops = guards.answer.feed(event.message?.content ?? "")
+                    if thinkingLoops || answerLoops {
+                        isLooping = true
+                        break
+                    }
+                }
                 if event.done {
                     turnMetrics.absorb(
                         event,
@@ -2082,6 +2113,15 @@ struct ChatView: View {
             }
             flushStreamingText(force: true)
             turnMetrics.recordRoute(appState.consumeInferenceRoute(requestID: requestID))
+            if isLooping {
+                _ = await appState.cancelInference(requestID: requestID)
+                loops += 1
+                guard loops <= Self.maximumLoopRetries else {
+                    throw MachBoostAPIError.stream("The model kept repeating itself, so MachBoost stopped it.")
+                }
+                transcript.appendUserText(Self.loopRequest)
+                continue
+            }
             if roundToolCalls.isEmpty, roundContent.isEmpty {
                 if !forceFinalResponse {
                     // Some models occasionally stop after hidden reasoning or
@@ -2093,11 +2133,23 @@ struct ChatView: View {
                     "The model ended without producing a visible answer after one automatic retry."
                 )
             }
+            if codingActive, permissionMode != .plan, !forceFinalResponse, roundToolCalls.isEmpty,
+               nudges < CodingTurn.maximumNudges,
+               CodingTurn.announcesWork(roundContent, acted: acted) {
+                nudges += 1
+                transcript.append(APIChatMessage(role: MessageRole.assistant.rawValue, content: roundContent))
+                transcript.appendUserText(CodingTurn.nudge)
+                // Keeps this reply apart from the one that follows it.
+                assistant.content = assistantContentPrefix + roundContent + "\n\n"
+                timeline.appendText("\n\n", kind: .content)
+                continue
+            }
             guard
                 toolsActive,
                 !forceFinalResponse,
                 !roundToolCalls.isEmpty
             else { return }
+            nudges = 0
 
             transcript.append(
                 APIChatMessage(
@@ -2129,78 +2181,90 @@ struct ChatView: View {
                     continue
                 }
                 repeatedOnly = false
-                let permission: CodingPermissionDecision
-                if ExtensionTools.supports(call) {
-                    permission = ExtensionTools.requiresApproval(call) ? .ask : .allow
-                } else {
-                    permission = CodingWorkspace.permissionDecision(
-                        for: call,
-                        mode: permissionMode
-                    )
-                }
-                let approved: Bool
-                let denialMessage: String
-                switch permission {
-                case .allow:
-                    approved = true
-                    denialMessage = ""
-                case .ask:
-                    approved = await requestToolApproval(call)
-                    denialMessage = ExtensionTools.supports(call)
-                        ? "The user denied this connected tool call."
-                        : "The user denied this repository change."
-                case let .deny(reason):
-                    approved = false
-                    denialMessage = reason
+                func show() {
+                    updateTimeline(&timeline, activity: activities[activityIndex])
+                    persist(activities, to: assistant)
+                    persist(timeline, to: assistant)
                 }
                 let result: String
-                if !approved {
-                    result = toolError(denialMessage)
-                    activities[activityIndex].state = .denied
-                    activities[activityIndex].output = denialMessage
-                    updateTimeline(&timeline, activity: activities[activityIndex])
-                    persist(activities, to: assistant)
-                    persist(timeline, to: assistant)
-                } else {
-                    activities[activityIndex].state = .running
-                    updateTimeline(&timeline, activity: activities[activityIndex])
-                    persist(activities, to: assistant)
-                    persist(timeline, to: assistant)
-                    do {
-                        let toolResult: CodingToolResult
-                        if ExtensionTools.supports(call) {
-                            toolResult = try await ExtensionTools.execute(call, appState: appState)
-                        } else if let workspace {
-                            toolResult = try await CodingWorkspace.execute(
-                                call,
-                                workspaceRoot: workspace.path
-                            )
-                        } else {
-                            throw CodingWorkspaceError.invalidArguments(
-                                "Select a repository before using coding tools."
-                            )
+                do {
+                    let toolName: String
+                    let permission: CodingPermissionDecision
+                    let approval: ToolApproval
+                    let run: () async throws -> CodingToolResult
+                    if ExtensionTools.supports(call) {
+                        toolName = call.function.name
+                        permission = ExtensionTools.requiresApproval(call) ? .ask : .allow
+                        approval = ToolApproval(connector: call)
+                        run = { try await ExtensionTools.execute(call, appState: appState) }
+                    } else if let coding {
+                        let prepared = try await coding.service.prepare(call)
+                        toolName = prepared.name
+                        permission = CodingPermissions.decision(for: prepared, mode: permissionMode)
+                        activities[activityIndex].title = prepared.title
+                        if let problem = prepared.error, !permission.isDenial {
+                            // It cannot work, so there is nothing to ask about.
+                            throw CodingToolHostError.failed(problem)
                         }
-                        result = toolResult.content
-                        activities[activityIndex].state = .succeeded
-                        activities[activityIndex].output = toolResult.content
-                        activities[activityIndex].changedPath = toolResult.changedPath
-                        activities[activityIndex].changePatch = toolResult.changePatch
-                    } catch {
-                        result = toolError(error.localizedDescription)
-                        activities[activityIndex].state = .failed
-                        activities[activityIndex].output = error.localizedDescription
+                        approval = ToolApproval(prepared)
+                        run = {
+                            try await runCodingTool(call, prepared: prepared, coding: coding) { output in
+                                activities[activityIndex].output = output
+                                updateTimeline(&timeline, activity: activities[activityIndex])
+                                persist(timeline, to: assistant)
+                            }
+                        }
+                    } else {
+                        throw CodingWorkspaceError.invalidArguments(
+                            "Select a repository before using coding tools."
+                        )
                     }
-                    completedToolResults.record(
-                        call,
-                        result: result,
-                        succeeded: activities[activityIndex].state == .succeeded
-                    )
-                    updateTimeline(&timeline, activity: activities[activityIndex])
-                    persist(activities, to: assistant)
-                    persist(timeline, to: assistant)
-                    if activities[activityIndex].changedPath != nil {
-                        refreshWorkspaceChanges()
+                    var denial: String?
+                    switch permission {
+                    case .allow: break
+                    case .ask:
+                        if await !toolApproval.request(approval) { denial = "The user denied this." }
+                    case let .deny(reason): denial = reason
                     }
+                    if let denial {
+                        result = toolError(denial)
+                        activities[activityIndex].state = .denied
+                        activities[activityIndex].output = denial
+                        show()
+                    } else {
+                        activities[activityIndex].state = .running
+                        show()
+                        do {
+                            let toolResult = try await run()
+                            result = toolResult.content
+                            activities[activityIndex].state = .succeeded
+                            activities[activityIndex].output = toolResult.content
+                            activities[activityIndex].record(toolResult.changes)
+                        } catch {
+                            try Task.checkCancellation()
+                            result = toolError(error.localizedDescription)
+                            activities[activityIndex].state = .failed
+                            activities[activityIndex].output = error.localizedDescription
+                        }
+                        completedToolResults.record(
+                            call,
+                            tool: toolName,
+                            result: result,
+                            succeeded: activities[activityIndex].state == .succeeded
+                        )
+                        show()
+                        if toolName == "run_command" || !activities[activityIndex].fileChanges.isEmpty {
+                            acted = acted || activities[activityIndex].state == .succeeded
+                            refreshWorkspaceChanges()
+                        }
+                    }
+                } catch {
+                    let stopped = Task.isCancelled
+                    result = toolError(error.localizedDescription)
+                    activities[activityIndex].state = .failed
+                    activities[activityIndex].output = stopped ? "Stopped." : error.localizedDescription
+                    show()
+                    try Task.checkCancellation()
                 }
                 transcript.append(
                     APIChatMessage(
@@ -2215,6 +2279,32 @@ struct ChatView: View {
                 forceFinalResponse = true
             }
         }
+    }
+
+    /// Runs one approved call and shows what a command prints while it is still running.
+    private func runCodingTool(
+        _ call: APIToolCall,
+        prepared: PreparedToolCall,
+        coding: CodingTools,
+        show: @escaping @MainActor (String) -> Void
+    ) async throws -> CodingToolResult {
+        let (output, continuation) = AsyncStream<String>.makeStream()
+        let watcher = Task { @MainActor in
+            var text = ""
+            var shownAt = 0.0
+            for await chunk in output {
+                text = String((text + chunk).suffix(Self.maximumLiveOutput))
+                let now = ProcessInfo.processInfo.systemUptime
+                guard now - shownAt >= Self.outputInterval else { continue }
+                shownAt = now
+                show(text)
+            }
+        }
+        defer {
+            continuation.finish()
+            watcher.cancel()
+        }
+        return try await coding.service.run(call, approving: prepared) { continuation.yield($0) }
     }
 
     private func persist(_ activities: [CodingToolActivity], to message: ChatMessage) {
@@ -2273,7 +2363,7 @@ struct ChatView: View {
         currentUser: ChatMessage,
         excluding assistant: ChatMessage,
         images: [ChatAttachment],
-        codingActive: Bool
+        codingPrompt: String?
     ) throws -> [APIChatMessage] {
         var messages: [APIChatMessage] = []
         let enabledSkills = appState.skills.filter(\.enabled)
@@ -2288,12 +2378,9 @@ struct ChatView: View {
                 )
             )
         }
-        if codingActive {
+        if let codingPrompt {
             messages.append(
-                APIChatMessage(
-                    role: MessageRole.system.rawValue,
-                    content: CodingWorkspace.systemPrompt(for: permissionMode)
-                )
+                APIChatMessage(role: MessageRole.system.rawValue, content: codingPrompt)
             )
         }
         if let summary = conversation.contextSummary, !summary.isEmpty {
@@ -2335,24 +2422,6 @@ struct ChatView: View {
             )
         })
         return messages
-    }
-
-    private var toolApprovalTitle: String {
-        guard let call = toolApproval.call else { return "Allow repository change?" }
-        if ExtensionTools.supports(call) { return "Allow connected tool?" }
-        return call.function.name == "run_command"
-            ? "Run this command?"
-            : "Allow repository change?"
-    }
-
-    private var toolApprovalAction: String {
-        guard let call = toolApproval.call else { return "Apply Change" }
-        if ExtensionTools.supports(call) { return "Allow Once" }
-        return call.function.name == "run_command" ? "Run Command" : "Apply Change"
-    }
-
-    private func requestToolApproval(_ call: APIToolCall) async -> Bool {
-        await toolApproval.request(call)
     }
 
     private func resolveToolApproval(_ approved: Bool) {
@@ -2418,8 +2487,7 @@ struct ChatView: View {
             $0 + $1.instructions.utf8.count + $1.name.utf8.count + 24
         }
         if codingSessionAvailable {
-            additionalBytes += CodingWorkspace.systemPrompt(for: permissionMode).utf8.count
-            additionalBytes += (try? JSONEncoder().encode(CodingWorkspace.tools(for: permissionMode)).count) ?? 0
+            additionalBytes += codingToolbox?.byteCount(for: permissionMode) ?? 0
         }
         if extensionToolsEnabled && appState.mcpServers.contains(where: \.enabled) {
             additionalBytes += (try? JSONEncoder().encode(ExtensionTools.definitions).count) ?? 0
@@ -3084,7 +3152,7 @@ private struct MessageRow: View {
                             Image(systemName: statusIcon(activity.state))
                                 .foregroundStyle(statusColor(activity.state))
                                 .frame(width: 16)
-                            Text(CodingWorkspace.activitySummary(of: activity.call))
+                            Text(summary(of: activity))
                                 .font(.callout.weight(.medium))
                                 .lineLimit(1)
                             Spacer()
@@ -3111,10 +3179,16 @@ private struct MessageRow: View {
                         .stroke(AppStyle.line.opacity(0.65), lineWidth: 1)
                 }
             }
-            if activities.contains(where: { $0.changedPath != nil && $0.changePatch != nil }) {
+            if activities.contains(where: { !$0.fileChanges.isEmpty }) {
                 codeChanges(activities)
             }
         }
+    }
+
+    private func summary(of activity: CodingToolActivity) -> String {
+        // One call can change several files, which only the tool host knows how to name.
+        if activity.call.function.name == "apply_patch", let title = activity.title { return title }
+        return CodingWorkspace.activitySummary(of: activity.call)
     }
 
     @ViewBuilder
@@ -3143,8 +3217,11 @@ private struct MessageRow: View {
     }
 
     private func codeChanges(_ activities: [CodingToolActivity]) -> some View {
-        let changedActivities = activities.filter {
-            $0.changedPath != nil && $0.changePatch != nil
+        let changes = activities.flatMap { activity in
+            activity.fileChanges.enumerated().map { index, change in
+                // The first keeps the plain identifier that a single change always had.
+                (id: index == 0 ? activity.id : "\(activity.id)-\(index)", change: change)
+            }
         }
         return VStack(alignment: .leading, spacing: 8) {
             Button {
@@ -3154,7 +3231,7 @@ private struct MessageRow: View {
             } label: {
                 HStack {
                     Label(
-                        "Code changes (\(changedActivities.count))",
+                        "Code changes (\(changes.count))",
                         systemImage: "doc.badge.gearshape"
                     )
                     Spacer()
@@ -3170,43 +3247,42 @@ private struct MessageRow: View {
 
             if showsCodeChanges {
                 VStack(alignment: .leading, spacing: 12) {
-                    ForEach(changedActivities) { activity in
-                        if let path = activity.changedPath, let patch = activity.changePatch {
-                            VStack(alignment: .leading, spacing: 8) {
-                                HStack {
-                                    Label(path, systemImage: "doc.text")
-                                        .font(.caption.weight(.semibold))
-                                    Spacer()
-                                    if CodingWorkspace.fileURL(
-                                        relativePath: path,
-                                        workspaceRoot: workspaceRoot
-                                    ) != nil {
-                                        Button {
-                                            openFile(path)
-                                        } label: {
-                                            Label("Open File", systemImage: "arrow.up.forward.app")
-                                        }
-                                        .buttonStyle(.borderless)
-                                        Button {
-                                            revealFile(path)
-                                        } label: {
-                                            Label("Reveal", systemImage: "folder")
-                                        }
-                                        .buttonStyle(.borderless)
+                    ForEach(changes, id: \.id) { id, change in
+                        let path = change.path
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                Label(path, systemImage: "doc.text")
+                                    .font(.caption.weight(.semibold))
+                                Spacer()
+                                if CodingWorkspace.fileURL(
+                                    relativePath: path,
+                                    workspaceRoot: workspaceRoot
+                                ) != nil {
+                                    Button {
+                                        openFile(path)
+                                    } label: {
+                                        Label("Open File", systemImage: "arrow.up.forward.app")
                                     }
+                                    .buttonStyle(.borderless)
+                                    Button {
+                                        revealFile(path)
+                                    } label: {
+                                        Label("Reveal", systemImage: "folder")
+                                    }
+                                    .buttonStyle(.borderless)
                                 }
-                                ScrollView([.horizontal, .vertical]) {
-                                    Text(patch)
-                                        .font(.caption.monospaced())
-                                        .textSelection(.enabled)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .accessibilityIdentifier("change-patch-\(activity.id)")
-                                }
-                                .frame(maxHeight: 280)
-                                .padding(8)
-                                .background(Color(nsColor: .textBackgroundColor))
-                                .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
                             }
+                            ScrollView([.horizontal, .vertical]) {
+                                Text(change.patch)
+                                    .font(.caption.monospaced())
+                                    .textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .accessibilityIdentifier("change-patch-\(id)")
+                            }
+                            .frame(maxHeight: 280)
+                            .padding(8)
+                            .background(Color(nsColor: .textBackgroundColor))
+                            .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
                         }
                     }
                 }
