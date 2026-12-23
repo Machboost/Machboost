@@ -88,7 +88,8 @@ class FakeDriver:
     def perform(self, _bot_id, action, _cancel_event) -> BrowserResult:
         self.actions.append(action)
         page = APP_LIST if action["kind"] == "apps" else self.screen
-        return BrowserResult("done", "", page)
+        listed = action["kind"] == "menu" and len(action["path"]) == 1
+        return BrowserResult("done", "“File” has: New Note, Close." if listed else "", page)
 
     def forget(self, _bot_id) -> None: ...
 
@@ -300,6 +301,13 @@ class BotMacTests(unittest.TestCase):
         self.assertIn("you may use: Notes", text)
         self.assertIn("Mail", text)
         self.assertNotIn("Terminal", text)
+
+    def test_listing_a_menu_says_how_to_choose_from_it(self) -> None:
+        text = self.results(self.say(self.bot(), (MENU, {"path": ["File"]})))[0]
+        self.assertTrue(text.endswith('call mac_menu with ["File", "…"].'), text)
+        self.assertGreater(text.index("has: New Note"), text.index("[1] button"))
+        chosen = self.results(self.say(self.bot(name="B", mac="act"), (MENU, {"path": ["File", "New Note"]})))[0]
+        self.assertNotIn("Nothing was chosen", chosen)
 
     def test_settings_survive_older_apps_and_stored_bots(self) -> None:
         old = BotConfig.from_dict({"name": "Old", "instructions": "x", "model": "m"})
