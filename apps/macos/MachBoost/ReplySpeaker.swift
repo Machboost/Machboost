@@ -17,21 +17,31 @@ protocol SpeechVoice: AnyObject {
 final class SystemSpeechVoice: NSObject, SpeechVoice {
     var onSilence: (() -> Void)?
     private let synthesizer = AVSpeechSynthesizer()
+    private let volume: Float
     private let voiceID: () -> String
+    /// Sentences not finished yet. The synthesizer still says it is speaking when the last one ends.
+    private var waiting: Set<Int> = []
+    private var count = 0
 
-    init(voiceID: @escaping () -> String) {
+    init(volume: Float = 1, voiceID: @escaping () -> String) {
+        self.volume = volume
         self.voiceID = voiceID
         super.init()
         synthesizer.delegate = self
     }
 
     func say(_ sentence: String) {
-        let utterance = AVSpeechUtterance(string: sentence)
+        let utterance = NumberedUtterance(string: sentence)
+        count += 1
+        utterance.number = count
+        waiting.insert(count)
         utterance.voice = AVSpeechSynthesisVoice(identifier: voiceID())
+        utterance.volume = volume
         synthesizer.speak(utterance)
     }
 
     func stop() {
+        waiting = []
         synthesizer.stopSpeaking(at: .immediate)
     }
 
@@ -45,11 +55,17 @@ final class SystemSpeechVoice: NSObject, SpeechVoice {
 }
 
 extension SystemSpeechVoice: AVSpeechSynthesizerDelegate {
-    nonisolated func speechSynthesizer(_: AVSpeechSynthesizer, didFinish _: AVSpeechUtterance) {
+    nonisolated func speechSynthesizer(_: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        guard let number = (utterance as? NumberedUtterance)?.number else { return }
         Task { @MainActor in
-            if !synthesizer.isSpeaking { onSilence?() }
+            // Stopped sentences are reported as finished too, sometimes after new ones began.
+            if waiting.remove(number) != nil, waiting.isEmpty { onSilence?() }
         }
     }
+}
+
+private final class NumberedUtterance: AVSpeechUtterance, @unchecked Sendable {
+    var number = 0
 }
 
 /// Reads a reply aloud while it is being written, and goes quiet the moment its
