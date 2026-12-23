@@ -49,7 +49,7 @@ struct BotEditor: View {
         .frame(width: 620, height: 640)
         .background(AppStyle.canvas)
         .task {
-            if draft.model.isEmpty { draft.model = defaultModel ?? "" }
+            if draft.model.isEmpty { draft.model = appState.defaultBotModel ?? "" }
             offerNewerSettings()
             await loadTools()
         }
@@ -126,8 +126,8 @@ struct BotEditor: View {
                     .labelsHidden()
                     .frame(maxWidth: 360, alignment: .leading)
                 }
-                if needsTools, selectedModel?.supportsTools == false {
-                    note("This model may not use files or tools reliably.", warning: true)
+                if needsTools, let warning = selectedModel?.toolWarning {
+                    note(warning, warning: true)
                 }
             }
         }
@@ -464,27 +464,13 @@ struct BotEditor: View {
             .fixedSize(horizontal: false, vertical: true)
     }
 
-    // Bots run on this Mac, so models that only a connected device has are left out.
-    private var localModels: [CatalogModel] {
-        appState.catalog.filter { $0.cached && $0.supportsChat && $0.support == "ready" }
-    }
-
     private var models: [String] {
-        let names = localModels.map(\.name)
+        let names = appState.botModels.map(\.name)
         return draft.model.isEmpty || names.contains(draft.model) ? names : [draft.model] + names
     }
 
     private var selectedModel: CatalogModel? {
-        localModels.first { $0.name == draft.model }
-    }
-
-    private var defaultModel: String? {
-        let loaded = Set(appState.loadedModels.map(\.model))
-        let capable = localModels.filter(\.supportsTools)
-        return (capable.first { loaded.contains($0.repository ?? $0.name) }
-            ?? capable.first(where: \.recommended)
-            ?? capable.first
-            ?? localModels.first)?.name
+        appState.botModels.first { $0.name == draft.model }
     }
 
     private var needsTools: Bool {
@@ -537,14 +523,7 @@ struct BotEditor: View {
     }
 
     private func chooseFolder() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.prompt = "Allow reading"
-        panel.message = "The bot can read files in this folder. It cannot change them."
-        if panel.runModal() == .OK, let url = panel.url {
-            draft.fileRoot = url.path
-        }
+        if let folder = BotFolderPanel.choose() { draft.fileRoot = folder }
     }
 
     private func submit() {
