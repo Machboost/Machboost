@@ -67,7 +67,8 @@ class HostTests(unittest.TestCase):
         opened = self.ask("open")["result"]
         effects = {tool["definition"]["function"]["name"]: tool["effect"] for tool in opened["tools"]}
         self.assertEqual(effects["read_file"], "read")
-        self.assertEqual(effects["apply_patch"], "edit")
+        self.assertEqual(effects["write_file"], "edit")
+        self.assertNotIn("apply_patch", effects)
         self.assertEqual(effects["run_command"], "command")
         self.assertEqual(effects["read_web_page"], "network")
         self.assertIn("{policy}", opened["prompt"])

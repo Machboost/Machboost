@@ -113,9 +113,19 @@ class Tool:
     required: tuple[str, ...] = ()
     # The same call returns the same result until something changes the repository.
     repeatable: bool = False
+    # Accepted but not offered: local models get the format wrong more often than right.
+    offered: bool = True
+    unoffered_properties: frozenset[str] = frozenset()
 
     def definition(self) -> dict[str, Any]:
-        parameters: dict[str, Any] = {"type": "object", "properties": self.properties}
+        parameters: dict[str, Any] = {
+            "type": "object",
+            "properties": {
+                name: value
+                for name, value in self.properties.items()
+                if name not in self.unoffered_properties
+            },
+        }
         if self.required:
             parameters["required"] = list(self.required)
         return {
@@ -171,8 +181,8 @@ TOOLS = (
     Tool(
         "replace_in_file",
         EDIT,
-        "Edit a file by replacing exact text that occurs once. "
-        "Use edits for several changes to the same file.",
+        "Edit a file by replacing exact text that occurs once, "
+        "or every occurrence with replace_all.",
         {
             "path": _string(),
             "old_text": _string("Text to replace, without line numbers."),
@@ -187,6 +197,7 @@ TOOLS = (
             },
         },
         ("path",),
+        unoffered_properties=frozenset({"edits"}),
     ),
     Tool(
         "write_file",
@@ -203,6 +214,7 @@ TOOLS = (
         "*** Delete File: c.py\n*** End Patch",
         {"patch": _string()},
         ("patch",),
+        offered=False,
     ),
     Tool("delete_file", EDIT, "Delete one file.", {"path": _string()}, ("path",)),
     Tool(
@@ -265,7 +277,7 @@ TOOLS_BY_NAME = {tool.name: tool for tool in TOOLS}
 
 
 def coding_tools() -> list[dict[str, Any]]:
-    return [tool.definition() for tool in TOOLS]
+    return [tool.definition() for tool in TOOLS if tool.offered]
 
 
 def canonical_name(name: str) -> str:
