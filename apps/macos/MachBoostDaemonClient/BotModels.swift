@@ -422,16 +422,21 @@ public struct BotApproval: Decodable, Equatable, Identifiable, Sendable {
         public let serverID: String?
         public let tool: String
         public let arguments: JSONValue
+        /// What the call does in the server's words, for the main bot's own tools.
+        public let summary: String?
 
-        public init(botID: String, serverID: String?, tool: String, arguments: JSONValue) {
+        public init(
+            botID: String, serverID: String?, tool: String, arguments: JSONValue, summary: String? = nil
+        ) {
             self.botID = botID
             self.serverID = serverID
             self.tool = tool
             self.arguments = arguments
+            self.summary = summary
         }
 
         enum CodingKeys: String, CodingKey {
-            case tool, arguments
+            case tool, arguments, summary
             case botID = "bot_id"
             case serverID = "server_id"
         }
