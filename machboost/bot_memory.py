@@ -196,8 +196,8 @@ class MemoryLimits:
     max_attempts: int = 3
     # How long nobody may have used a model before a bot sorts what it heard.
     quiet_seconds: float = 15.0
-    # How often to look again after a model was busy or not loaded.
-    retry_seconds: float = 60.0
+    # How often to look again while lines wait for a model that was busy or not loaded yet.
+    retry_seconds: float = 15.0
 
 
 @dataclass(frozen=True)
@@ -730,8 +730,14 @@ class BotMemories:
                 self.catch_up()
             except Exception:
                 LOGGER.exception("sorting memories failed")
-            self._wake.wait(self.limits.retry_seconds)
+            self._wake.wait(self.limits.retry_seconds if self._has_work() else None)
             self._wake.clear()
+
+    def _has_work(self) -> bool:
+        try:
+            return bool(self.store.waiting())
+        except sqlite3.Error:
+            return True
 
     # Listening
 
