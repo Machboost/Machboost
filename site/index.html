@@ -312,9 +312,10 @@
           <span class="face coat-green" aria-hidden="true"></span>
           <div class="say">
             <p>
-              Bots never edit your files. For that, open a chat in Dev mode and pick a repository. A
-              model that supports tools can then find and read code, edit it, run your tests, keep a
-              server running, and show you the Git diff.
+              Open a chat in Dev mode and pick a repository. A model that supports tools can then find
+              and read code, edit it, run your tests, keep a server running, and show you the Git
+              diff. A bot can do it too, once you let it edit a folder. You see every change it
+              wants to make and can undo its edits.
             </p>
           </div>
         </div>
@@ -359,9 +360,9 @@
                 <dd>Works without asking, inside the folder you picked.</dd>
               </div>
             </dl>
-            <!-- Rewrite this sentence when `sandbox` is switched on in features.js. -->
             <p>
-              Approved commands run with your own user permissions, so read them before you say yes.
+              Commands run in a sandbox unless you switch it off, so they can’t change files outside
+              your project. They can still change anything inside it, so keep your work in Git.
             </p>
           </div>
         </div>
@@ -462,6 +463,15 @@
               No. It helps when MachBoost has already read the same thing, such as the repository you
               keep asking about. A first question runs at about the model’s normal speed, and the
               server can add a little.
+            </p>
+            <p>
+              Long questions got quicker on M5 Macs with macOS 26.2 or later. With Gemma 4 26B and a
+              prompt of 9,483 tokens, the first word came after 4.8 seconds instead of 12.9.
+              <a
+                href="https://github.com/Machboost/Machboost/blob/main/docs/single-user-speed.md"
+                data-repository-path="/blob/main/docs/single-user-speed.md"
+                >How we measured it</a
+              >
             </p>
           </div>
         </div>
