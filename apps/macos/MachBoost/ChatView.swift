@@ -1996,7 +1996,8 @@ struct ChatView: View {
                     // same conversation prefix. Changing this key discards the
                     // resident KV state and turns a quick continuation into a
                     // full prompt prefill.
-                    affinityKey: conversationAffinityKey
+                    affinityKey: conversationAffinityKey,
+                    temporaryLastMessage: ChatMemory.isOn && !codingActive ? true : nil
                 ),
                 // Dev mode reads targeted files through tools; injecting the whole
                 // repository map here duplicates context and delays the first token.
