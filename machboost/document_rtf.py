@@ -135,9 +135,13 @@ def _rows(text: str) -> str:
         cells = piece.split(CELL)
         # Paragraphs before the table came since the last row ended.
         before, _, first = cells[0].rpartition("\n") if len(cells) > 1 else (piece, "", "")
-        lines.extend(before.split("\n"))
+        lines.extend(_paragraphs(before))
         if len(cells) > 1:
             row = [first, *cells[1:-1]]
             lines.append("| " + " | ".join(" ".join(cell.split()) for cell in row) + " |")
-    lines.extend(pieces[-1].replace(CELL, "\n").split("\n"))
-    return "\n".join(" ".join(line.split()) for line in lines if line.strip())
+    lines.extend(_paragraphs(pieces[-1].replace(CELL, "\n")))
+    return "\n".join(lines)
+
+
+def _paragraphs(text: str) -> list[str]:
+    return [" ".join(line.split()) for line in text.split("\n") if line.strip()]
