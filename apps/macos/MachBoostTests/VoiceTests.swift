@@ -152,6 +152,55 @@ final class VoiceInputTests: XCTestCase {
         XCTAssertEqual(updates, [.cancelled])
     }
 
+    func testALargerModelCorrectsTheWordsWhenTheyEnd() async {
+        let input = makeInput(pause: .seconds(5))
+        let sent = Locked<[Data]>([])
+        input.start(correct: { wav in
+            sent.withLock { $0.append(wav) }
+            return "from Priya and draft"
+        }) { self.updates.append($0) }
+        await wait { input.phase == .listening }
+        microphone.play(seconds: 0.5)
+        recognizer.hear("from pre-draft")
+        await wait { !self.updates.isEmpty }
+        input.finish()
+        await wait { !input.isActive }
+        XCTAssertEqual(updates, [
+            .words("from pre-draft"), .words("from Priya and draft"), .finished("from Priya and draft"),
+        ])
+        let wav = sent.withLock { $0.first } ?? Data()
+        XCTAssertEqual(String(decoding: wav.prefix(4), as: UTF8.self), "RIFF")
+        XCTAssertEqual(Double(wav.count - 44) / 32_000, 0.5, accuracy: 0.02)
+    }
+
+    func testWordsStandWhenTheLargerModelFailsOrIsSlow() async {
+        struct Failure: Error {}
+        let slow: VoiceCorrection.Transcribe = { _ in try await Task.sleep(for: .seconds(30)); return "late" }
+        for correct in [{ @Sendable _ in throw Failure() }, slow] {
+            updates = []
+            let input = makeInput(pause: .seconds(5))
+            input.start(correct: correct) { self.updates.append($0) }
+            await wait { input.phase == .listening }
+            recognizer.hear("good enough")
+            await wait { !self.updates.isEmpty }
+            input.finish()
+            await wait { !input.isActive }
+            XCTAssertEqual(updates.last, .finished("good enough"))
+        }
+    }
+
+    func testNoiseIsNotGivenToTheLargerModel() async {
+        let input = makeInput()
+        let asked = Locked(false)
+        input.start(correct: { _ in asked.withLock { $0 = true }; return "Thank you." }) { self.updates.append($0) }
+        await wait { input.phase == .listening }
+        microphone.play(seconds: 0.5)
+        input.finish()
+        await wait { !input.isActive }
+        XCTAssertFalse(asked.withLock { $0 })
+        XCTAssertEqual(updates, [.finished("")])
+    }
+
     private func wait(_ condition: () -> Bool, line: UInt = #line) async {
         for _ in 0 ..< 400 where !condition() { try? await Task.sleep(for: .milliseconds(10)) }
         XCTAssertTrue(condition(), line: line)
@@ -319,6 +368,7 @@ private final class FakeMicrophone: AudioInput {
     private(set) var opened = 0
     private(set) var isOpen = false
     private var failed: ((VoiceProblem) -> Void)?
+    private var receive: ((AVAudioPCMBuffer) -> Void)?
 
     func isAllowed() async -> Bool { allowed }
 
@@ -330,6 +380,17 @@ private final class FakeMicrophone: AudioInput {
         opened += 1
         isOpen = true
         self.failed = failed
+        self.receive = receive
+    }
+
+    func play(seconds: Double) {
+        let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1)!
+        let frames = AVAudioFrameCount(4_800)
+        for _ in 0 ..< Int((seconds * 10).rounded()) {
+            let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames)!
+            buffer.frameLength = frames
+            receive?(buffer)
+        }
     }
 
     func stop() { isOpen = false }
