@@ -263,6 +263,20 @@ final class ReplySpeakerTests: XCTestCase {
         XCTAssertEqual(voice.said, ["Found it.", "Two are late."])
     }
 
+    func testTheSystemVoiceReportsSilenceOnceItsQueueEnds() async throws {
+        let voice = SystemSpeechVoice(volume: 0) { "" }
+        var silences = 0
+        voice.onSilence = { silences += 1 }
+        voice.say("One.")
+        voice.say("Two.")
+        voice.stop()
+        voice.say("Three.")
+        for _ in 0 ..< 50 where silences == 0 { try await Task.sleep(for: .milliseconds(100)) }
+        XCTAssertEqual(silences, 1)
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(silences, 1)
+    }
+
     func testMarkdownSoundsLikeSpeech() {
         var sentences = SpokenSentences()
         let text = """
