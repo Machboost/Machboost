@@ -13,6 +13,15 @@ from typing import Any, Optional, Sequence
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+from .image_models import (
+    IMAGE_BACKEND,
+    IMAGE_CAPABILITY,
+    find_image_model,
+    image_catalog_rows,
+    image_model_path,
+    image_runtime_available,
+)
+
 
 @dataclass(frozen=True)
 class ModelAlias:
@@ -332,6 +341,14 @@ def resolve_model(model: str, backend: str = "auto") -> ModelResolution:
         raise ValueError("model name cannot be empty")
 
     path = Path(requested).expanduser()
+    image_model = find_image_model(requested)
+    if image_model is not None:
+        return ModelResolution(
+            requested=requested,
+            model=image_model.repository,
+            backend=IMAGE_BACKEND,
+            alias=image_model.name,
+        )
     ollama_mlx_alias = OLLAMA_MLX_ALIASES.get(requested.lower())
     if ollama_mlx_alias is not None:
         if backend not in {"auto", "ollama-mlx"}:
@@ -623,6 +640,7 @@ def catalog_rows(
                 "support_reason": None,
             }
         )
+    rows.extend(image_catalog_rows())
     if include_cached_repositories:
         rows.extend(
             _cached_repository_rows(
@@ -1298,6 +1316,21 @@ def preflight_model(
             }
         )
         return result
+    if resolution.backend == IMAGE_BACKEND:
+        cached_path = cached_repo_path(resolution.model)
+        result.update(
+            {
+                "cached": cached_path is not None,
+                "cached_path": str(cached_path) if cached_path is not None else None,
+                "supported": result["runtime_available"],
+                "reason": (
+                    "compatible"
+                    if result["runtime_available"]
+                    else "this copy of MachBoost cannot make images"
+                ),
+            }
+        )
+        return result
     path = Path(resolution.model).expanduser()
     config_path: Optional[Path] = None
     if path.exists():
@@ -1358,6 +1391,8 @@ def preflight_model(
 
 
 def backend_available(backend: str) -> bool:
+    if backend == IMAGE_BACKEND:
+        return image_runtime_available()
     if backend == "ollama-mlx":
         return (
             platform.system() == "Darwin"
@@ -1425,6 +1460,8 @@ def _ollama_manifest_size_gb(path: Optional[Path]) -> Optional[float]:
 
 
 def _resolution_capabilities(resolution: ModelResolution) -> list[str]:
+    if resolution.backend == IMAGE_BACKEND:
+        return [IMAGE_CAPABILITY]
     alias = OLLAMA_MLX_ALIASES.get((resolution.alias or resolution.requested).lower())
     if alias is not None:
         return list(alias.capabilities)
@@ -1442,6 +1479,9 @@ def cached_repo_path(model: Optional[str]) -> Optional[Path]:
     path = Path(model).expanduser()
     if path.exists():
         return path.resolve()
+    image_model = find_image_model(model)
+    if image_model is not None:
+        return image_model_path(image_model)
     # An update may have cached only its config so far; an older complete copy
     # still works.
     for snapshot in _cached_snapshots(model):
@@ -1521,6 +1561,9 @@ def _display_name(alias: str) -> str:
 
 def model_targets(model: str) -> set[str]:
     requested = model.strip()
+    image_model = find_image_model(requested)
+    if image_model is not None:
+        return {image_model.repository}
     ollama_mlx_alias = OLLAMA_MLX_ALIASES.get(requested.lower())
     if ollama_mlx_alias is not None:
         return {ollama_mlx_alias.model}
