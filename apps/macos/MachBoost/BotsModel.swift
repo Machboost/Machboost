@@ -20,7 +20,9 @@ final class BotsModel {
     private(set) var approvals: [BotApproval] = []
     private(set) var runs: [String: [BotRun]] = [:]
     private(set) var details: [String: BotRunDetail] = [:]
+    /// Only from servers that have no memory yet.
     private(set) var notes: [String: [BotNote]] = [:]
+    private(set) var memories: [String: BotMemoryList] = [:]
     private(set) var messages: [String: [BotMessage]] = [:]
     private(set) var pages: [String: [BotPage]] = [:]
     /// What the main bot did to other bots, newest first.
@@ -95,8 +97,7 @@ final class BotsModel {
         let bots = try service(api)
         let runs = try await bots.botRuns(botID: botID)
         if self.runs[botID] != runs { self.runs[botID] = runs }
-        let notes = try await bots.botNotes(botID: botID)
-        if self.notes[botID] != notes { self.notes[botID] = notes }
+        await refreshMemory(botID: botID, using: api)
     }
 
     /// Everything the conversation shows, including the steps of a run in progress.
@@ -107,13 +108,26 @@ final class BotsModel {
         let messages = try await loadMessages(botID: botID, limit: Self.messageLimit, using: api)
         if self.runs[botID] != runs { self.runs[botID] = runs }
         if let messages, self.messages[botID] != messages { self.messages[botID] = messages }
-        let notes = try await service(api).botNotes(botID: botID)
-        if self.notes[botID] != notes { self.notes[botID] = notes }
+        await refreshMemory(botID: botID, using: api)
         for run in runs
         where run.state.isActive || details[run.id]?.run.state.isActive == true {
             // The second case picks up the last steps of a run that has just ended.
             try await loadDetail(runID: run.id, using: api)
         }
+    }
+
+    /// What a bot remembers, or its notes when the server is older.
+    func refreshMemory(botID: String, using api: any MachBoostAPIProtocol) async {
+        if let memory = api as? any MachBoostBotMemoryAPI, let list = try? await memory.botMemory(botID: botID) {
+            if memories[botID] != list { memories[botID] = list }
+        } else if memories[botID] == nil, let notes = try? await service(api).botNotes(botID: botID) {
+            if self.notes[botID] != notes { self.notes[botID] = notes }
+        }
+    }
+
+    func setMemory(_ isOn: Bool, botID: String, using api: any MachBoostAPIProtocol) async throws {
+        try await (api as? any MachBoostBotMemoryAPI)?.setBotMemory(botID: botID, enabled: isOn)
+        await refreshMemory(botID: botID, using: api)
     }
 
     /// The pages a bot made and, for the main bot, what it changed.
@@ -158,8 +172,12 @@ final class BotsModel {
         try? await refreshConversation(botID: botID, using: api)
     }
 
-    func clearMessages(botID: String, using api: any MachBoostAPIProtocol) async throws {
-        try await service(api).clearBotMessages(botID: botID)
+    func clearMessages(botID: String, forgetting: Bool = false, using api: any MachBoostAPIProtocol) async throws {
+        if forgetting, let memory = api as? any MachBoostBotMemoryAPI {
+            try await memory.clearBotMessagesAndMemory(botID: botID)
+        } else {
+            try await service(api).clearBotMessages(botID: botID)
+        }
         // The server keeps messages that are still waiting for an answer.
         try await refreshConversation(botID: botID, using: api)
     }
