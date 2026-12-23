@@ -772,12 +772,19 @@ struct RootView: View {
             ("document", .document, "fixture-report.pdf"),
             ("broken", .document, "fixture-locked.docx"),
         ]
+        let folder = URL(fileURLWithPath: "/tmp/machboost-ui-fixture")
         for (key, kind, name) in fixtures where requested.contains(key) {
+            let file = folder.appendingPathComponent(name)
+            // The app reads text files itself, and leaves the others to the server.
+            if kind == .text {
+                try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                try? Data("Fixture text.".utf8).write(to: file)
+            }
             let attachment = ChatAttachment(
                 kind: kind,
                 displayName: name,
-                importedPath: "/tmp/machboost-ui-fixture/\(name)",
-                sourcePath: "/tmp/machboost-ui-fixture/\(name)",
+                importedPath: file.path,
+                sourcePath: file.path,
                 byteCount: 128,
                 conversation: conversation
             )
