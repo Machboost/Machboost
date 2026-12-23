@@ -282,11 +282,21 @@ class ImageTools:
         properties = dict(_PROPERTIES)
         made = self.store.list(bot.id)[:OFFERED_IMAGES]
         if made:
-            listed = "; ".join(f"{image.id} is {_short(image.prompt)!r}" for image in made)
-            properties["image_id"] = {
-                "type": "string",
-                "description": "Only to change a picture you made: its id. Send the whole new "
-                f"description too. {listed}",
+            latest, *older = made
+            # Whole, because a model copies what it sees here and changes only a few words.
+            listed = f"The latest, {latest.id}, was made from: {latest.prompt!r}."
+            if older:
+                listed += " Older: " + "; ".join(
+                    f"{image.id} ({_short(image.prompt)})" for image in older
+                )
+            properties = {
+                "image_id": {
+                    "type": "string",
+                    "description": "Set this when your owner wants a picture you made to be "
+                    "different, such as another color. In prompt, send its whole description "
+                    f"again with that change written into it. {listed}",
+                },
+                **properties,
             }
         return [
             function_tool(
@@ -310,6 +320,12 @@ class ImageTools:
         self, bot: BotConfig, run: BotRun, call: dict[str, Any], *, approved: bool = False
     ) -> ToolResult:
         _, arguments = call_parts(call)
+        if self._is_cut_short(bot.id, arguments.get("prompt")):
+            return ToolResult(
+                "That is the start of an earlier description. Write the whole new description, "
+                "with your owner's change in it, and call make_image again.",
+                "error",
+            )
         before = self.store.get(str(arguments.get("image_id") or "").strip())
         if before is not None and before.bot_id != bot.id:
             before = None
@@ -343,6 +359,13 @@ class ImageTools:
             # Waiting for the model or for another picture is not the bot's doing.
             waited=max(0.0, first_step[0] - started) if first_step else 0.0,
         )
+
+    def _is_cut_short(self, bot_id: str, prompt: Any) -> bool:
+        """Small models repeat an earlier description up to an ellipsis and call it new."""
+        if not isinstance(prompt, str) or not prompt.rstrip().endswith(("...", "…")):
+            return False
+        start = " ".join(prompt.split()).rstrip(".… ")
+        return any(image.prompt.startswith(start) for image in self.store.list(bot_id))
 
     def again(self, payload: dict[str, Any]) -> BotImage:
         """Make a picture again for its owner, with whatever they changed."""
@@ -460,8 +483,9 @@ class ImageEndpoints:
         return {"image_id": image_id, "removed": True}
 
 
-def _short(prompt: str, limit: int = 80) -> str:
-    return prompt if len(prompt) <= limit else f"{prompt[:limit]}…"
+def _short(prompt: str, limit: int = 60) -> str:
+    # Whole words and no ellipsis, which models copy into the next description.
+    return prompt if len(prompt) <= limit else prompt[:limit].rsplit(" ", 1)[0]
 
 
 def _text(payload: dict[str, Any], name: str) -> str:
