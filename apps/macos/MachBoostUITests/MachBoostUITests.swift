@@ -673,8 +673,9 @@ final class MachBoostUITests: XCTestCase {
         XCTAssertTrue(run.waitForExistence(timeout: 5))
         run.click()
         XCTAssertTrue(app.staticTexts["Replied"].waitForExistence(timeout: 5))
-        app.buttons["Notes"].click()
-        XCTAssertTrue(app.buttons["Delete note"].waitForExistence(timeout: 5))
+        app.buttons["Memory"].click()
+        XCTAssertTrue(app.buttons["Change this memory"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["bot-memory-forget"].exists)
     }
 
     @MainActor
