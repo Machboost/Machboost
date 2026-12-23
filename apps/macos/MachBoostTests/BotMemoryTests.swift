@@ -18,9 +18,9 @@ final class BotMemoryTests: XCTestCase {
         XCTAssertFalse(list.enabled)
         let origins = list.memories.map(BotMemoryText.origin)
         XCTAssertTrue(origins[0].hasPrefix("You said this on "))
-        XCTAssertTrue(origins[0].contains("out of date since"))
+        XCTAssertTrue(origins[0].contains("changed on"))
         XCTAssertTrue(origins[1].hasPrefix("Noted in a run on "))
-        XCTAssertFalse(origins[1].contains("out of date"))
+        XCTAssertFalse(origins[1].contains("changed"))
     }
 
     func testSearchNeedsEveryWordAndUsesTheHiddenOnes() {
