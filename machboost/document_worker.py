@@ -613,7 +613,7 @@ class _DocumentText(_ReadableText):
         super().__init__("")
         self.title = ""
         self._in_title = False
-        self._cells = 0
+        self._in_row = False
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, Optional[str]]]) -> None:
         super().handle_starttag(tag, attrs)
@@ -621,13 +621,13 @@ class _DocumentText(_ReadableText):
             return
         if tag == "title":
             self._in_title = True
-        if tag in {"td", "th"}:
-            self._replace_break("| ")
-            self._cells = 1
+        elif tag in {"td", "th"}:
+            self._write(" | " if self._in_row else "| ")
+            self._in_row = True
         elif tag == "tr":
-            self._cells = 0
-        elif self._cells and tag in BLOCK_TAGS:
-            self._replace_break(" ")
+            self._end_row()
+        elif self._in_row and tag in BLOCK_TAGS:
+            self._write(" ")
         elif re.fullmatch(r"h[1-6]", tag):
             self.parts.append("#" * int(tag[1]) + " ")
         elif tag == "li":
@@ -640,24 +640,28 @@ class _DocumentText(_ReadableText):
             return
         if tag == "title":
             self._in_title = False
-        if tag in {"tr", "table"}:
-            if self._cells:
-                self._replace_break(" |\n")
-            self._cells = 0
-        elif self._cells and tag in BLOCK_TAGS:
-            self._replace_break(" ")
+        elif tag in {"tr", "table"}:
+            self._end_row()
+        elif self._in_row and tag in BLOCK_TAGS:
+            self._write(" ")
 
     def handle_data(self, data: str) -> None:
         if self._skipping is None and self._in_title:
             self.title += data
         else:
-            super().handle_data(" ".join(data.splitlines()) if self._cells else data)
+            super().handle_data(" ".join(data.splitlines()) if self._in_row else data)
 
-    def _replace_break(self, text: str) -> None:
+    def _end_row(self) -> None:
+        # The end tags of cells and rows may be left out.
+        if self._in_row:
+            self._write(" |\n")
+        self._in_row = False
+
+    def _write(self, text: str) -> None:
+        """Put this in place of the line break that the tag has just caused."""
         if self.parts and self.parts[-1] == "\n":
-            self.parts[-1] = text
-        else:
-            self.parts.append(text)
+            self.parts.pop()
+        self.parts.append(text)
 
 
 def html_section(html: str) -> tuple[str, str]:
@@ -842,7 +846,7 @@ def main() -> int:
             contents = READERS[request["suffix"]](sys.stdin.buffer, limits)
         for section in contents.sections:
             section.title = " ".join(UNREADABLE.sub("", section.title).split())
-            section.text = UNREADABLE.sub("", section.text)
+            section.text = UNREADABLE.sub("", section.text).strip()
         result = asdict(contents)
     except UnreadableDocument as exc:
         result = {"error": str(exc)}
