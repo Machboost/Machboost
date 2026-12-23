@@ -141,7 +141,7 @@ class MfluxProcess:
         self._number = 0
         self._lock = threading.Lock()
         self._process = subprocess.Popen(
-            list(command or (sys.executable, "-m", "machboost.image_worker", str(folder))),
+            list(command or (sys.executable, "-B", "-m", "machboost.image_worker", str(folder))),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
