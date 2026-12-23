@@ -134,6 +134,10 @@ extension BotBrowser {
     private static let textLimit = 9_000
     private static let loadLimit = Duration.seconds(20)
     private static let settleLimit = Duration.seconds(3)
+    /// Shorter, because the page is already there and only what comes into view is new.
+    private static let scrollLimit = Duration.seconds(1)
+    /// How long a page may stay blank before the bot is told so.
+    private static let blankLimit = Duration.seconds(8)
     private static let step = Duration.milliseconds(150)
     private static let changedHands = "Your owner took over the browser while this was happening."
 
@@ -147,7 +151,7 @@ extension BotBrowser {
             guard hasPage else {
                 return BotBrowserOutcome(.error, message: message ?? problem ?? "No page is open. Use browser_open first.")
             }
-            let page = try await describePage()
+            let page = try await describeDrawnPage()
             var notes = [message, takeDialogs()].compactMap { $0 }
             if holder == .person { notes.append(Self.changedHands) }
             return BotBrowserOutcome(message == nil ? .done : .error, message: notes.joined(separator: "\n"), page: page)
@@ -177,7 +181,7 @@ extension BotBrowser {
             try await Task.sleep(for: .seconds(action.seconds ?? 1))
         case .scroll:
             let result = try await run("scroll", ["direction": action.direction ?? "down"])
-            await settle()
+            await settle(within: Self.scrollLimit)
             if result["moved"] as? Bool != true { return "The page does not scroll any further that way." }
         case .click:
             guard let ref = action.ref, let expect = action.expect else { return "Nothing was chosen to click." }
@@ -210,7 +214,7 @@ extension BotBrowser {
     }
 
     /// Waits until the page has loaded and stopped changing, within reason.
-    private func settle() async {
+    private func settle(within limit: Duration = settleLimit) async {
         let clock = ContinuousClock()
         let start = clock.now
         try? await Task.sleep(for: Self.step * 2)
@@ -222,14 +226,27 @@ extension BotBrowser {
                 let since = loaded ?? clock.now
                 loaded = since
                 let current = status["changes"] as? Int ?? 0
-                if current == changes, !webView.isLoading || clock.now - since > Self.settleLimit / 2 { return }
-                if clock.now - since > Self.settleLimit { return }
+                if current == changes, !webView.isLoading || clock.now - since > limit / 2 { return }
+                if clock.now - since > limit { return }
                 changes = current
             } else if !isWaiting, !webView.isLoading {
                 return
             }
             try? await Task.sleep(for: Self.step)
         }
+    }
+
+    /// Many sites load an empty page first and draw it with a script a moment later.
+    private func describeDrawnPage() async throws -> BotBrowserPage {
+        let clock = ContinuousClock()
+        let start = clock.now
+        var page = try await describePage()
+        while page.text.isEmpty, page.elements.isEmpty, clock.now - start < Self.blankLimit, holder != .person {
+            try await Task.sleep(for: Self.step * 2)
+            await settle(within: Self.scrollLimit)
+            page = try await describePage()
+        }
+        return page
     }
 
     private func describePage() async throws -> BotBrowserPage {
