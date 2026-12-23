@@ -2342,9 +2342,7 @@ def _run_chat_session(
         while True:
             base_system = args.system or DEFAULT_CHAT_SYSTEM
             if coding is not None:
-                coding_prompt = coding_system_prompt(
-                    coding.root, coding.permission_mode, instructions
-                )
+                coding_prompt = coding_system_prompt(coding.permission_mode, instructions)
                 base_system = f"{coding_prompt}\n\n{base_system}" if args.system else coding_prompt
             prompt_overhead = 0
             if agent_context is not None:
