@@ -113,7 +113,7 @@ class Tool:
     required: tuple[str, ...] = ()
     # The same call returns the same result until something changes the repository.
     repeatable: bool = False
-    # Accepted but not offered: local models get the format wrong more often than right.
+    # Accepted but not offered, because local models do worse with it than without.
     offered: bool = True
     unoffered_properties: frozenset[str] = frozenset()
 
@@ -207,7 +207,7 @@ TOOLS = (
     Tool(
         "write_file",
         EDIT,
-        "Create a file, or replace a whole file that you have read.",
+        "Create a new file. Change an existing file with replace_in_file, which is much faster.",
         {"path": _string(), "content": _string()},
         ("path", "content"),
     ),
@@ -276,6 +276,7 @@ TOOLS = (
             }
         },
         ("steps",),
+        offered=False,
     ),
 )
 TOOLS_BY_NAME = {tool.name: tool for tool in TOOLS}

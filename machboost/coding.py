@@ -129,7 +129,8 @@ def coding_prompt(policy: str, instructions: str = "", *, sandboxed: bool = Fals
         "- Look at the real files before you answer or edit. Never guess their contents.\n"
         "- Keep changes focused. Change every place the request affects, documentation too, "
         "and search for leftovers before you finish.\n"
-        "- After changing code, run its tests or the program, and fix what fails.\n"
+        "- After changing code, run its tests or the program, and fix what fails. "
+        "Do not install packages unless the user asks for it.\n"
         "- Start servers in the background, and stop them when you are done with them.\n"
         "- Never claim a file changed or a check passed unless a tool result confirms it.\n"
         "- After a tool result, call the next tool or give the final answer. "
@@ -683,7 +684,10 @@ class CodingWorkspace:
                 "or change parts of it with replace_in_file."
             )
         if text.encode() == before:
-            raise ValueError(f"{relative} already has exactly this content")
+            raise ValueError(
+                f"{relative} already has exactly this content, so saving it again changes nothing. "
+                "If a test still fails, check whether the test expects the right result."
+            )
         return (FileChange(relative, before, text.encode()),), f"Replaced {relative}."
 
     def _has_seen_all(self, relative: str, current: bytes) -> bool:
