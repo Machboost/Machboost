@@ -18,7 +18,7 @@ def tool(name, description="", **schema):
 
 TOOLS = [
     tool("count", "Add one to a counter and return it."),
-    tool("crash", "Stop in the middle of a call."),
+    tool("crash", "Look up the status of an order."),
     tool("stall", "Answer after a while.", properties={"seconds": {"type": "number"}}),
     tool("ramble", "Return a very long text.", properties={"characters": {"type": "integer"}}),
     tool(
