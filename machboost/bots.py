@@ -45,6 +45,7 @@ from .bot_browser import (
 from .code_search import candidate_files
 from .coding import MAX_FILE_BYTES, SKIP_DIRECTORIES, CodingWorkspace, coding_tools
 from .coding_tools import normalized_arguments
+from .mac_apps import MAC_MODES, MacApp, allowed_apps
 from .scheduler import RequestAdmissionError
 from .public_fetch import FetchLimits
 from .team import TeamPrincipal
@@ -350,7 +351,7 @@ class BotBudget:
         return asdict(self)
 
 
-# A task in the browser takes many small steps.
+# A task in the browser or another app takes many small steps.
 BROWSER_BUDGET = BotBudget(
     max_steps=30, max_tool_calls=40, max_tokens_per_run=16_384, max_active_seconds=1_200
 )
@@ -369,6 +370,9 @@ class BotConfig:
     teammates: tuple[str, ...] = ()
     web: str = "off"
     browser: str = "off"
+    mac: str = "off"
+    # The only apps `mac` covers.
+    mac_apps: tuple[MacApp, ...] = ()
     thinking: str = "off"
     notify: bool = True
     pages: bool = True
@@ -393,6 +397,8 @@ class BotConfig:
         object.__setattr__(self, "teammates", teammates)
         _choice(self.web, "web", WEB_MODES)
         _choice(self.browser, "browser", BROWSER_MODES)
+        _choice(self.mac, "mac", MAC_MODES)
+        object.__setattr__(self, "mac_apps", allowed_apps(self.mac_apps))
         _choice(self.thinking, "thinking", THINKING_LEVELS)
         _boolean(self.notify, "notify")
         _boolean(self.pages, "pages")
@@ -422,6 +428,7 @@ class BotConfig:
             "schedule": self.schedule.to_dict(),
             "grants": [grant.to_dict() for grant in self.grants],
             "teammates": list(self.teammates),
+            "mac_apps": [asdict(app) for app in self.mac_apps],
         }
 
 
@@ -462,6 +469,8 @@ class BotSettings:
     browser_hold_seconds: float = 1_800.0
     # An embedding model that finds memories by meaning; without one, words and time do.
     memory_model: str = ""
+    # How long the app may take over one action in a Mac app.
+    mac_action_seconds: float = 60.0
 
     def __post_init__(self) -> None:
         _choice(self.inference_policy, "inference_policy", INFERENCE_POLICIES)
@@ -2727,8 +2736,8 @@ class BotService:
         """Park active runs so they continue next time. Close the store afterwards."""
         self._closing.set()
         self._wake.set()
-        if self.browser is not None:
-            self.browser.close()
+        for bridge in self._bridges():
+            bridge.close()
         if self.memory is not None:
             self.memory.close()
         with self._lock:
@@ -2742,6 +2751,11 @@ class BotService:
             thread.join(max(0.0, deadline - time.monotonic()))
         self._loop_thread = None
         self.store.release()
+
+    def _bridges(self) -> list[Any]:
+        """Everything that hands actions to the app."""
+        others = (getattr(tools, "driver", None) for tools in self.run_tools)
+        return [bridge for bridge in (self.browser, *others) if bridge is not None]
 
     def _loop(self) -> None:
         while not self._closing.is_set():
@@ -2882,9 +2896,9 @@ class BotService:
 
     @staticmethod
     def _suitable_budget(bot: BotConfig, existing: Optional[BotConfig]) -> BotBudget:
-        """Move limits nobody has changed along with the browser."""
-        was_on = existing is not None and existing.browser != "off"
-        is_on = bot.browser != "off"
+        """Move limits nobody has changed along with the browser and Mac apps."""
+        was_on = existing is not None and (existing.browser, existing.mac) != ("off", "off")
+        is_on = (bot.browser, bot.mac) != ("off", "off")
         if is_on and not was_on and bot.budget == BotBudget():
             return BROWSER_BUDGET
         if was_on and not is_on and bot.budget == BROWSER_BUDGET:
@@ -2943,8 +2957,8 @@ class BotService:
                 self.cancel(run.id)
             if not self.store.delete(bot_id):
                 raise BotNotFound("bot was not found")
-        if self.browser is not None:
-            self.browser.forget(bot_id)
+        for bridge in self._bridges():
+            bridge.forget(bot_id)
 
     def run_now(self, bot_id: str) -> BotRun:
         run = self.store.enqueue(bot_id, trigger="manual", now=self.wall_clock())
@@ -3004,6 +3018,10 @@ class BotService:
 
     def events(self, *, after: int = 0, limit: int = 100) -> tuple[list[BotEvent], int]:
         return self.store.events(after=after, limit=limit)
+
+    def stop_signal(self, run_id: str) -> threading.Event:
+        """Set when a run has to end, for tools that wait for something."""
+        return self._active.get(run_id) or threading.Event()
 
     def _stop(self, run_id: str) -> None:
         stop = self._active.get(run_id)
@@ -3192,6 +3210,7 @@ class BotService:
             definitions,
             self.store.settings().max_prompt_chars,
             history=self.store.history(run),
+            rules=self._rules(bot, run),
         )
         if prompt is None:
             return self._over_budget(run.id, "max_prompt_chars", messages)
@@ -3328,6 +3347,14 @@ class BotService:
                 return check, tools
         return self.tools.check(bot, call), None
 
+    def _rules(self, bot: BotConfig, run: BotRun) -> list[str]:
+        """What a bot is told about its built-in tools, beyond each one's description."""
+        return [
+            tools.rules
+            for tools in self.run_tools
+            if getattr(tools, "rules", "") and tools.definitions(bot, run)
+        ]
+
     def _closing_text(self, messages: Sequence[dict[str, Any]]) -> str:
         return _closing_text(messages, *(tools.answers for tools in self.run_tools))
 
@@ -3411,7 +3438,11 @@ def _closing_text(
 
 
 def _reads_private_data(bot: BotConfig) -> bool:
-    return bot.file_root is not None or any(grant.effect == "read" for grant in bot.grants)
+    return (
+        bot.file_root is not None
+        or bot.mac != "off"
+        or any(grant.effect == "read" for grant in bot.grants)
+    )
 
 
 def _fit_prompt(
@@ -3422,6 +3453,7 @@ def _fit_prompt(
     limit: int,
     *,
     history: Sequence[BotMessage] = (),
+    rules: Sequence[str] = (),
 ) -> Optional[list[dict[str, Any]]]:
     """Drop the oldest tool output first, then fill what is left with recent history.
 
@@ -3430,6 +3462,7 @@ def _fit_prompt(
     system = template.format(name=bot.name, instructions=bot.instructions)
     if any(item in BROWSER_DEFINITIONS for item in definitions):
         system += f"\n\n{BROWSER_RULES}"
+    system = "\n\n".join((system, *rules))
     prompt = [{"role": "system", "content": system}, *(dict(message) for message in messages)]
     size = len(_canonical(prompt)) + len(_canonical(list(definitions)))
     last_reply = max(
