@@ -128,6 +128,10 @@ KEEP_PROMISE = (
     "You said what you will do but did not do it, and you stop working when you reply. If it "
     "needs a tool, call the tool now. Otherwise give your complete answer."
 )
+CONTINUE = (
+    "Your last reply was empty. Continue from the tool result above: call the next tool, or give "
+    "your complete answer."
+)
 # Bots can also reach the web, so files that usually hold passwords or keys stay closed.
 SECRET_FILES = (
     ".env", ".env.*", "*.env", ".netrc", ".npmrc", ".pypirc", ".pgpass", ".htpasswd",
@@ -3084,7 +3088,7 @@ class BotService:
             if call is not None:
                 proceed = self._use_tool(bot, run, call, stop)
             elif messages[-1]["role"] == "assistant" and not (
-                definitions and _owes_action(messages) and run.steps < bot.budget.max_steps
+                definitions and self._owes(messages) and run.steps < bot.budget.max_steps
             ):
                 self._finish(run_id, "succeeded", result=self._closing_text(messages))
                 return
@@ -3158,7 +3162,8 @@ class BotService:
         if room[tightest] <= 0:
             return self._over_budget(run.id, tightest, messages)
         if messages[-1]["role"] == "assistant":
-            messages = [*messages, {"role": "user", "content": KEEP_PROMISE}]
+            request = KEEP_PROMISE if messages[-1]["content"].strip() else CONTINUE
+            messages = [*messages, {"role": "user", "content": request}]
         elif 0 < run.steps == budget.max_steps - 1:
             messages = [*messages, {"role": "user", "content": FINAL_STEP}]
         prompt = _fit_prompt(
@@ -3208,7 +3213,10 @@ class BotService:
         if reply.truncated:
             # A cut-off reply may hold a partial tool call, so nothing in it is run.
             return self._over_budget(run.id, tightest, [message])
-        if not reply.tool_calls and not self._closing_text([*messages, message]):
+        asks_again = (
+            definitions and run.steps + 1 < budget.max_steps and self._owes([*messages, message])
+        )
+        if not reply.tool_calls and not self._closing_text([*messages, message]) and not asks_again:
             self._finish(run.id, "failed", error="the model returned an empty reply")
             return False
         return True
@@ -3316,6 +3324,11 @@ class BotService:
     def _closing_text(self, messages: Sequence[dict[str, Any]]) -> str:
         return _closing_text(messages, *(tools.answers for tools in self.run_tools))
 
+    def _owes(self, messages: Sequence[dict[str, Any]]) -> bool:
+        # A blank reply is fine when the answer came along with an earlier call.
+        unanswered = messages[-1]["content"].strip() or not self._closing_text(messages)
+        return bool(unanswered) and _owes_action(messages)
+
     def _over_budget(
         self, run_id: str, limit: str, messages: Sequence[dict[str, Any]] = ()
     ) -> bool:
@@ -3366,13 +3379,15 @@ def _unanswered_call(messages: Sequence[dict[str, Any]]) -> Optional[dict[str, A
 
 
 def _owes_action(messages: Sequence[dict[str, Any]]) -> bool:
-    """Whether a reply only announces work. Small models often stop there, so they are
-    reminded once."""
+    """Whether a reply only announces work, or says nothing after a tool result. Small models
+    often stop there, so they are reminded once."""
     last, before = messages[-1], messages[-2] if len(messages) > 1 else {}
     if last.get("tool_calls") or (
         before.get("role") == "assistant" and not before.get("tool_calls")
     ):
         return False
+    if not last["content"].strip():
+        return before.get("role") == "tool"
     return UNKEPT_PROMISE.search(last["content"][-PROMISE_CHARS:]) is not None
 
 
