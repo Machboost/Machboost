@@ -23,6 +23,8 @@ public enum BotMemoryChange: Equatable, Sendable {
     case shared(Bool)
     /// Whether it is still true, for when a bot got that wrong.
     case current(Bool)
+    /// Lets the bot use a note that may repeat what it read somewhere.
+    case keep
 }
 
 /// The owner's own chats have one memory, which the server keeps under this name.
@@ -48,6 +50,8 @@ public struct BotMemory: Decodable, Equatable, Identifiable, Sendable {
     public let replacedAt: Double?
     /// Whether every bot may use it.
     public let shared: Bool
+    /// True while the bot may not use it, because its owner has not looked at it yet.
+    public let held: Bool?
 
     public init(
         id: String,
@@ -56,10 +60,12 @@ public struct BotMemory: Decodable, Equatable, Identifiable, Sendable {
         source: Source = .heard,
         saidAt: Double = 0,
         replacedAt: Double? = nil,
-        shared: Bool = false
+        shared: Bool = false,
+        held: Bool? = nil
     ) {
         self.id = id
         self.content = content
+        self.held = held
         self.words = words
         self.source = source
         self.saidAt = saidAt
@@ -74,7 +80,7 @@ public struct BotMemory: Decodable, Equatable, Identifiable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, content, words, source, shared
+        case id, content, words, source, shared, held
         case saidAt = "said_at"
         case replacedAt = "replaced_at"
     }
@@ -112,6 +118,7 @@ extension MachBoostAPI: MachBoostBotMemoryAPI {
         case .content(let text): body["content"] = text
         case .shared(let shared): body["shared"] = shared
         case .current(let current): body["current"] = current
+        case .keep: body["keep"] = true
         }
         let _: Accepted = try await post("/api/bots/memory", jsonObject: body)
     }
