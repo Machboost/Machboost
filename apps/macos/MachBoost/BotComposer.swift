@@ -130,26 +130,26 @@ struct BotAccessMenu<More: View>: View {
     @ViewBuilder let more: More
 
     var body: some View {
+        // Without room for words, the symbols still show what is on.
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 6) { items(showsText: true) }
+            HStack(spacing: 2) { items(showsText: false) }
+            AppFlowLayout(spacing: 2, rowSpacing: 4) { items(showsText: false) }
+        }
+        .layoutPriority(1)
+    }
+
+    @ViewBuilder
+    private func items(showsText: Bool) -> some View {
         menu { BotComposerPill(symbol: "plus") }
             .accessibilityLabel("What this bot can use")
             .accessibilityValue(summary)
             .accessibilityIdentifier("bot-access")
             .help("Choose what this bot can use")
-        // Without room for words, the symbols still show what is on.
-        ViewThatFits(in: .horizontal) {
-            pills(showsText: true)
-            pills(showsText: false)
-        }
-        .layoutPriority(1)
-    }
-
-    private func pills(showsText: Bool) -> some View {
-        HStack(spacing: showsText ? 6 : 2) {
-            ForEach(chips, id: \.text) { chip in
-                menu { BotComposerPill(text: showsText ? chip.text : "", symbol: chip.symbol, isWarning: isRisky) }
-                    .accessibilityHidden(true)
-                    .help(isRisky ? "\(chip.help). This access has a risk." : chip.help)
-            }
+        ForEach(chips, id: \.text) { chip in
+            menu { BotComposerPill(text: showsText ? chip.text : "", symbol: chip.symbol, isWarning: isRisky) }
+                .accessibilityHidden(true)
+                .help(isRisky ? "\(chip.help). This access has a risk." : chip.help)
         }
     }
 
