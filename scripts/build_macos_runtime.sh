@@ -91,6 +91,7 @@ import dflash_mlx
 import mlx
 import mlx_lm
 import mlx_vlm
+import pypdfium2
 
 expected_python, expected_machboost = sys.argv[1:]
 assert platform.machine() == "arm64"
@@ -104,6 +105,7 @@ print(json.dumps({
     "mlx": getattr(mlx, "__version__", "installed"),
     "mlx_lm": getattr(mlx_lm, "__version__", "installed"),
     "mlx_vlm": getattr(mlx_vlm, "__version__", "installed"),
+    "pypdfium2": pypdfium2.version.PYPDFIUM_INFO.version,
 }, sort_keys=True))
 PY
 
