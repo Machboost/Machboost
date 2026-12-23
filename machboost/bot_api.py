@@ -7,6 +7,7 @@ from typing import Any, Callable, Optional
 
 from .bot_browser import BrowserBridge
 from .bot_crew import CrewTools, SQLiteChangeLog, ensure_lead
+from .bot_mac import MacBridge, MacTools
 from .bot_pages import (
     SHARE_HEADERS,
     SHARE_PATH,
@@ -48,6 +49,7 @@ def local_bot_service(
     service.run_tools = (
         CrewTools(service, SQLiteChangeLog(store.path), pages=pages, models=installed_models),
         PageTools(pages),
+        MacTools(service, MacBridge(store.settings)),
     )
     return service
 
@@ -133,8 +135,10 @@ class BotEndpoints:
             # Listing tools starts connector processes, so it is not a GET.
             f"{BOT_PATH}/tools": self._tools,
             # Collecting an action hands it out, so it is not a GET either.
-            f"{BOT_PATH}/browser/next": self._next_browser_action,
-            f"{BOT_PATH}/browser/result": self._browser_result,
+            f"{BOT_PATH}/browser/next": lambda body: self._next_action(self._browser(), body),
+            f"{BOT_PATH}/browser/result": lambda body: self._action_result(self._browser(), body),
+            f"{BOT_PATH}/mac/next": lambda body: self._next_action(self._mac(), body),
+            f"{BOT_PATH}/mac/result": lambda body: self._action_result(self._mac(), body),
         }
         route = routes.get(path)
         return self._respond(path, None if route is None else lambda: route(payload))
@@ -301,13 +305,14 @@ class BotEndpoints:
     def _tools(self, _payload: dict[str, Any]) -> Response:
         return _ok("bot-tools", **self.service.available_tools())
 
-    def _next_browser_action(self, payload: dict[str, Any]) -> Response:
+    @staticmethod
+    def _next_action(bridge: BrowserBridge, payload: dict[str, Any]) -> Response:
         wait = payload.get("wait_seconds", 0)
         if isinstance(wait, bool) or not isinstance(wait, (int, float)) or not wait >= 0:
             raise ValueError("wait_seconds must be a number of at least 0")
         return _ok(
-            "bot-browser-action",
-            **self._browser().next(
+            f"bot-{bridge.place.lower()}-action",
+            **bridge.next(
                 _text(payload, "client_id"),
                 holding=_texts(payload, "holding"),
                 held_bots=_texts(payload, "held_bots"),
@@ -315,11 +320,15 @@ class BotEndpoints:
             ),
         )
 
-    def _browser_result(self, payload: dict[str, Any]) -> Response:
-        accepted = self._browser().answer(
+    @staticmethod
+    def _action_result(bridge: BrowserBridge, payload: dict[str, Any]) -> Response:
+        accepted = bridge.answer(
             _text(payload, "client_id"), _text(payload, "action_id"), payload
         )
-        return _ok("bot-browser-result", accepted=accepted)
+        return _ok(f"bot-{bridge.place.lower()}-result", accepted=accepted)
+
+    def _mac(self) -> BrowserBridge:
+        return self._part(MacTools).driver
 
     def _browser(self) -> BrowserBridge:
         if self.service.browser is None:
