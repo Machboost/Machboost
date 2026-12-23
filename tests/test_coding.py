@@ -696,6 +696,19 @@ class CodingWorkspaceTests(unittest.TestCase):
         self.assertIn("src/app.py", prepared.title)
         self.assertIn("missing required argument: path", unclear.error)
 
+    def test_an_edit_shows_its_result_and_is_recognized_when_repeated(self):
+        workspace = CodingWorkspace(self.root, permission_mode="bypass")
+        edit = {"path": "src/app.py", "old_text": "return 'hello'", "new_text": "return 'hi'"}
+
+        first = workspace.execute(call("replace_in_file", edit, "call_1"))
+        again = [workspace.execute(call("replace_in_file", edit, f"call_{n}")).content for n in (2, 3)]
+
+        self.assertIn("     2      return 'hi'", first.content)
+        self.assertNotIn("def greet", first.content)
+        for content in again:
+            self.assertIn("new_text already is, at line 2", content)
+            self.assertNotIn("write_file", content)
+
     def test_repeated_failed_edits_lead_to_replacing_the_file(self):
         workspace = CodingWorkspace(self.root, permission_mode="bypass")
         workspace.execute(call("read_file", {"path": "src/app.py"}))
