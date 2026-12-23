@@ -430,12 +430,16 @@ class MLXBatchBackend:
         return list(outputs.values())
 
     def _new_batch(self) -> Any:
-        return self._generate.BatchGenerator(
+        batch = self._generate.BatchGenerator(
             self.service.model,
             completion_batch_size=self.max_batch,
             prefill_batch_size=min(8, self.max_batch),
             stream=self._stream,
         )
+        batch._generation_batch = _aligned_generation_batch(self._generate).empty(
+            self.service.model, batch.sampler
+        )
+        return batch
 
     def insert(self, request: BatchRequest) -> int:
         prompt = list(request.prompt)
@@ -618,6 +622,18 @@ class MLXBatchBackend:
             return mx.where(still_open, forced, logits)
 
         return force_end
+
+
+def _aligned_generation_batch(generate: Any) -> Any:
+    class AlignedGenerationBatch(generate.GenerationBatch):
+        def filter(self, keep: list[int]) -> None:
+            super().filter(keep)
+            # mlx-lm keeps the empty entries of finished requests, which shifts
+            # later requests away from their own penalties and thinking budget.
+            if not any(self.logits_processors):
+                self.logits_processors = [[] for _ in keep]
+
+    return AlignedGenerationBatch
 
 
 class _BatchedService:
