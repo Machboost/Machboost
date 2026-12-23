@@ -29,6 +29,8 @@ final class BotsModel {
     /// What the main bot did to other bots, newest first.
     private(set) var changes: [BotChange] = []
     private(set) var fileChanges: [String: [BotFileChange]] = [:]
+    /// What the connectors offer, as last heard. Asking them again takes a moment.
+    private(set) var connectors: [BotConnector] = []
     private(set) var isUnavailable = false
     /// Older servers run bots but have nowhere to write to them.
     private(set) var hasConversations = true
@@ -214,7 +216,9 @@ final class BotsModel {
     }
 
     func tools(using api: any MachBoostAPIProtocol) async throws -> BotToolsResponse {
-        try await service(api).botTools()
+        let found = try await service(api).botTools()
+        connectors = BotConnector.grouped(found.tools)
+        return found
     }
 
     func bot(id: String) -> BotSummary? {
