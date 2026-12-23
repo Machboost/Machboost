@@ -7,6 +7,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 SOURCE = Path(__file__).resolve().parents[1]
 WAIT_SECONDS = 10
@@ -15,6 +16,15 @@ WAIT_SECONDS = 10
 def is_running(pid):
     result = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True)
     return bool(result.stdout.strip()) and not result.stdout.startswith("Z")
+
+
+def setUpModule():
+    # Commands keep their caches here instead of among the person's own.
+    folder = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(folder.cleanup)
+    home = mock.patch.dict(os.environ, {"MACHBOOST_HOME": folder.name})
+    home.start()
+    unittest.addModuleCleanup(home.stop)
 
 
 class HostTests(unittest.TestCase):
