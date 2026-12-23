@@ -604,7 +604,8 @@ private struct SpeedAddonRow: View {
                 .foregroundStyle(drafting?.active == true ? AppStyle.green : Color.secondary)
             if !addon.cached && !downloading {
                 Button("Download \(addon.sizeText)", action: onDownload)
-                    .buttonStyle(.link)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(AppStyle.green)
                     .font(.caption)
                     .accessibilityIdentifier("download-speed-addon-\(addon.repository)")
             }
