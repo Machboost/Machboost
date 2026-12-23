@@ -2601,7 +2601,8 @@ def _run_chat_session(
                     console.tool_result(execution, streamed=bool(streamed))
                 else:
                     print(
-                        f"tool> {execution.name} [{execution.status}] {execution.content}",
+                        f"tool> {execution.name} [{execution.status}] {execution.title}\n"
+                        f"{execution.content}",
                         file=output_stream,
                     )
                 turns.append(execution.message())
