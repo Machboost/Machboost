@@ -176,7 +176,13 @@ class MfluxProcess:
             self._send(
                 id=number, prompt=prompt, width=width, height=height, steps=steps, seed=seed
             )
-            return self._wait(number, on_step, cancel_event)
+            try:
+                return self._wait(number, on_step, cancel_event)
+            except BaseException:
+                # Whoever asked is gone, so nothing may keep working on it.
+                if self.alive:
+                    self._send(stop=number)
+                raise
 
     def _wait(
         self, number: int, on_step: Callable[[int], None], cancel_event: threading.Event
