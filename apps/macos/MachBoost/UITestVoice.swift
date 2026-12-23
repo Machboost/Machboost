@@ -5,14 +5,19 @@ import Foundation
 /// A voice for UI tests and design review. It never opens the microphone or makes a sound.
 @MainActor
 enum UITestVoice {
-    /// `listening`, `denied`, or `reading` opens that state. Otherwise talking hears `phrase`.
+    /// `listening`, `denied`, or `reading` opens that state, and `talking` starts to talk.
+    /// Whoever talks is heard saying `phrase`.
     static let environmentKey = "MACHBOOST_UI_TEST_VOICE"
     static let phrase = "Which invoices are overdue?"
 
-    static func model() -> VoiceModel? {
+    private static let state: String? = {
         let environment = ProcessInfo.processInfo.environment
-        guard environment["MACHBOOST_UI_TESTING"] == "1" else { return nil }
-        let state = environment[environmentKey]
+        return environment["MACHBOOST_UI_TESTING"] == "1" ? environment[environmentKey, default: ""] : nil
+    }()
+    static var talksByItself: Bool { state == "talking" }
+
+    static func model() -> VoiceModel? {
+        guard let state else { return nil }
         let model = VoiceModel(
             input: VoiceInput(
                 input: SilentInput(isAllowed: state != "denied"),
