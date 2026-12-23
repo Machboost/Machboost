@@ -75,4 +75,4 @@ where = ["."]
 include = ["machboost*"]
 
 [tool.setuptools.package-data]
-machboost = ["connector_catalog.json"]
+machboost = ["connector_catalog.json", "page_kit.css", "page_kit.js"]
