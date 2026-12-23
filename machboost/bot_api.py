@@ -307,6 +307,7 @@ class BotEndpoints:
                 content=_text(payload, "content") if "content" in payload else None,
                 shared=shared,
                 current=_optional_boolean(payload, "current"),
+                keep=bool(_optional_boolean(payload, "keep")),
                 now=now,
             )
             return _ok("bot-memory", memory=memory.to_dict())
