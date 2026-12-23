@@ -1,40 +1,6 @@
 import MachBoostDaemonClient
 import SwiftUI
 
-/// Offers a bot next to the "New chat" button.
-struct BotChooser: View {
-    let bots: [BotSummary]
-    let open: (String) -> Void
-    let create: () -> Void
-
-    var body: some View {
-        Menu {
-            if !bots.isEmpty {
-                Section("Talk to a bot") {
-                    ForEach(bots) { bot in
-                        Button(bot.name) { open(bot.id) }
-                    }
-                }
-            }
-            Button("New bot…", action: create)
-        } label: {
-            HStack(spacing: 5) {
-                Image(systemName: "sparkles")
-                Text("Bot")
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 8, weight: .bold))
-            }
-        }
-        .menuStyle(.button)
-        .buttonStyle(.appSecondary)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .accessibilityLabel("Talk to a bot")
-        .accessibilityIdentifier("choose-bot")
-        .help("Talk to a bot, or make a new one")
-    }
-}
-
 /// A bot's conversation in the sidebar, with where it stands and what is new.
 struct BotSidebarRow: View {
     @State private var isHovered = false
@@ -48,23 +14,36 @@ struct BotSidebarRow: View {
     var body: some View {
         Button(action: open) {
             HStack(spacing: 10) {
-                BotAvatar(bot: bot, size: 22, status: status.color)
-                Text(bot.name)
-                    .font(.system(size: 13, weight: isUnread ? .semibold : isSelected ? .medium : .regular))
-                    .foregroundStyle(AppStyle.ink)
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                if status.needsAnswer {
-                    Image(systemName: "hand.raised.fill")
-                        .font(.system(size: 10))
-                        .foregroundStyle(AppStyle.amber)
-                } else if let latestReply {
-                    Text(RelativeAge.text(Date(timeIntervalSince1970: latestReply.createdAt)))
-                        .font(.system(size: 10.5).monospacedDigit())
-                        .foregroundStyle(AppStyle.inkFaint)
-                }
-                if isUnread {
-                    Circle().fill(AppStyle.coral).frame(width: 7, height: 7)
+                BotAvatar(bot: bot, size: 30, status: status.color)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(bot.name)
+                            .font(.system(size: 13, weight: isUnread ? .semibold : .medium))
+                            .foregroundStyle(AppStyle.ink)
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
+                        if let latestReply, !status.needsAnswer {
+                            Text(RelativeAge.text(Date(timeIntervalSince1970: latestReply.createdAt)))
+                                .font(.system(size: 10.5).monospacedDigit())
+                                .foregroundStyle(AppStyle.inkFaint)
+                                .fixedSize()
+                        }
+                    }
+                    HStack(spacing: 6) {
+                        Text(preview)
+                            .font(.system(size: 11))
+                            .foregroundStyle(status.needsAnswer ? AppStyle.amber : AppStyle.inkMuted)
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
+                        if status.needsAnswer {
+                            Image(systemName: "hand.raised.fill")
+                                .font(.system(size: 10))
+                                .foregroundStyle(AppStyle.amber)
+                        }
+                        if isUnread {
+                            Circle().fill(AppStyle.coral).frame(width: 7, height: 7)
+                        }
+                    }
                 }
             }
             .padding(.horizontal, 8)
@@ -85,6 +64,15 @@ struct BotSidebarRow: View {
     }
 
     private var status: BotPresence { BotPresence(bot: bot, isPaused: isPaused) }
+
+    private var preview: String {
+        switch status {
+        case .needsAnswer, .working, .problem: return status.title
+        case .ready, .paused: break
+        }
+        guard let latestReply else { return "Say hello" }
+        return latestReply.content.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
+    }
 }
 
 /// Where a bot stands, for its status dot.
