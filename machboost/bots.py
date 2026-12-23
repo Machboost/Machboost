@@ -806,6 +806,9 @@ class OwnerMemory(Protocol):
     def recall(self, bot: BotConfig, run: BotRun) -> str:
         """What to remind a bot of in this run, or nothing."""
 
+    def told(self, bot: BotConfig, run: BotRun) -> str:
+        """What a bot is told about its memory, beside the rules of its tools."""
+
     def takes_notes(self, bot: BotConfig, run: BotRun) -> bool: ...
 
     def switched_off(self, bot_id: str) -> None: ...
@@ -3349,11 +3352,14 @@ class BotService:
 
     def _rules(self, bot: BotConfig, run: BotRun) -> list[str]:
         """What a bot is told about its built-in tools, beyond each one's description."""
-        return [
+        rules = [
             tools.rules
             for tools in self.run_tools
             if getattr(tools, "rules", "") and tools.definitions(bot, run)
         ]
+        if self.memory is not None and (told := self.memory.told(bot, run)):
+            rules.append(told)
+        return rules
 
     def _closing_text(self, messages: Sequence[dict[str, Any]]) -> str:
         return _closing_text(messages, *(tools.answers for tools in self.run_tools))
