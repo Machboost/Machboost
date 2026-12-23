@@ -399,6 +399,21 @@ private struct BotChatView: View {
             composer
         }
         .onAppear { composerIsFocused = true }
+        .modifier(ReplyReader(reply: replyToRead) { reply in
+            guard bots.runs[bot.id]?.first(where: { $0.id == reply.id })?.state != .cancelled else { return nil }
+            let message = messages?.last { $0.runID == reply.id && $0.role == .bot }
+            return message.map { reply.ending(with: $0.content) } ?? reply
+        })
+    }
+
+    /// Answers to the owner. Scheduled work and talk between bots are not read aloud.
+    private var replyToRead: ReplyReader.Reply? {
+        guard let activeRun, activeRun.trigger == "message" else { return nil }
+        let detail = bots.details[activeRun.id]
+        let steps = detail?.steps.count ?? 0
+        // Text that has just become a step is still the same part of the reply.
+        let isStep = !liveText.isEmpty && detail?.partial?.isEmpty != false
+        return .init(id: activeRun.id, part: isStep ? steps - 1 : steps, text: liveText)
     }
 
     private var messageList: some View {
@@ -422,6 +437,7 @@ private struct BotChatView: View {
                             text: liveText,
                             isPaused: isPaused
                         )
+                        BotPictures(bot: bot, runID: activeRun.id)
                     }
                     ForEach(approvals) { approval in
                         BotApprovalCard(approval: approval)
@@ -457,13 +473,17 @@ private struct BotChatView: View {
                     joinsBelow: entry.joinsBelow,
                     openLink: openLink
                 )
-                if message.role == .bot, let runID = message.runID { work(of: runID) }
+                if message.role == .bot, let runID = message.runID {
+                    work(of: runID)
+                    if runID != activeRun?.id { BotPictures(bot: bot, runID: runID) }
+                }
             case let .activity(run):
                 BotRunActivity(run: run, steps: bots.details[run.id]?.steps) {
                     try? await bots.loadDetail(runID: run.id, using: appState.api)
                 }
             case let .problem(run):
                 BotProblemRow(run: run)
+                BotPictures(bot: bot, runID: run.id)
             }
         }
     }
@@ -611,6 +631,9 @@ private struct BotChatView: View {
                 setBrowser: { access in change { $0.browser = access } },
                 mac: bots.overview?.settings.supportsMac == true ? bot.mac ?? .off : nil,
                 setMac: { access in change { $0.mac = access } },
+                images: bot.images,
+                setImages: { isOn in change { $0.images = isOn } },
+                openModels: openModels,
                 files: bot.files,
                 filesAsk: bot.filesAsk ?? true,
                 setFiles: { files, asks in

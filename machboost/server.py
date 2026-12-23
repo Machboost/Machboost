@@ -30,6 +30,7 @@ from . import __version__
 from .accelerator import Accelerator, DraftSettings, render_chat_prompt
 from .bot_api import BotEndpoints, is_bot_path, local_bot_service, shared_page
 from .bots import BotService
+from .document_api import DOCUMENT_PATH, DocumentEndpoints
 from .chat_prompt import (
     omit_tool_images,
     structured_tool_arguments,
@@ -46,9 +47,11 @@ from .extensions import ExtensionStore, MCPConnectorManager, MCP_GATEWAY_TOOLS
 from .memory import CacheNamespace, MemorySearch, TeamMemoryStore, exchange_memory
 from .model_store import ModelStore, StoredModel, apply_stored_model
 from .models import (
+    cached_repo_path,
     catalog_rows,
     delete_cached_repositories,
     model_repositories,
+    orphaned_speed_addon,
     model_targets,
     ollama_model_manifest,
     ollama_show_metadata,
@@ -118,6 +121,10 @@ from .http_limits import (
     usable_connections,
 )
 from .http_security import ALLOWED_ORIGINS_ENV, AllowlistRequestGuard, RequestGuard
+from .image_api import IMAGES_PATH, handle_images
+from .image_engine import MfluxProcess
+from .image_models import IMAGE_BACKEND, IMAGE_CAPABILITY, find_image_model, is_image_row
+from .image_service import ImageService
 from .model_trust import AnyModelAvailable, DownloadedModelsOnly, ModelAvailability
 from .request_inputs import (
     ImageFetcher,
@@ -128,6 +135,22 @@ from .request_inputs import (
     request_messages,
 )
 from .residency import MemoryAwareResidency, PendingLoad, Resident, ResidencyPolicy
+from .speech import (
+    AUDIO_BACKEND,
+    AUDIO_PATHS,
+    MAX_FORM_BYTES,
+    SPEECH_PATH,
+    SYSTEM_VOICE_MODEL,
+    TRANSCRIPTIONS_PATH,
+    AudioDecoder,
+    SpeechRequest,
+    SpeechSynthesizer,
+    SystemAudioDecoder,
+    SystemVoice,
+    TranscriptionRequest,
+    parse_form,
+    require_downloaded,
+)
 from .scheduler import EVICTED_REASON, ReplicaPool, RequestAdmissionError
 from .tool_calls import ToolAwareTextStream, extract_tool_calls
 from .team import (
@@ -166,11 +189,12 @@ TEAM_INFERENCE_PATHS = {
     "/v1/chat/completions",
     "/v1/completions",
     "/v1/embeddings",
+    IMAGES_PATH,
     "/v1/messages",
     "/v1/messages/count_tokens",
     "/v1/responses",
     "/v1/responses/compact",
-}
+} | AUDIO_PATHS
 
 MODEL_EXECUTION_PATHS = (
     TEAM_INFERENCE_PATHS - {"/api/mcp/search", "/api/mcp/call"}
@@ -573,7 +597,9 @@ class LoadedModel:
             worker_cache_info = getattr(accelerator, "cache_info", None)
             if callable(worker_cache_info):
                 worker["vision_cache"] = worker_cache_info()
-        if self.config.backend == "ollama-mlx":
+        if self.config.backend == IMAGE_BACKEND:
+            result["capabilities"] = [IMAGE_CAPABILITY]
+        elif self.config.backend == "ollama-mlx":
             result["capabilities"] = [
                 "chat",
                 "completion",
@@ -581,6 +607,8 @@ class LoadedModel:
                 "reasoning",
                 "tools",
             ]
+        elif self.config.backend == AUDIO_BACKEND:
+            result["capabilities"] = ["transcription"]
         else:
             result["capabilities"] = (
                 ["vision", "chat"]
@@ -743,9 +771,12 @@ class RuntimeManager:
         options: Optional[dict[str, Any]] = None,
         keep_alive: Any = None,
         cancel_event: Optional[threading.Event] = None,
+        for_images: bool = False,
     ) -> tuple[LoadedModel, float]:
         options = dict(options or {})
         config = model_config(model, options, replicas=self.replicas)
+        if config.backend == IMAGE_BACKEND and not for_images:
+            raise ValueError(f"{model} makes images. Choose a chat model for this, or use {IMAGES_PATH}")
         ttl = parse_keep_alive(keep_alive, default=self.default_keep_alive)
         self.evict_expired()
         started = self.clock()
@@ -825,6 +856,19 @@ class RuntimeManager:
             return self._models.pop(config)
         finally:
             entry.lock.release()
+
+    def unload_idle(self) -> bool:
+        """Unload the idle model that was used longest ago, if there is one."""
+        with self._lock:
+            idle = sorted(
+                (key for key, entry in self._models.items() if entry.scheduler.is_idle()),
+                key=lambda key: self._models[key].last_used_at,
+            )
+            entry = next(filter(None, map(self._detach_idle, idle)), None)
+        if entry is None:
+            return False
+        self._release([entry])
+        return True
 
     def _release(self, entries: Iterable[LoadedModel]) -> None:
         for entry in entries:
@@ -1483,6 +1527,27 @@ class RuntimeManager:
             "scheduler": scheduler_result(lease, entry.config.replicas),
         }
 
+    @retry_when_evicted
+    def transcribe(
+        self,
+        model: str,
+        samples: bytes,
+        *,
+        tenant_key: Optional[str] = None,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> str:
+        entry, _ = self.get_or_load(
+            model, options={"backend": AUDIO_BACKEND}, cancel_event=cancel_event
+        )
+        with entry.scheduler.slot(tenant_key=tenant_key, cancel_event=cancel_event) as lease:
+            text = lease.resource.transcribe(
+                samples, check=lambda: check_cancelled(cancel_event)
+            )
+            with entry.lock:
+                entry.requests += 1
+                entry.last_used_at = self.clock()
+        return text
+
     def pull(
         self,
         model: str,
@@ -1558,6 +1623,9 @@ class RuntimeManager:
                 )
 
             selected_revision = revision if index == 0 else None
+            image_model = find_image_model(repository)
+            if image_model is not None:
+                selected_revision = image_model.revision
             dry_run_files: list[Any] = []
             if progress is not None and _supports_keyword(snapshot_download, "dry_run"):
                 dry_run_result = snapshot_download(
@@ -1664,7 +1732,10 @@ class RuntimeManager:
                 "bytes_removed": 0,
                 "unloaded": unloaded,
             }
+        addon = orphaned_speed_addon(resolution.model)
         result = delete_cached_repositories(model)
+        if addon is not None:
+            result["bytes_removed"] += delete_cached_repositories(addon)["bytes_removed"]
         result["unloaded"] = unloaded
         return result
 
@@ -1732,7 +1803,7 @@ def model_config(
     resolution = resolve_model(model, str(options.get("backend", "auto")))
     effective_replicas = (
         DEFAULT_REPLICAS
-        if resolution.backend.endswith("-vlm")
+        if resolution.backend.endswith("-vlm") or resolution.backend == IMAGE_BACKEND
         else validate_replicas(replicas)
     )
     settings = draft_settings(options)
@@ -1788,6 +1859,8 @@ def load_accelerator(
         "reentry_probe_tokens": config.reentry_probe_tokens,
         "boost_enabled": config.boost_enabled,
     }
+    if config.backend == IMAGE_BACKEND:
+        return MfluxProcess(cached_repo_path(config.model))
     if config.backend == "mlx":
         return Accelerator.from_mlx(config.model, cache_enabled=config.cache_enabled, **common)
     if config.backend == "hf":
@@ -1805,6 +1878,14 @@ def load_accelerator(
             lazy=config.lazy,
             vision_cache_size=config.vision_cache_size,
             max_batch=max_batch,
+        )
+    if config.backend == AUDIO_BACKEND:
+        from .adapters.mlx_audio import MLXAudioTranscriber
+
+        return ThreadBoundAccelerator(
+            lambda audio: MLXAudioTranscriber.from_pretrained(require_downloaded(audio.model)),
+            config,
+            worker_name="machboost-audio",
         )
     if config.backend == "dflash":
         from .adapters.dflash import DFlashAccelerator
@@ -2066,7 +2147,8 @@ def ollama_model_rows(
 ) -> list[dict[str, Any]]:
     rows: dict[str, dict[str, Any]] = {}
     for item in catalog:
-        if not bool(item.get("cached")):
+        # These lists are for clients that chat with whatever they find in them.
+        if not bool(item.get("cached")) or is_image_row(item):
             continue
         name = str(item.get("name") or item.get("repository") or "")
         if not name:
@@ -2109,6 +2191,8 @@ def ollama_model_rows(
             "machboost": {"source": alias.source, "alias": alias.to_dict()},
         }
     for item in loaded:
+        if is_image_row(item):
+            continue
         name = str(item.get("requested_model") or item.get("model") or "")
         row = rows.setdefault(
             name,
@@ -2157,6 +2241,8 @@ class MachBoostHTTPServer(ThreadingHTTPServer):
         disconnects: Optional[DisconnectWatcher] = None,
         pool: Any = None,
         bot_service: Optional[BotService] = None,
+        audio_decoder: Optional[AudioDecoder] = None,
+        voice: Optional[SpeechSynthesizer] = None,
     ) -> None:
         self.request_guard = request_guard or AllowlistRequestGuard.from_environment()
         self.limits = limits or HTTPLimits.from_environment()
@@ -2187,9 +2273,13 @@ class MachBoostHTTPServer(ThreadingHTTPServer):
         self.connections = ConnectionLimiter(usable_connections(self.limits.max_connections))
         super().__init__(server_address, MachBoostRequestHandler)
         self.disconnects = disconnects or PollingDisconnectWatcher(self.limits)
+        self.audio_decoder = audio_decoder or SystemAudioDecoder()
+        self.voice = voice or SystemVoice()
         self.pool = pool
         if pool is not None:
             pool.attach(self)
+        self.images = ImageService(self.manager)
+        self.documents = DocumentEndpoints()
         self.bots = bot_service or local_bot_service(
             shared_database or (self.workspace_store.home.parent / "bots.sqlite3"),
             runtime=self.manager,
@@ -2197,6 +2287,7 @@ class MachBoostHTTPServer(ThreadingHTTPServer):
             models=self.model_store,
             teams=self.team_store,
             own_ports=[self.server_address[1]],
+            images=self.images,
         )
         self._reaper_stop = threading.Event()
         self._reaper = threading.Thread(
@@ -2817,6 +2908,7 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
                 row
                 for row in catalog_rows()
                 if bool(row.get("cached"))
+                and not is_image_row(row)
                 and row.get("support") == "ready"
                 and _principal_permits_catalog_model(self.principal, row)
             ]
@@ -3141,6 +3233,9 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
         if not self.authorize():
             return
         try:
+            if path == TRANSCRIPTIONS_PATH:
+                self.handle_transcription()
+                return
             payload = self.read_json()
             if self.pool is not None and self.pool.handle_post(self, path, payload):
                 return
@@ -3236,6 +3331,11 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
                     },
                     status=202 if cancelled else 404,
                 )
+                return
+            if path == DOCUMENT_PATH:
+                if self.require_scope("team:admin"):
+                    status, body = self.server.documents.read(payload)  # type: ignore[attr-defined]
+                    self.send_json(body, status=status)
                 return
             if is_bot_path(path):
                 self.handle_bots(path, payload=payload)
@@ -3706,6 +3806,12 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
             if path == "/v1/completions":
                 self.handle_openai_completion(payload)
                 return
+            if path == IMAGES_PATH:
+                handle_images(self, payload, request_identifier(payload, "image"))
+                return
+            if path == SPEECH_PATH:
+                self.handle_speech(payload)
+                return
             self.send_error_json(404, f"unknown endpoint: {path}")
         except (BrokenPipeError, ConnectionResetError):
             return
@@ -4156,6 +4262,46 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
             )
             return
         self.send_json({"model": model, **result})
+
+    def handle_transcription(self) -> None:
+        """Audio stays on this server: it is not pooled, traced, or kept."""
+        form = parse_form(self.read_body(MAX_FORM_BYTES), self.headers.get("Content-Type", ""))
+        request = TranscriptionRequest.from_form(form)
+
+        def transcribe(cancel_event: threading.Event) -> str:
+            require_downloaded(request.model)
+            samples = self.server.audio_decoder.decode(request.audio)  # type: ignore[attr-defined]
+            return self.runtime.transcribe(
+                request.model,
+                samples,
+                tenant_key=self.principal.id,
+                cancel_event=cancel_event,
+            )
+
+        text = self.run_traced_operation(
+            request_identifier({}, "transcribe"),
+            "transcribe",
+            request.model,
+            transcribe,
+            input_data=None,
+        )
+        if request.response_format == "text":
+            self.send_bytes(text.encode("utf-8"), "text/plain; charset=utf-8")
+        else:
+            self.send_json({"text": text})
+
+    def handle_speech(self, payload: dict[str, Any]) -> None:
+        request = SpeechRequest.from_payload(payload)
+        audio = self.run_traced_operation(
+            request_identifier({}, "speech"),
+            "speech",
+            SYSTEM_VOICE_MODEL,
+            lambda _cancel_event: self.server.voice.synthesize(  # type: ignore[attr-defined]
+                request.text, voice=request.voice, speed=request.speed, kind=request.kind
+            ),
+            input_data=None,
+        )
+        self.send_bytes(audio, request.kind.content_type)
 
     def handle_ollama_generate(self, payload: dict[str, Any]) -> None:
         model = required_string(payload, "model")
@@ -5811,11 +5957,21 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
     def read_json(self) -> dict[str, Any]:
         from .http_body import MAX_BODY_BYTES, decode_body
 
+        body = self.read_body(MAX_BODY_BYTES)
+        if not body:
+            return {}
+        raw = decode_body(body, self.headers.get("Content-Encoding", ""))
+        value = json.loads(raw.decode("utf-8"))
+        if not isinstance(value, dict):
+            raise ValueError("request body must be a JSON object")
+        return value
+
+    def read_body(self, limit: int) -> bytes:
         length = int(self.headers.get("Content-Length", "0"))
-        if length < 0 or length > MAX_BODY_BYTES:
+        if length < 0 or length > limit:
             raise ValueError("request body exceeds permitted size")
         if length <= 0:
-            return {}
+            return b""
         try:
             body = self.rfile.read(length)
         except TimeoutError as exc:
@@ -5823,11 +5979,7 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
             raise ConnectionResetError("request body timed out") from exc
         if len(body) < length:
             raise ConnectionResetError("client closed before sending the request body")
-        raw = decode_body(body, self.headers.get("Content-Encoding", ""))
-        value = json.loads(raw.decode("utf-8"))
-        if not isinstance(value, dict):
-            raise ValueError("request body must be a JSON object")
-        return value
+        return body
 
     def send_json(
         self,
@@ -5846,6 +5998,15 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
+
+    def send_bytes(self, body: bytes, content_type: str) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(body)
 
     def send_html(self, document: str, headers: dict[str, str]) -> None:
         body = document.encode("utf-8")

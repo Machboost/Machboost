@@ -18,7 +18,10 @@ from ..accelerator import StopStringFilter, truncate_at_stop_strings
 from .mlx import _load_source
 from ..batched_vision import stream_text_rows, vision_batch_backend
 from ..batching import BatchEngine, PromptCacheSettings
+from ..draft_catalog import draft_pair_for
+from ..drafting import DraftModel
 from ..generation import output_token_limit
+from ..models import cached_repo_path
 from ..ollama_compat import fit_messages
 from ..reasoning import (
     ThinkingDelta,
@@ -36,6 +39,16 @@ from ..vision_policy import choose_cold_vision
 from ..vision_tokens import configure_post_fusion_vision
 
 PROMPT_CACHE_IDLE_SECONDS = 24 * 60 * 60
+
+
+def _load_gemma4_draft(path: Path, target: Any) -> DraftModel:
+    from .gemma4_draft import Gemma4DraftModel  # Needs MLX, unlike this module.
+
+    return Gemma4DraftModel.load(path, target)
+
+
+# Draft models by the architecture named in the draft catalog.
+DRAFT_LOADERS = {"gemma4_assistant": _load_gemma4_draft}
 
 
 def prune_prompt_caches(
@@ -317,8 +330,18 @@ class MLXVLMAccelerator:
         instance.model = model
         instance.processor = processor
         if max_batch is not None:
-            instance._executor.enable(vision_batch_backend, model, processor)
+            if instance._executor.enable(vision_batch_backend, model, processor):
+                instance._enable_drafting()
         return instance
+
+    def _enable_drafting(self) -> None:
+        pair = draft_pair_for(self.model_name)
+        path = None if pair is None else cached_repo_path(pair.repository)
+        load = None if pair is None else DRAFT_LOADERS.get(pair.model_type)
+        if path is None or load is None:
+            return
+        engine, target = self._executor, self.model.language_model
+        engine.call(engine.backend.enable_drafting, lambda: load(path, target))
 
     @property
     def concurrency(self) -> int:
@@ -947,6 +970,7 @@ class MLXVLMAccelerator:
                 None if not token_logprobs else sum(token_logprobs) / len(token_logprobs)
             ),
             minimum_token_logprob=(None if not token_logprobs else min(token_logprobs)),
+            accepted_draft_tokens=int(getattr(last, "accepted_draft_tokens", 0) or 0),
             thinking="".join(thinking_parts).strip(),
             done_reason=(
                 "length"

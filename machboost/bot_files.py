@@ -19,6 +19,7 @@ import uuid
 
 from .bots import (
     DAY_SECONDS,
+    SEARCH_TOOL,
     TEAMMATE_TRIGGER,
     BotConfig,
     BotConflict,
@@ -35,6 +36,7 @@ from .bots import (
 from .coding import CodingWorkspace, FileChange, Prepared
 from .coding_files import read_inside, remove_inside, write_inside
 from .coding_tools import COMMAND, EDIT, coding_tools
+from .documents import TEXT_SUFFIXES, DocumentDesk
 from .sandbox import Access, project_sandbox
 from .sandbox_grants import NoGrants
 
@@ -50,6 +52,8 @@ MAX_SHOWN_CHARS = 60_000
 MAX_COMMAND_CHARS = 4_000
 MAX_OPEN_RUNS = 16
 MAX_LISTED_CHANGES = 100
+# Whoever edits a table or a web page has to see it as it is.
+DOCUMENTS = DocumentDesk(search_tool=SEARCH_TOOL["function"]["name"], leaves=TEXT_SUFFIXES)
 RETRY_HINT = (
     "\nIf your task cannot be done without it, call the same command once more: your owner is then "
     "asked to allow it."
@@ -313,7 +317,7 @@ class FileTools:
             if workspace is None or str(workspace.root) != root:
                 # What the owner allowed for their own work in this folder is not for bots.
                 sandbox = project_sandbox(Path(root), own_ports=self.own_ports, grants=NoGrants())
-                workspace = opened_workspace(root, permission_mode="bypass", sandbox=sandbox)
+                workspace = opened_workspace(root, permission_mode="bypass", sandbox=sandbox, documents=DOCUMENTS)
             self._workspaces[run.id] = workspace
             while len(self._workspaces) > MAX_OPEN_RUNS:
                 old, _ = self._workspaces.popitem(last=False)

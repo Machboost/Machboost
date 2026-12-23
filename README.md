@@ -49,6 +49,7 @@ Treat every workload as uncalibrated until it passes a same-model paired benchma
 | Muse Glimmer 30B MLX-VLM | native Hugging Face MLX conversions with reasoning, vision, and tool-call transport; 131,072-token advertised context | usable with `mlx-vlm>=0.6.13`; the default 4-bit alias recommends at least 32 GB unified memory |
 | Fresh-prompt DFlash decode | Qwen3.5 4B BF16 median was 1.65x with 3/3 validation prefixes exact; Qwen3.5 9B BF16 reached 1.61x with 2/3 exact | 4B alias is opt-in; 9B remains experimental; greedy-only and workload-dependent |
 | Concurrent text API serving | continuous batching reached 309 tokens/s at 16 users on Llama 3.2 3B, level with the mlx-lm server and against 117 in 0.17.0 ([method and limits](docs/serving-benchmark-20261222.md)) | usable for MLX text models and text turns on supported vision models; one user sees no speedup |
+| One person, Gemma 4 26B on an M5 Pro | a 9,483-token prompt answers in 4.8 s instead of 12.9 s with the bundled macOS 26 MLX build; an optional 0.87 GB draft model adds 0 to 40% to reply speed ([method and limits](docs/single-user-speed.md)) | the M5 build needs macOS 26.2 or later; replies with the draft model can differ where two words tie |
 | Team gateway | hashed scoped keys, model allowlists, enrolled desktop clients, model requests, fair queueing, configurable local traces, and evaluations | usable on a trusted private network; MachBoost does not terminate TLS |
 | Team memory | private or administrator-published shared entries, workspace/revision/dependency isolation, bounded retrieval, and opt-in deterministic exact-response reuse | useful for recurring team work; not a decode-throughput speedup and not enabled as a universal response cache |
 | External fallback | OpenAI-compatible providers with saved credentials, monthly budgets, cost accounting, and transient-failure routing | streams upstream text, reasoning, and tool-call deltas; remote providers require HTTPS |
@@ -82,6 +83,7 @@ Other optional backends:
 python -m pip install "machboost[hf]"
 python -m pip install "machboost[vision]"
 python -m pip install "machboost[dflash]"
+python -m pip install "machboost[documents]"  # PDF files for bots and coding
 ```
 
 Update inside the same environment:
@@ -406,6 +408,38 @@ people who can reach this server, usually your own network, and `--no-share` tur
 off for good.
 
 Inside chat, `Ctrl-C` stops only the current reply and `Ctrl-D` unloads the current model and exits. `/bye` exits while preserving the five-minute idle window. Use `--keep-alive forever` only when indefinite residency is intentional.
+
+### Pictures
+
+MachBoost can make pictures on this Mac. Nothing you describe leaves it. The image
+model is a separate download, and the only one a picture needs:
+
+```sh
+machboost pull z-image-turbo
+machboost image 'A bakery window with a sign that says "OPEN"' --size wide -o bakery.png
+machboost bot set Painter --images
+machboost bot images
+machboost rm z-image-turbo --weights
+```
+
+In the app, turn on **Pictures** under a chat's message box or in a bot's `+` menu.
+Bots cannot make pictures until you allow it.
+
+The model runs in its own process and leaves memory about a minute after the last
+picture. Before it loads, MachBoost unloads idle models if memory is short, and
+refuses with an explanation when that is not enough. `POST /v1/images/generations`
+takes OpenAI's `prompt`, `n` (up to 4), and `size`, plus `steps` and `seed`, and
+returns `b64_json`. With `"stream": true` it also reports each step.
+
+MachBoost refuses sexual pictures, and pictures that degrade real people or show them
+doing something they did not do. A word list and the image model's own language model
+both check each description. Such checks can be fooled, and nothing looks at the
+finished picture. Every file is marked as generated in its metadata, which other
+programs can remove.
+
+[Z-Image Turbo](https://huggingface.co/Tongyi-MAI/Z-Image-Turbo) is licensed under
+Apache-2.0, in a [community conversion](https://huggingface.co/deepsweet/Z-Image-Turbo-6B-MLX-Q4)
+that is pinned to one version. [mflux](https://github.com/filipstrand/mflux) (MIT) runs it.
 
 ### Muse Glimmer 30B MLX
 
@@ -1330,6 +1364,37 @@ for chunk in client.chat(
 ):
     print(chunk.get("message", {}).get("content", ""), end="", flush=True)
 ```
+
+### Voice
+
+In the app, click the microphone in a message box and talk, or hold it while you
+talk. Words appear as you speak, and a pause ends them. You can change them before
+you send, or have them sent right away. MachBoost can also read replies aloud; any key,
+or talking, stops it. Both are in Settings under Voice.
+
+The app uses the speech recognition and voices of macOS, on the Mac itself. Audio is
+never kept or sent anywhere. The microphone is open only while you talk. Spoken words
+are a message like any other, so they cannot approve a request: that takes a click.
+While a bot uses your Mac, saying only "stop", "pause", or "continue" does just that.
+If macOS does not have your language yet, MachBoost offers to get it from Apple.
+For names and noisy rooms, Settings also offers Parakeet, a larger model that hears each
+message again once you stop talking. It covers 25 European languages.
+
+The server has the two OpenAI speech routes. Recordings are turned into text by
+[Parakeet TDT 0.6B v3](https://huggingface.co/mlx-community/parakeet-tdt-0.6b-v3)
+(NVIDIA, CC BY 4.0, 2.5 GB), which you download once and which unloads when idle:
+
+```bash
+machboost pull mlx-community/parakeet-tdt-0.6b-v3
+curl http://127.0.0.1:11435/v1/audio/transcriptions -F model=whisper-1 -F file=@note.m4a
+curl http://127.0.0.1:11435/v1/audio/speech -H 'Content-Type: application/json' \
+  -d '{"model": "tts-1", "voice": "alloy", "input": "Hello there."}' -o hello.wav
+```
+
+| Route | Accepts | Limits |
+| --- | --- | --- |
+| `/v1/audio/transcriptions` | WAV, MP3, M4A, AAC, FLAC, Ogg, or Opus; `response_format` `json` or `text` | 25 MB and 30 minutes |
+| `/v1/audio/speech` | `input`, `speed`, `response_format` `wav`, `aac`, `m4a`, or `flac` (`wav` by default), and `voice`: a voice from `say -v '?'`, or an OpenAI name for the voice of this Mac | 4096 characters |
 
 ## When It Helps
 

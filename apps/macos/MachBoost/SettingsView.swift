@@ -23,6 +23,8 @@ struct SettingsView: View {
                     settingsSection("Notifications", symbol: "bell") { botNotifications }
                 }
 
+                settingsSection("Voice", symbol: "waveform") { VoiceSettings() }
+
                 settingsSection("Updates", symbol: "arrow.down.circle") {
                     HStack(alignment: .top, spacing: 12) {
                         AppIconTile(symbol: updateIcon, color: updateColor)

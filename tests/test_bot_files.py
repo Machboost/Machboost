@@ -16,6 +16,7 @@ from machboost.sandbox import Access, Unconfined
 from machboost.sandbox_grants import FileGrants
 from machboost.sandbox_seatbelt import Seatbelt
 from tests import test_bots as base
+from tests.test_documents import paragraph, word
 
 tool_reply = base.tool_reply
 EDIT = ("replace_in_file", {"path": "a.py", "old_text": "1", "new_text": "2"})
@@ -25,7 +26,7 @@ class FileBotCase(base.BotTestCase):
     def open(self) -> None:
         super().open()
         self.files = FileTools(
-            self.store, SQLiteFileChangeLog(self.path), stopping=self.service.stopping, wall_clock=self.wall
+            self.store, SQLiteFileChangeLog(self.path), stopping=self.service.stop_signal, wall_clock=self.wall
         )
         self.crew = CrewTools(self.service, SQLiteChangeLog(self.path), wall_clock=self.wall)
         self.service.run_tools = (self.crew, self.files)
@@ -174,6 +175,17 @@ class EditTests(FileBotCase):
         (self.root / "d/new.txt").write_text("n")
         self.files.undo(created.id)
         self.assertFalse((self.root / "d/new.txt").exists())
+
+    def test_a_bot_that_edits_still_reads_documents_and_sees_tables_as_they_are(self) -> None:
+        (self.root / "a.docx").write_bytes(word(paragraph("Plain words")))
+        (self.root / "t.csv").write_text("a,b\n1,2\n")
+        run = self.ask(
+            self.worker("edit"), tool_reply("read_file", {"path": "a.docx"}),
+            tool_reply("read_file", {"path": "t.csv"}), BotReply("ok"),
+        )
+        document, table = self.results(run)
+        self.assertIn("Plain words", document)
+        self.assertIn("a,b", table)
 
     def test_undo_does_not_follow_a_link_out_of_the_folder(self) -> None:
         bot = self.worker("edit", files_ask=False)

@@ -277,6 +277,7 @@ DEFINITIONS = (
         files={"type": "string", "enum": list(FILE_MODES), "description": "What it may do in its "
                "folder: read (default), edit files, or run commands and edit."},
         web={"type": "boolean", "description": "true to read public web pages."},
+        images={"type": "boolean", "description": "true to make pictures."},
         tools={"type": "array", "items": _TEXT, "description": "Connector tool names."},
         reason=_TEXT,
     ),
@@ -515,6 +516,9 @@ class CrewTools:
                 # Never more than asking each time; only the owner can loosen that.
                 wanted[name] = "ask"
                 shown[label] = {"from": getattr(bot, name), "to": "ask"}
+        if flag(arguments.get("images")):
+            wanted["images"] = True
+            shown["making pictures"] = {"from": bot.images, "to": True}
         if names := listed(arguments.get("tools")):
             grants, labels = self._grants(bot, names)
             wanted["grants"] = grants
@@ -524,7 +528,7 @@ class CrewTools:
             raise ValueError(
                 f"{bot.name} already has that access. {self._reach_hint(bot)}"
                 if wanted
-                else "say which folder, web, or tools the bot needs"
+                else "say which folder, web, images, or tools the bot needs"
             )
 
         def apply() -> str:
@@ -788,6 +792,8 @@ def access_text(bot: BotConfig) -> str:
         parts.append("can read web pages" + (" after asking" if bot.web == "ask" else ""))
     if getattr(bot, "browser", "off") != "off":
         parts.append("can use a browser")
+    if bot.images:
+        parts.append("can make pictures")
     if getattr(bot, "mac", "off") != "off":
         apps = ", ".join(app.name for app in bot.mac_apps)
         parts.append(f"can use Mac apps ({apps or 'none chosen yet'})")

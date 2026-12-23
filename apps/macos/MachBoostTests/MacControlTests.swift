@@ -88,6 +88,33 @@ final class MacControlTests: XCTestCase {
         XCTAssertEqual(again.status, .done)
     }
 
+    func testSpokenWordsHaltAndResumeButNeverStart() async throws {
+        XCTAssertFalse(MacVoiceCommand.stop.perform(on: control), "Without a session it is a message")
+        _ = await control.perform(Self.press())
+
+        MacVoiceCommand.holdEarly("Stop by the", on: control)
+        XCTAssertNil(control.session?.pause)
+        MacVoiceCommand.holdEarly("Pause", on: control)
+        XCTAssertEqual(control.session?.pause, .person)
+        XCTAssertTrue(MacVoiceCommand.continue.perform(on: control))
+        XCTAssertNil(control.session?.pause)
+        XCTAssertTrue(MacVoiceCommand.stop.perform(on: control))
+        XCTAssertNil(control.session)
+
+        _ = await control.perform(Self.press(bot: "b"))
+        XCTAssertEqual(control.session?.pause, .notInvited)
+        XCTAssertFalse(MacVoiceCommand.continue.perform(on: control))
+        XCTAssertEqual(control.session?.pause, .notInvited, "Only a click lets an uninvited bot begin")
+    }
+
+    func testOnlyASingleWordIsASpokenCommand() {
+        XCTAssertEqual(MacVoiceCommand(" Stop."), .stop)
+        XCTAssertEqual(MacVoiceCommand("Continue!"), .continue)
+        for words in ["", "stop by the store", "yes", "approve", "allow", "go ahead"] {
+            XCTAssertNil(MacVoiceCommand(words), words)
+        }
+    }
+
     func testAnInvitationIsForOneSession() async throws {
         _ = await control.perform(Self.press())
         control.update(bots: [Self.bot("a", isActive: false), Self.bot("b")], approvals: [])

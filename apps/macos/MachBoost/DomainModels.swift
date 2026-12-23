@@ -280,11 +280,13 @@ typealias Conversation = MachBoostPersistence.Conversation
 typealias ChatMessage = MachBoostPersistence.ChatMessage
 typealias ChatAttachment = MachBoostPersistence.ChatAttachment
 typealias AttachmentStore = MachBoostPersistence.AttachmentStore
+typealias PictureStore = MachBoostPersistence.PictureStore
 typealias ConversationExporter = MachBoostPersistence.ConversationExporter
 
 typealias ServerConfiguration = MachBoostDaemonClient.ServerConfiguration
 typealias CatalogResponse = MachBoostDaemonClient.CatalogResponse
 typealias CatalogModel = MachBoostDaemonClient.CatalogModel
+typealias SpeedAddon = MachBoostDaemonClient.SpeedAddon
 typealias APIChatMessage = MachBoostDaemonClient.APIChatMessage
 typealias APIToolCall = MachBoostDaemonClient.APIToolCall
 typealias APIToolDefinition = MachBoostDaemonClient.APIToolDefinition

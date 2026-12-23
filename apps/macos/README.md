@@ -261,7 +261,9 @@ local execution or faster model computation.
 ## Embedded Runtime
 
 The runtime manifest pins the CPython artifact and checksum. Python wheels are
-hash-locked and constrained to CPython 3.13, arm64, and the macOS 14 platform:
+hash-locked and constrained to CPython 3.13, arm64, and the macOS 14 platform. MLX is
+also bundled in its macOS 26 build, which adds the M5's Neural Accelerator kernels and
+is used on macOS 26.2 and later:
 
 ```sh
 ./scripts/build_macos_runtime.sh
@@ -269,7 +271,11 @@ hash-locked and constrained to CPython 3.13, arm64, and the macOS 14 platform:
 
 The resulting `apps/macos/Resources/runtime` directory is intentionally ignored
 by Git. The build verifies the architecture and imports MachBoost, MLX,
-`mlx-lm`, and `mlx-vlm` before succeeding.
+`mlx-lm`, `mlx-vlm`, and the image engine before succeeding.
+
+`runtime-image-requirements.lock` pins mflux and three small packages it imports. They
+are installed without dependencies, because mflux also declares PyTorch, OpenCV, and
+Matplotlib, which Z-Image never loads.
 
 ## Serving And Security
 

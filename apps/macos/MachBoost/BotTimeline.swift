@@ -179,6 +179,7 @@ struct BotActivity: Identifiable, Equatable {
         case "browser_back": return ("Go back", "chevron.left")
         case "browser_wait": return ("Wait for the page", "clock")
         case "browser_ask_person": return ("Ask you to step in", "hand.raised")
+        case ChatPictures.toolName: return ("Make a picture", "photo")
         case "mac_apps": return ("Look at which apps there are", "macwindow.on.rectangle")
         case "mac_open": return ("Open \(text("app") ?? "an app")", "macwindow")
         case "mac_read": return ("Look at the window", "macwindow")

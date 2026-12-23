@@ -469,7 +469,8 @@ final class UITestMachBoostAPI: MachBoostAPIProtocol, @unchecked Sendable {
         size: Double,
         memory: Double,
         contextLength: Int? = nil,
-        sourceRepository: String? = nil
+        sourceRepository: String? = nil,
+        speedAddon: SpeedAddon? = nil
     ) -> CatalogModel {
         CatalogModel(
             name: name,
@@ -488,7 +489,8 @@ final class UITestMachBoostAPI: MachBoostAPIProtocol, @unchecked Sendable {
                 ? 1_024 : contextLength,
             sourceRepository: sourceRepository,
             support: "ready",
-            supportReason: "UI automation fixture"
+            supportReason: "UI automation fixture",
+            speedAddon: speedAddon
         )
     }
 
@@ -518,7 +520,13 @@ final class UITestMachBoostAPI: MachBoostAPIProtocol, @unchecked Sendable {
                 cached: !startsEmpty || downloadedModels.contains("qwen2.5:3b"),
                 recommended: true,
                 size: 1.9,
-                memory: 8
+                memory: 8,
+                speedAddon: SpeedAddon(
+                    repository: "example/qwen2.5-3b-draft",
+                    license: "Apache-2.0",
+                    downloadSizeGB: 0.87,
+                    cached: downloadedModels.contains("example/qwen2.5-3b-draft")
+                )
             ),
             model(
                 name: "qwen2.5-vl:3b",
@@ -554,7 +562,19 @@ final class UITestMachBoostAPI: MachBoostAPIProtocol, @unchecked Sendable {
                 contextLength: 131_072,
                 sourceRepository: "meta-models/Muse-Glimmer-30B"
             ),
-        ]
+        ] + (UITestImageFixture.isActive ? [
+            model(
+                name: "z-image-turbo",
+                displayName: "Z-Image Turbo",
+                repository: "deepsweet/Z-Image-Turbo-6B-MLX-Q4",
+                backend: "mflux",
+                capabilities: ["image"],
+                cached: UITestImageFixture.hasModel || downloadedModels.contains("z-image-turbo"),
+                recommended: false,
+                size: 5.9,
+                memory: 24
+            ),
+        ] : [])
     }
 
     /// Arrives in small pieces for a few seconds, as a real model's reply does.
@@ -737,6 +757,21 @@ final class UITestMachBoostAPI: MachBoostAPIProtocol, @unchecked Sendable {
 
     private func wasCancelled(_ requestID: String) -> Bool {
         lock.withLock { cancelledRequests.contains(requestID) }
+    }
+}
+
+extension UITestMachBoostAPI: MachBoostDocumentAPI {
+    func readDocument(
+        path: String, name: String, question: String, maximumCharacters: Int
+    ) async throws -> DocumentText {
+        guard !name.contains("locked") else {
+            throw MachBoostAPIError.server(
+                status: 422, message: "\(name) needs a password.", code: "document_unreadable"
+            )
+        }
+        return DocumentText(
+            kind: "PDF", unit: "Page", sections: 12, characters: 9_000, text: "\(name): PDF, 12 pages"
+        )
     }
 }
 #endif

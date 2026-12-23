@@ -119,6 +119,7 @@ final class UITestBotFixture: @unchecked Sendable {
                 mac: draft.mac,
                 macApps: draft.macApps,
                 thinking: draft.thinking,
+                images: draft.images,
                 lead: existing?.lead
             )
             if let index = bots.firstIndex(where: { $0.id == bot.id }) {
@@ -308,6 +309,7 @@ final class UITestBotFixture: @unchecked Sendable {
                 mac: bot.mac,
                 macApps: bot.macApps,
                 thinking: bot.thinking,
+                images: bot.images,
                 lead: bot.lead
             )
         }
@@ -474,6 +476,7 @@ final class UITestBotFixture: @unchecked Sendable {
                 macApps: bot.id == Self.botID && screen == "mac"
                     ? [BotMacApp(id: "com.apple.Notes", name: "Notes"), BotMacApp(id: "com.apple.reminders", name: "Reminders")] : [],
                 thinking: .off,
+                images: UITestImageFixture.isActive ? bot.id == Self.botID : nil,
                 warnings: settings.web == .allow
                     ? ["This bot can read a private folder and open web pages without asking. A page could trick it into sending what it read to someone else."]
                     : []

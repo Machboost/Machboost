@@ -29,6 +29,8 @@ from .agent_context import (
 )
 from .adapters.ollama import OllamaHTTPAdapter, OllamaHTTPError
 from .bot_cli import add_bot_commands, run_bot
+from .image_cli import add_image_command, print_image_models, run_image
+from .image_models import image_catalog_rows
 from .client import (
     MachBoostAPIError,
     MachBoostClient,
@@ -59,7 +61,14 @@ from .connections import ConnectionStore, normalize_endpoint
 from .context_bench import benchmark_context_acceleration, context_fingerprint
 from .latency import benchmark_chat_latency
 from .model_trust import trust_repositories
-from .models import alias_rows, backend_available, catalog_rows, preflight_model, resolve_model
+from .models import (
+    alias_rows,
+    backend_available,
+    catalog_rows,
+    preflight_model,
+    resolve_model,
+    speed_addon,
+)
 from .pool import STATUS_PATH, ConnectionHostSource, PoolGateway
 from .protocols import note_repeated_tool_calls
 from .routing import HostTarget, MachBoostHostPool
@@ -396,6 +405,7 @@ def model_list_data(
         "hidden_unsupported_count": count_hidden_unsupported(cache_paths, backend=backend)
         if not include_unsupported
         else 0,
+        "image_models": image_catalog_rows(),
         "aliases": alias_rows(),
         "examples": [
             {
@@ -660,6 +670,10 @@ def print_human_model_list(data: dict) -> None:
             print(f"  {model['backend']:<8} {model['name']} ({model['reason']})")
     elif data.get("hidden_unsupported_count", 0):
         print(f"unsupported cached repos: {data['hidden_unsupported_count']} hidden; use --all to show them")
+
+    if data.get("image_models"):
+        print("image models:")
+        print_image_models(data["image_models"], sys.stdout)
 
     print("short aliases:")
     for alias in data.get("aliases", ()):
@@ -2934,10 +2948,25 @@ def run_pull(args: argparse.Namespace, *, output_stream=None, error_stream=None)
     output_stream = output_stream or sys.stdout
     error_stream = error_stream or sys.stderr
     try:
+        addon = speed_addon(resolve_model(args.model).model)
+        if args.speed_addon and addon is None:
+            print(f"machboost pull error: {args.model} has no speed add-on", file=error_stream)
+            return 2
         client = connect_resident(args, error_stream=error_stream)
         print(f"pulling {args.model}...", file=output_stream)
         result = client.pull(args.model, revision=args.revision)
+        if args.speed_addon:
+            print(f"pulling {addon['repository']}...", file=output_stream)
+            client.pull(addon["repository"])
         print(f"success: {result['path']}", file=output_stream)
+        if args.speed_addon:
+            print("The speed add-on is used the next time the model loads.", file=output_stream)
+        elif addon is not None and not addon["cached"]:
+            print(
+                f"Optional: --speed-addon adds {addon['repository']} "
+                f"({addon['download_size_gb']} GB, {addon['license']}) for faster single replies.",
+                file=output_stream,
+            )
         return 0
     except MachBoostAPIError as exc:
         print(f"machboost pull error: {exc}", file=error_stream)
@@ -3553,7 +3582,21 @@ def run_ps(args: argparse.Namespace, *, output_stream=None, error_stream=None) -
             f"{model['idle_seconds']:>8.1f}s {keep_alive:>12}",
             file=output_stream,
         )
+        drafting = (model.get("batching") or {}).get("drafting")
+        if drafting:
+            print(f"  speed add-on: {drafting_summary(drafting)}", file=output_stream)
     return 0
+
+
+def drafting_summary(drafting: dict) -> str:
+    if not drafting["active"]:
+        return f"off ({drafting['reason']})"
+    if not drafting["guessed_tokens"]:
+        return "on"
+    return (
+        f"on, {drafting['acceptance']:.0%} of {drafting['guessed_tokens']} guesses right, "
+        f"{drafting['tokens_per_second']:.0f} tokens/s while guessing"
+    )
 
 
 def run_server_action(args: argparse.Namespace, action: str, *, output_stream=None, error_stream=None) -> int:
@@ -3852,6 +3895,11 @@ def build_parser() -> argparse.ArgumentParser:
     pull = subcommands.add_parser("pull", help="Download a Hugging Face or MLX model into the local cache.")
     pull.add_argument("model")
     pull.add_argument("--revision", default=None)
+    pull.add_argument(
+        "--speed-addon",
+        action="store_true",
+        help="Also download the small draft model that makes single replies faster.",
+    )
     add_server_connection_arguments(pull, include_autostart=True)
 
     create = subcommands.add_parser("create", help="Create or update a local model alias.")
@@ -3883,6 +3931,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="Unload the model and permanently delete its managed cached weights.",
     )
     add_server_connection_arguments(remove_model, include_autostart=True)
+
+    add_image_command(subcommands, add_server_connection_arguments)
 
     ps = subcommands.add_parser("ps", help="List models currently loaded in MachBoost memory.")
     ps.add_argument("--json", action="store_true")
@@ -4348,6 +4398,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return run_skill(args)
     if args.command == "bot":
         return run_bot(args)
+    if args.command == "image":
+        return run_image(args)
     if args.command == "run":
         if args.direct and args.dev:
             print("machboost --dev requires the resident server; remove --direct", file=sys.stderr)
