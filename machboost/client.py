@@ -19,6 +19,10 @@ from urllib.request import HTTPHandler, HTTPSHandler, Request, build_opener, url
 from .connections import active_connection, active_connection_token
 from .server import DEFAULT_HOST, DEFAULT_PORT
 
+# Python looks for modules in the folder it is started from before anywhere else. The open
+# project may hold a `machboost` of its own, which must not run in place of this one.
+SERVER_FOLDER = "/"
+
 
 class MachBoostAPIError(RuntimeError):
     """A failed call. ``status`` is None when no HTTP response explains it."""
@@ -1176,6 +1180,7 @@ def ensure_server(
     with log_path.open("ab") as log:
         process = subprocess.Popen(
             command,
+            cwd=SERVER_FOLDER,
             stdin=subprocess.DEVNULL,
             stdout=log,
             stderr=log,
