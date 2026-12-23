@@ -4,6 +4,7 @@ import SwiftUI
 struct BotsView: View {
     @Environment(AppState.self) private var appState
     let open: (String) -> Void
+    let create: () -> Void
     let edit: (BotEditing) -> Void
     let delete: (BotSummary) -> Void
 
@@ -43,9 +44,7 @@ struct BotsView: View {
                 .help(overview.paused ? "Let bots continue" : "Stop all bot work now")
                 .accessibilityIdentifier("bots-pause")
             }
-            Button {
-                edit(BotEditing(draft: BotDraft()))
-            } label: {
+            Button(action: create) {
                 Label("New bot", systemImage: "plus")
             }
             .buttonStyle(.appPrimary)
