@@ -107,6 +107,9 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.13"
+      - name: Select Xcode
+        # Apple's git and python3 follow this setting, and the tests start both.
+        run: sudo xcode-select --switch "$DEVELOPER_DIR"
       - name: Install daemon and project generator
         run: |
           python -m pip install -e .
@@ -159,6 +162,7 @@ jobs:
             CODE_SIGN_STYLE=Manual \
             DEVELOPMENT_TEAM=
       - name: Run native UI tests
+        if: ${{ !cancelled() }}
         env:
           MACHBOOST_SOURCE_ROOT: ${{ github.workspace }}
           MACHBOOST_TESTING: "1"
