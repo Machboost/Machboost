@@ -768,6 +768,8 @@ struct RootView: View {
         let fixtures: [(String, AttachmentKind, String)] = [
             ("text", .text, "fixture-context.txt"),
             ("image", .image, "fixture-image.png"),
+            ("document", .document, "fixture-report.pdf"),
+            ("broken", .document, "fixture-locked.docx"),
         ]
         for (key, kind, name) in fixtures where requested.contains(key) {
             let attachment = ChatAttachment(
