@@ -9,6 +9,8 @@ Each line is one JSON object. Requests carry an "id" and a "method":
     run      {call, token}      do it; "output" events may come before the result
     cancel   {target}           stop the request with that id
     jobs                        commands still running in the background
+    sandbox  {active, forget}   whether commands are confined, and what the person allowed
+    allow    {access, scope}    the person's answer about something the sandbox refused
 
 The host never decides whether a call may run. It reports the effect, and it refuses to
 run anything but a plain read without the token of exactly what was prepared. It opens no
@@ -26,8 +28,9 @@ import sys
 import threading
 from typing import Any, BinaryIO, Optional, Sequence
 
-from .coding import READ, CodingWorkspace, Prepared, coding_prompt, project_guidance
+from .coding import FOR_PROJECT, ONCE, READ, CodingWorkspace, Prepared, coding_prompt, project_guidance
 from .coding_tools import TOOLS
+from .sandbox import Access
 
 PROTOCOL = 1
 MAX_REQUEST_BYTES = 16 * 1024 * 1024
@@ -77,6 +80,7 @@ class CodingHost:
                 return
             handler = {
                 "open": self._open, "prepare": self._prepare, "run": self._run, "jobs": self._jobs,
+                "sandbox": self._sandbox, "allow": self._allow,
             }.get(method)
             if handler is None:
                 raise ValueError(f"unknown method: {method}")
@@ -108,8 +112,9 @@ class CodingHost:
                 {"effect": tool.effect, "repeatable": tool.repeatable, "definition": tool.definition()}
                 for tool in TOOLS
             ],
-            "prompt": coding_prompt("{policy}", guidance),
+            "prompt": coding_prompt("{policy}", guidance, sandboxed=self.workspace.sandbox.active),
             "guidance": sources,
+            "sandbox": self._status(),
         }
 
     def _prepare(self, _id: Any, params: dict[str, Any], _cancel: threading.Event) -> dict[str, Any]:
@@ -138,6 +143,13 @@ class CodingHost:
             "changes": [
                 {"path": change.path, "patch": change.patch()} for change in execution.changes
             ],
+            "blocked": [
+                {
+                    **item.access.to_dict(), "title": item.access.title, "reason": item.reason,
+                    "allowable": item.allowable,
+                }
+                for item in execution.blocked
+            ],
         }
 
     def _jobs(self, _id: Any, _params: dict[str, Any], _cancel: threading.Event) -> dict[str, Any]:
@@ -146,6 +158,29 @@ class CodingHost:
                 {"id": job_id, "command": command}
                 for job_id, command in self.workspace.runner.running()
             ]
+        }
+
+    def _sandbox(self, _id: Any, params: dict[str, Any], _cancel: threading.Event) -> dict[str, Any]:
+        if isinstance(params.get("active"), bool):
+            self.workspace.use_sandbox(params["active"])
+        if params.get("forget") is True:
+            self.workspace.sandbox.forget()
+        return self._status()
+
+    def _allow(self, _id: Any, params: dict[str, Any], _cancel: threading.Event) -> dict[str, Any]:
+        access = Access(str(params["access"]["kind"]), str(params["access"]["target"]))
+        if params.get("scope") not in {ONCE, FOR_PROJECT}:
+            raise ValueError("scope must be once or project")
+        self.workspace.sandbox.allow(access, for_project=params["scope"] == FOR_PROJECT)
+        return self._status()
+
+    def _status(self) -> dict[str, Any]:
+        sandbox = self.workspace.sandbox
+        return {
+            "active": sandbox.active,
+            "available": self.workspace.sandbox_available,
+            "summary": sandbox.summary(),
+            "allowed": [item.title for item in sandbox.allowed()],
         }
 
     @staticmethod
@@ -174,6 +209,7 @@ class CodingHost:
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Serve MachBoost's coding tools over stdio.")
     parser.add_argument("--root", required=True, type=Path)
+    parser.add_argument("--no-sandbox", action="store_true", help="Run commands without the sandbox.")
     args = parser.parse_args(argv)
     # Anything printed by accident must not end up between the messages.
     output = os.fdopen(os.dup(sys.stdout.fileno()), "wb")
@@ -181,6 +217,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     try:
         # The program decides on every call, so no mode of our own may refuse one.
         workspace = CodingWorkspace(args.root, permission_mode="bypass")
+        workspace.use_sandbox(not args.no_sandbox)
     except ValueError as exc:
         print(exc, file=sys.stderr)
         return 2
