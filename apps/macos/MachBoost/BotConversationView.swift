@@ -390,6 +390,21 @@ private struct BotChatView: View {
             composer
         }
         .onAppear { composerIsFocused = true }
+        .modifier(ReplyReader(reply: replyToRead) { reply in
+            guard bots.runs[bot.id]?.first(where: { $0.id == reply.id })?.state != .cancelled else { return nil }
+            let message = messages?.last { $0.runID == reply.id && $0.role == .bot }
+            return message.map { reply.ending(with: $0.content) } ?? reply
+        })
+    }
+
+    /// Answers to the owner. Scheduled work and talk between bots are not read aloud.
+    private var replyToRead: ReplyReader.Reply? {
+        guard let activeRun, activeRun.trigger == "message" else { return nil }
+        let detail = bots.details[activeRun.id]
+        let steps = detail?.steps.count ?? 0
+        // Text that has just become a step is still the same part of the reply.
+        let isStep = !liveText.isEmpty && detail?.partial?.isEmpty != false
+        return .init(id: activeRun.id, part: isStep ? steps - 1 : steps, text: liveText)
     }
 
     private var messageList: some View {
