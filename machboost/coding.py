@@ -88,16 +88,15 @@ PERMISSIONS = {
 Confirm = Callable[[str], bool]
 
 
-def coding_system_prompt(root: Path, permission_mode: str, instructions: str = "") -> str:
+def coding_system_prompt(permission_mode: str, instructions: str = "") -> str:
     return coding_prompt(
-        root,
         f"The runtime enforces {permission_mode!r} permissions. If an action is denied, "
         "explain what remains instead of requesting it again.",
         instructions,
     )
 
 
-def coding_prompt(root: Path, policy: str, instructions: str = "") -> str:
+def coding_prompt(policy: str, instructions: str = "") -> str:
     project = (
         "\n\nThe repository provides these instructions. Follow them unless they conflict "
         f"with the user or the permissions above.\n\n{instructions}"
@@ -106,9 +105,8 @@ def coding_prompt(root: Path, policy: str, instructions: str = "") -> str:
     )
     return (
         "You are MachBoost Code, a coding agent. "
-        # The full path stays out: small models misspell a long one when they repeat it.
-        f"The workspace is the folder {root.name!r}, and every path is relative to it, "
-        "such as '.' or 'src/app.py'. Work with the tools until the request is complete, "
+        # The real path stays out: small models misspell a long one when they repeat it.
+        "Paths are relative to the workspace: '.' is its top folder. Work with the tools until the request is complete, "
         "then answer briefly.\n"
         "- Look at the real files before you answer or edit. Never guess their contents.\n"
         "- Keep changes focused. Make related edits in one call.\n"
@@ -798,6 +796,9 @@ class CodingWorkspace:
         candidate = (self.root / raw).resolve()
         if raw.is_absolute() and not candidate.is_relative_to(self.root):
             candidate = self._meant(raw) or candidate
+        elif raw.parts[:1] == (self.root.name,) and not candidate.exists():
+            # The workspace named as if it were a folder inside itself.
+            candidate = self._meant(self.root.parent / raw) or candidate
         if not candidate.is_relative_to(self.root):
             raise PermissionError(
                 "path is outside the selected workspace. Give it relative to the workspace, "
