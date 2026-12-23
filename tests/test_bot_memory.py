@@ -237,6 +237,19 @@ class TimingTests(MemoryTestCase):
         self.assertEqual(self.sorter_model.requests, [])
         self.assertEqual(self.memories.waiting(), [bot.id])
 
+    def test_a_model_unloaded_during_the_wait_is_not_loaded_again(self) -> None:
+        bot = self.bot()
+        self.tell(bot, "My sister is Ana")
+        wait = self.clock.advance
+
+        def unload(seconds: float) -> None:
+            self.loaded = False
+            wait(seconds)
+
+        self.memory.gate.wait = unload
+        self.memory.catch_up()
+        self.assertEqual(self.sorter_model.requests, [])
+
     def test_the_background_thread_sorts_and_stops(self) -> None:
         self.memory.gate = IdleInferenceGate(
             lambda: False, lambda: BotSettings(idle_grace_seconds=0.0)
@@ -356,6 +369,32 @@ class ForgettingTests(MemoryTestCase):
 
         self.service.clear_messages(bot.id, forget=True)
         self.assertEqual(self.memories.list(bot.id), [])
+
+    def test_forgotten_messages_do_not_come_back_from_the_conversation(self) -> None:
+        self.service.update_settings({"max_history_messages": 2})
+
+        def recalled(bot) -> str:
+            self.tell(bot, "ok thanks")
+            self.tell(bot, "Which colour is the fence?")
+            return self.prompt()
+
+        for number, forget in enumerate(
+            (
+                lambda bot: self.memories.delete(self.memories.list(bot.id)[0].id),
+                lambda bot: self.memories.forget(bot.id),
+            )
+        ):
+            with self.subTest(number=number):
+                bot = self.bot(name=f"Bot {number}")
+                self.learn(bot, "I painted the fence blue", "1 | fact | fence | none")
+                self.assertIn("blue", recalled(bot))
+                forget(bot)
+                self.assertNotIn("blue", recalled(bot))
+
+        bot = self.bot(name="Off", memory=False)
+        self.tell(bot, "I painted the fence blue")
+        self.service.configure({"id": bot.id, "memory": True})
+        self.assertNotIn("blue", recalled(bot))
 
     def test_forgetting_during_sorting_wins(self) -> None:
         bot = self.bot()
