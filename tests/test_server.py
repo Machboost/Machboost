@@ -341,6 +341,21 @@ class ToolCallParsingTests(unittest.TestCase):
             },
         )
 
+    def test_gemma_call_with_an_unclosed_list_is_still_a_call(self):
+        content, calls = extract_tool_calls(
+            '<|tool_call>call:replace_in_file{edits:[{new_text:<|"|>a, b: c<|"|>,'
+            'old_text:<|"|>x<|"|>,replace_all:true},path:<|"|>src/app.py<|"|>}<tool_call|>'
+        )
+
+        self.assertEqual(content, "")
+        self.assertEqual(
+            json.loads(calls[0]["function"]["arguments"]),
+            {
+                "edits": [{"new_text": "a, b: c", "old_text": "x", "replace_all": True}],
+                "path": "src/app.py",
+            },
+        )
+
     def test_extracts_multiple_native_gemma_tool_calls(self):
         content, calls = extract_tool_calls(
             '<|tool_call>call:list_files{path:<|"|>src<|"|>}<tool_call|>'
