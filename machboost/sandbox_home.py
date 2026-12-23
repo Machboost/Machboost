@@ -31,6 +31,8 @@ SYSTEM_FOLDERS = (65537, 65538)
 # Remote login, Kerberos, file and printer sharing, remote events, and screen sharing.
 SYSTEM_PORTS = (22, 88, 139, 445, 548, 631, 3031, 3283, 5900, 8021)
 KEPT_DAYS = 30
+TEMPORARY_FOLDER = "/private/tmp"
+TEMPORARY = "machboost-sandbox-"
 # Everything else stays with MachBoost. Accounts keep passwords and keys in variables.
 PLAIN_VARIABLES = {
     "PATH", "LANG", "TERM", "COLORTERM", "TZ", "SHELL", "USER", "LOGNAME", "EDITOR", "PAGER", "CLICOLOR",
@@ -87,7 +89,7 @@ class CommandHome:
         os.utime(place)
         _remove_old(shelf, keep=place)
         # Short, because the path of a socket may not exceed 104 characters.
-        self.temporary = Path(tempfile.mkdtemp(prefix="machboost-", dir="/private/tmp"))
+        self.temporary = Path(tempfile.mkdtemp(prefix=f"{TEMPORARY}{os.getpid()}-", dir=TEMPORARY_FOLDER))
         # Apple's compilers ignore TMPDIR and share folders with every other program. A command
         # that could write there could swap the tools the person runs next.
         self.system = [
@@ -95,6 +97,7 @@ class CommandHome:
         ]
         for folder in self.system:
             folder.mkdir(mode=0o700)
+        _remove_abandoned([Path(TEMPORARY_FOLDER), *(folder.parent for folder in self.system)])
         self._link_tools()
         self._write_settings()
         self._write_programs()
@@ -203,6 +206,24 @@ def _shelf() -> Path:
     if "MACHBOOST_HOME" in os.environ:
         return state_home() / "sandbox"
     return Path.home() / "Library/Caches/MachBoost/sandbox"
+
+
+def _remove_abandoned(places: Iterable[Path]) -> None:
+    """Clear what is left of a MachBoost that ended without closing, such as after a crash."""
+    for place in places:
+        for folder in place.glob(f"{TEMPORARY}*-*"):
+            process = folder.name[len(TEMPORARY):].partition("-")[0]
+            if not process.isdigit() or folder.is_symlink():
+                continue
+            try:
+                if folder.stat().st_uid != os.getuid():
+                    continue
+                os.kill(int(process), 0)
+            except ProcessLookupError:
+                shutil.rmtree(folder, ignore_errors=True)
+            except OSError:
+                # Another MachBoost was faster, or the number belongs to someone else now.
+                continue
 
 
 def _remove_old(shelf: Path, *, keep: Path) -> None:
