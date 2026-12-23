@@ -24,10 +24,12 @@ def candidate_files(base: Path, skip: Sequence[str]) -> Iterator[Path]:
             yield Path(current) / name
 
 
-def search(request: dict[str, Any]) -> list[str]:
-    pattern = re.compile(request["query"])
+def search(request: dict[str, Any]) -> list[tuple[str, int, str]]:
+    query = request["query"]
+    # Like ripgrep's smart case: capitals in the query make it exact.
+    pattern = re.compile(query, 0 if any(map(str.isupper, query)) else re.IGNORECASE)
     root = Path(request["root"])
-    rows: list[str] = []
+    rows: list[tuple[str, int, str]] = []
     for path in candidate_files(Path(request["base"]), request["skip"]):
         try:
             # A symlinked file may point outside the workspace.
@@ -39,7 +41,7 @@ def search(request: dict[str, Any]) -> list[str]:
         except (OSError, UnicodeDecodeError):
             continue
         rows.extend(
-            f"{path.relative_to(root)}:{index}:{line}"
+            (path.relative_to(root).as_posix(), index, line)
             for index, line in enumerate(lines, 1)
             if pattern.search(line)
         )
