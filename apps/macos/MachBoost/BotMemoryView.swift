@@ -260,7 +260,7 @@ enum BotMemoryText {
         case .noted: "Noted in a run on \(day)"
         case .earlier: "Note from \(day)"
         }
-        return memory.replacedAt.map { "\(origin) · out of date since \(Self.day($0))" } ?? origin
+        return memory.replacedAt.map { "\(origin) · changed on \(Self.day($0))" } ?? origin
     }
 
     private static func day(_ moment: Double) -> String {
