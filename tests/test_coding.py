@@ -1,3 +1,4 @@
+import json
 import subprocess
 import tempfile
 import unittest
@@ -83,7 +84,6 @@ class CodingWorkspaceTests(unittest.TestCase):
                 "search_code",
                 "replace_in_file",
                 "write_file",
-                "apply_patch",
                 "delete_file",
                 "run_command",
                 "background_command",
@@ -92,6 +92,8 @@ class CodingWorkspaceTests(unittest.TestCase):
                 "update_plan",
             ],
         )
+        # Local models fumble these, so they are accepted without being offered.
+        self.assertNotIn("edits", json.dumps(coding_tools()))
 
     def test_read_list_and_search_are_allowed_in_manual_mode(self):
         workspace = CodingWorkspace(self.root)
