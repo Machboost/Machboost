@@ -159,11 +159,19 @@ SCHEMA = (
     )
     """,
 )
-# A move, so that forgetting something forgets it everywhere.
+# A move, so that forgetting something forgets it everywhere. Notes of a bot that could read
+# pages, apps, or other bots may repeat those, so their owner looks at them first.
 MOVE_NOTES = (
     "INSERT OR IGNORE INTO bot_memories (id, bot_id, content, kind, words, source, said_at, "
-    f"created_at, updated_at) SELECT id, bot_id, content, '{FACT}', '', '{EARLIER}', created_at, "
-    "created_at, updated_at FROM bot_notes",
+    f"created_at, updated_at, held) SELECT note.id, bot_id, content, '{FACT}', '', '{EARLIER}', "
+    "created_at, created_at, updated_at, "
+    + " OR ".join(
+        f"COALESCE(json_extract(config_json, '$.{name}'), 'off') != 'off'"
+        for name in ("web", "browser", "mac")
+    )
+    + " OR COALESCE(json_array_length(config_json, '$.teammates'), 0) > 0 "
+    "OR COALESCE(json_array_length(config_json, '$.grants'), 0) > 0 "
+    "FROM bot_notes AS note JOIN bots ON bots.id = note.bot_id",
     "DELETE FROM bot_notes",
 )
 
@@ -826,7 +834,7 @@ class BotMemories:
         known = {
             item.id: item
             for item in self.store.list(bot_id)
-            if item.current and item.source != NOTED
+            if item.current and item.source != NOTED and not item.held
         }
         ranked = self.ranker.rank(
             " ".join(line.content for line in lines),
@@ -872,7 +880,7 @@ class BotMemories:
         if not bot.memory:
             return ""
         zone = ZoneInfo(bot.schedule.timezone) if bot.schedule.timezone else None
-        own = self.store.list(bot.id)
+        own = [item for item in self.store.list(bot.id) if not item.held]
         parts = []
         if run.trigger == TEAMMATE_TRIGGER:
             # Another bot is asking, so it only gets what every bot may know.
@@ -990,7 +998,7 @@ class BotMemories:
     def _own_notes(self, own: Sequence[Memory]) -> str:
         room, notes = self.limits.max_note_recall_chars, []
         for item in reversed(own):
-            if item.source == NOTED and not item.held and (room := room - len(item.content) - 3) >= 0:
+            if item.source == NOTED and (room := room - len(item.content) - 3) >= 0:
                 notes.insert(0, f"- {item.content}")
         return "\n".join([NOTED_LINES, *notes]) if notes else ""
 
