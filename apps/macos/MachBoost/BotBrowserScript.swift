@@ -30,7 +30,7 @@ enum BotBrowserScript {
       "datetime-local": "date and time field", color: "color field", range: "slider", password: "password field"
     };
     const PAYMENT = /\b(cvv|cvc|csc|card (number|no|num|holder|expiry|exp)|cardnumber|cc (num|number|exp|csc|name|type)|(credit|debit) card|security code|iban|routing number|account number|sort code)\b/;
-    const PRIVATE = /\b(pass ?(word|code|phrase)|passwd|pwd|pin( code| number)?|otp|one time|(verification|authentication|auth|login|sms|access|2fa|mfa) code|2fa|mfa|totp|social security|ssn|passport( number| no)?|national id|tax id)\b/;
+    const PRIVATE = /\b(pass ?(word|code|phrase)|passwd|pwd|pin( code| number)?|otp|one time|(verification|authentication|auth|login|sms|access|2fa|mfa) code|2fa|mfa|totp|secret|security (question|answer)|recovery (code|key|phrase)|seed phrase|private key|api key|access token|maiden name|social security|ssn|passport( number| no)?|national id|tax id)\b/;
     const PRIVATE_AUTOCOMPLETE = /\b(current-password|new-password|one-time-code|cc-[a-z-]+)\b/;
 
     const clean = (text, limit) => {
