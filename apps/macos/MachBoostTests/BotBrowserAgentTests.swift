@@ -43,7 +43,7 @@ final class BotBrowserAgentTests: XCTestCase {
         XCTAssertFalse(page.text.contains("hunter2"), page.text)
         XCTAssertFalse(page.text.contains("4111"), page.text)
         let names = Set(page.elements.values.filter(\.isProtected).map(\.name))
-        XCTAssertEqual(names, ["Password", "Shown password", "Card number", "CVC", "Code", "Digit", "Pay now", "Passcode"])
+        XCTAssertEqual(names, ["Password", "Shown password", "Card number", "CVC", "Code", "Digit", "Pay now", "Passcode", "Secret word"])
         XCTAssertEqual(page.elements.values.first { $0.name == "User" }?.isProtected, false)
         XCTAssertEqual(page.elements.values.first { $0.name == "Passenger name" }?.isProtected, false)
 
@@ -407,7 +407,7 @@ final class BotBrowserAgentTests: XCTestCase {
         <form method="post" action="/order"><input aria-label="User" name="user"><input aria-label="Passenger name" name="p">
         <input aria-label="Password" type="password" value="hunter2">
         <input aria-label="Shown password" type="text" autocomplete="current-password" value="hunter2">
-        <input aria-label="Passcode" name="x"></form>
+        <input aria-label="Passcode" name="x"><input aria-label="Secret word" name="w"></form>
         <form method="post" action="/order"><input aria-label="Card number" name="c" value="4111111111111111">
         <input aria-label="CVC" name="v"><button>Pay now</button></form>
         <form><input aria-label="Code" autocomplete="one-time-code"></form>
