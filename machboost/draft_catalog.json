@@ -1,0 +1,16 @@
+{
+  "checked": "2026-12-22",
+  "draft_models": [
+    {
+      "repository": "google/gemma-4-26B-A4B-it-assistant",
+      "targets": [
+        "lmstudio-community/gemma-4-26b-a4b-it-*bit",
+        "mlx-community/gemma-4-26b-a4b-it-*bit"
+      ],
+      "model_type": "gemma4_assistant",
+      "download_size_gb": 0.87,
+      "license": "Apache-2.0",
+      "source": "https://huggingface.co/google/gemma-4-26B-A4B-it-assistant"
+    }
+  ]
+}
