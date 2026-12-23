@@ -46,6 +46,7 @@ from .extensions import ExtensionStore, MCPConnectorManager, MCP_GATEWAY_TOOLS
 from .memory import CacheNamespace, MemorySearch, TeamMemoryStore, exchange_memory
 from .model_store import ModelStore, StoredModel, apply_stored_model
 from .models import (
+    cached_repo_path,
     catalog_rows,
     delete_cached_repositories,
     model_repositories,
@@ -118,6 +119,10 @@ from .http_limits import (
     usable_connections,
 )
 from .http_security import ALLOWED_ORIGINS_ENV, AllowlistRequestGuard, RequestGuard
+from .image_api import IMAGES_PATH, handle_images
+from .image_engine import MfluxProcess
+from .image_models import IMAGE_BACKEND, IMAGE_CAPABILITY, find_image_model, is_image_row
+from .image_service import ImageService
 from .model_trust import AnyModelAvailable, DownloadedModelsOnly, ModelAvailability
 from .request_inputs import (
     ImageFetcher,
@@ -166,6 +171,7 @@ TEAM_INFERENCE_PATHS = {
     "/v1/chat/completions",
     "/v1/completions",
     "/v1/embeddings",
+    IMAGES_PATH,
     "/v1/messages",
     "/v1/messages/count_tokens",
     "/v1/responses",
@@ -573,7 +579,9 @@ class LoadedModel:
             worker_cache_info = getattr(accelerator, "cache_info", None)
             if callable(worker_cache_info):
                 worker["vision_cache"] = worker_cache_info()
-        if self.config.backend == "ollama-mlx":
+        if self.config.backend == IMAGE_BACKEND:
+            result["capabilities"] = [IMAGE_CAPABILITY]
+        elif self.config.backend == "ollama-mlx":
             result["capabilities"] = [
                 "chat",
                 "completion",
@@ -743,9 +751,12 @@ class RuntimeManager:
         options: Optional[dict[str, Any]] = None,
         keep_alive: Any = None,
         cancel_event: Optional[threading.Event] = None,
+        for_images: bool = False,
     ) -> tuple[LoadedModel, float]:
         options = dict(options or {})
         config = model_config(model, options, replicas=self.replicas)
+        if config.backend == IMAGE_BACKEND and not for_images:
+            raise ValueError(f"{model} makes images. Choose a chat model for this, or use {IMAGES_PATH}")
         ttl = parse_keep_alive(keep_alive, default=self.default_keep_alive)
         self.evict_expired()
         started = self.clock()
@@ -825,6 +836,19 @@ class RuntimeManager:
             return self._models.pop(config)
         finally:
             entry.lock.release()
+
+    def unload_idle(self) -> bool:
+        """Unload the idle model that was used longest ago, if there is one."""
+        with self._lock:
+            idle = sorted(
+                (key for key, entry in self._models.items() if entry.scheduler.is_idle()),
+                key=lambda key: self._models[key].last_used_at,
+            )
+            entry = next(filter(None, map(self._detach_idle, idle)), None)
+        if entry is None:
+            return False
+        self._release([entry])
+        return True
 
     def _release(self, entries: Iterable[LoadedModel]) -> None:
         for entry in entries:
@@ -1558,6 +1582,9 @@ class RuntimeManager:
                 )
 
             selected_revision = revision if index == 0 else None
+            image_model = find_image_model(repository)
+            if image_model is not None:
+                selected_revision = image_model.revision
             dry_run_files: list[Any] = []
             if progress is not None and _supports_keyword(snapshot_download, "dry_run"):
                 dry_run_result = snapshot_download(
@@ -1732,7 +1759,7 @@ def model_config(
     resolution = resolve_model(model, str(options.get("backend", "auto")))
     effective_replicas = (
         DEFAULT_REPLICAS
-        if resolution.backend.endswith("-vlm")
+        if resolution.backend.endswith("-vlm") or resolution.backend == IMAGE_BACKEND
         else validate_replicas(replicas)
     )
     settings = draft_settings(options)
@@ -1788,6 +1815,8 @@ def load_accelerator(
         "reentry_probe_tokens": config.reentry_probe_tokens,
         "boost_enabled": config.boost_enabled,
     }
+    if config.backend == IMAGE_BACKEND:
+        return MfluxProcess(cached_repo_path(config.model))
     if config.backend == "mlx":
         return Accelerator.from_mlx(config.model, cache_enabled=config.cache_enabled, **common)
     if config.backend == "hf":
@@ -2066,7 +2095,8 @@ def ollama_model_rows(
 ) -> list[dict[str, Any]]:
     rows: dict[str, dict[str, Any]] = {}
     for item in catalog:
-        if not bool(item.get("cached")):
+        # These lists are for clients that chat with whatever they find in them.
+        if not bool(item.get("cached")) or is_image_row(item):
             continue
         name = str(item.get("name") or item.get("repository") or "")
         if not name:
@@ -2109,6 +2139,8 @@ def ollama_model_rows(
             "machboost": {"source": alias.source, "alias": alias.to_dict()},
         }
     for item in loaded:
+        if is_image_row(item):
+            continue
         name = str(item.get("requested_model") or item.get("model") or "")
         row = rows.setdefault(
             name,
@@ -2190,12 +2222,14 @@ class MachBoostHTTPServer(ThreadingHTTPServer):
         self.pool = pool
         if pool is not None:
             pool.attach(self)
+        self.images = ImageService(self.manager)
         self.bots = bot_service or local_bot_service(
             shared_database or (self.workspace_store.home.parent / "bots.sqlite3"),
             runtime=self.manager,
             connectors=self.mcp_connectors,
             models=self.model_store,
             teams=self.team_store,
+            images=self.images,
         )
         self._reaper_stop = threading.Event()
         self._reaper = threading.Thread(
@@ -2816,6 +2850,7 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
                 row
                 for row in catalog_rows()
                 if bool(row.get("cached"))
+                and not is_image_row(row)
                 and row.get("support") == "ready"
                 and _principal_permits_catalog_model(self.principal, row)
             ]
@@ -3704,6 +3739,9 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
                 return
             if path == "/v1/completions":
                 self.handle_openai_completion(payload)
+                return
+            if path == IMAGES_PATH:
+                handle_images(self, payload, request_identifier(payload, "image"))
                 return
             self.send_error_json(404, f"unknown endpoint: {path}")
         except (BrokenPipeError, ConnectionResetError):
