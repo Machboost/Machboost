@@ -445,6 +445,16 @@ class CodingWorkspaceTests(unittest.TestCase):
         self.assertEqual(find("src/*.ts"), ["src/b.ts"])
         self.assertEqual(find("**/*.{py,ts}", path="src"), ["src/app.py", "src/b.ts", "src/deep/a.test.ts"])
         self.assertEqual(find("*.rs"), ["No files match *.rs."])
+        self.assertEqual(find('"*.py", "*.ts"'), ["src/app.py", "src/b.ts", "src/deep/a.test.ts"])
+
+    def test_a_wrong_file_filter_does_not_hide_matches(self):
+        workspace = self.workspace("manual")
+        result = workspace.execute(call("search_code", {"query": "greet", "glob": "*.md"}))
+        self.assertEqual(
+            result.content, "[no matches in *.md; these are in other files]\nsrc/app.py:1:def greet():"
+        )
+        both = workspace.execute(call("search_code", {"query": "greet", "glob": "*.md,*.py"}))
+        self.assertEqual(both.content, "src/app.py:1:def greet():")
 
     def test_a_wrong_path_names_the_likely_file(self):
         result = self.workspace().execute(call("read_file", {"path": "app.py"}))
