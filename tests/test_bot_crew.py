@@ -285,6 +285,32 @@ class AccessTests(CrewTestCase):
         self.crew.undo(change.id)
         self.assertEqual((self.named("Reader").file_root, self.named("Reader").grants), (None, ()))
 
+    def test_the_owners_folder_is_shared_without_spelling_it_out(self) -> None:
+        folder = self.root / "project"
+        folder.mkdir()
+        self.service.configure({"id": self.lead.id, "file_root": str(folder)})
+        self.bot(name="Reader")
+        self.ask(tool_reply(REQUEST_ACCESS, {"name": "Reader", "reason": "To go through the code."}))
+        self.assertIn(str(folder), json.dumps(self.approval()[1]["arguments"]))
+        self.model.replies = [BotReply("Granted.")]
+        self.decide("approve")
+        reader = self.named("Reader")
+        self.assertEqual((reader.file_root, reader.files, reader.files_ask), (str(folder), "read", True))
+
+        # Other wishes do not bring the folder along.
+        self.bot(name="Surfer")
+        self.ask(tool_reply(REQUEST_ACCESS, {"name": "Surfer", "web": True, "reason": "x"}))
+        self.assertNotIn(str(folder), json.dumps(self.approval()[1]["arguments"]))
+
+    def test_a_whole_connector_asks_only_before_changes(self) -> None:
+        self.bot(name="Reader")
+        self.ask(tool_reply(REQUEST_ACCESS, {"name": "Reader", "tools": ["tracker"], "reason": "x"}))
+        self.assertIn("everything in Tracker, asking you before changes", json.dumps(self.approval()[1]["arguments"]))
+        self.model.replies = [BotReply("Granted.")]
+        self.decide("approve")
+        asks = {grant.tool: grant.requires_approval for grant in self.named("Reader").grants}
+        self.assertEqual(asks, {"find_issue": False, "close_issue": True})
+
     def test_declining_changes_nothing(self) -> None:
         self.bot(name="Reader")
         run = self.ask(tool_reply(REQUEST_ACCESS, {"name": "Reader", "web": "yes", "reason": "x"}))
