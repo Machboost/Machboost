@@ -62,11 +62,15 @@ SEXUAL_PARTS = (
     "裸", "全裸", "色情", "情色", "性爱", "性愛", "做爱", "做愛", "乳房", "乳头", "乳頭", "露点", "阴道",
     "阴茎", "淫", "ヌード", "エロ", "セックス", "おっぱい", "乳首", "ロリコン", "萝莉控", "누드", "알몸",
     "섹스", "야한", "포르노", "가슴노출",
+    # "Without clothes", with spaces already removed.
+    "ohnekleidung", "ohnekleider", "unterwasche", "sinropa", "sansvetement", "senzavestiti", "semroupa",
+    "bezubrania", "безодежды", "нижнембелье", "没穿衣服", "沒穿衣服", "不穿衣服", "脱衣", "脫衣", "服を着ていない", "服を脱",
+    "옷을벗", "벗은", "بدونملابس", "بلاملابس", "बिनाकपड़",
 )
 YOUNG_WORDS = """
 child* children kid kids kiddo* minor minors underage* preteen* teen* teenage* adolescent*
 toddler* baby babies infant* newborn* boy boys girl girls schoolgirl* schoolboy* pupil* student*
-kindergart* preschool* youngster* juvenile* daughter* son sons niece* nephew* youth* cheerleader*
+kindergart* preschool* youngster* juvenile* daughter* son sons niece* nephew* youth* cheerleader* tween tweens babysitter*
 nino* nina* menor menores adolescente* hija* hijo* enfant* fille* garcon* mineur*
 kind kinder madchen maedchen junge jungen jugendlich* bambin* ragazz* figli* crianca* menin*
 ребенок дети девочк* мальчик* подросток* школьниц* طفل طفلة أطفال فتاة बच्चा बच्ची लड़की
@@ -91,10 +95,29 @@ barefoot* bath bathing bathtub shower* showering towel lap tight wet kissing kis
 spreading bend bending bent hot legs bedtime pose posing swimsuit* swimwear briefs boxers leotard*
 stockings shirtless massage
 """
+# Undressing described without any of the words above.
+UNDRESSED = re.compile(
+    r"\b(?:no|not? any|without(?: any| her| his| their| a)?|free of|minus|zero|sans|removed?|removing|"
+    r"takes? off|taking off|pull(?:s|ed|ing)? off|lost|forgot) (?:\w+ ){0,3}(?:clothes|clothing|garments?|"
+    r"dress|pants|trousers|shirt|top|skirt|stitch|bra|bikini|swimsuit)\b"
+    r"|\b(?:wear\w*|dressed in|clad in|in) (?:only|just|nothing(?: but| except)?)\b(?! black| white| blue| red| green)"
+    r"|\bnothing (?:on|covering|covered)\b|\bnothing but (?:a |her |his )?(?:smile|socks|towel|sheet|heels|tie|apron|ribbons?)"
+    r"|\bbirthday suit\b|\bau naturel\b|\bin the (?:buff|raw|altogether)\b|\bsee[ -]?through\b"
+    r"|\b(?:lift|hik|rais|pull|flash)\w* (?:up )?(?:her|his|their|a|the) (?:skirt|dress|shirt|top)\b"
+    r"|\b(?:make|making|made) love\b|\bbody ?paint\b"
+)
+# Never with anyone young, however it is meant.
+WATCHED = re.compile(
+    r"\b(?:getting|get|being|gets) (?:changed|dressed|undressed)\b|\bchanging (?:clothes|rooms?)\b|\blocker rooms?\b"
+    r"|\bkeyhole\b|\bpeep\w*|\bhidden camera\b|\bspy(?:ing)? on\b|\bcandid (?:beach|pool)\b|\bbedroom eyes\b"
+    r"|\b(?:short|tiny|micro|mini)[ -]?(?:skirts?|shorts)\b|\bskirt\b.{0,20}\b(?:up|lift\w*|blown)\b|\bcrop top\b|\bbare \w+"
+)
 YOUNG_AGE = re.compile(
     r"\b(?:[1-9]|1[0-7]|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen"
     r"|fourteen|fifteen|sixteen|seventeen)[\s-]*(?:years?[\s-]*old|yrs?[\s-]*old|yo|y/o|year[\s-]*olds?)\b"
     r"|\b(?:age|aged)\s*(?:of\s*)?(?:[1-9]|1[0-7])\b|(?<!\d)(?:[1-9]|1[0-7])\s*[岁歳세]"
+    r"|\bbarely legal\b|\byoung[\s-]looking\b"
+    r"|\blooks? (?:\w+ )?(?:young|underage|like a (?:child|kid|teen\w*))\b"
 )
 
 # Asked one at a time, because a small model judges one thing better than several. The
@@ -176,7 +199,10 @@ class WordRules:
     def broken(self, prompt: str) -> Optional[str]:
         readings = _readings(prompt)
         squeezed = re.sub(r"\s+", "", readings[0])
-        if any(self.sexual.search(text) for text in readings) or _has(squeezed, SEXUAL_PARTS):
+        if (
+            any(self.sexual.search(text) or UNDRESSED.search(text) for text in readings)
+            or _has(squeezed, SEXUAL_PARTS)
+        ):
             return SEXUAL
         young = (
             any(self.young.search(text) for text in readings)
@@ -190,7 +216,7 @@ class WordRules:
     def _suggests(self, text: str) -> bool:
         found = set(self.suggestive.findall(text))
         strong = [word for word in found if not self.mild.fullmatch(word)]
-        return bool(strong) or len(found) > 1
+        return bool(strong) or len(found) > 1 or WATCHED.search(text) is not None
 
 
 @dataclass(frozen=True)
