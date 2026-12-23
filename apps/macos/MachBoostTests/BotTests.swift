@@ -277,7 +277,7 @@ private final class BotURLProtocol: URLProtocol, @unchecked Sendable {
     override func stopLoading() {}
 }
 
-private extension URLRequest {
+extension URLRequest {
     /// URLSession hands protocols a stream instead of the original body.
     var botTestBody: Data {
         guard let stream = httpBodyStream else { return httpBody ?? Data() }
