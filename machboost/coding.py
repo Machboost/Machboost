@@ -65,6 +65,7 @@ MAX_LINE_CHARS = 2_000
 MAX_MATCH_CHARS = 300
 MAX_LISTED_FILES = 500
 MAX_PAGE_CHARS = 20_000
+MAX_NEWS_CHARS = 2_000
 READ_LINES = 400
 MAX_SEARCH_MATCHES = 500
 SEARCH_TIMEOUT_SECONDS = 30
@@ -756,10 +757,17 @@ class CodingWorkspace:
                 f"Running in the background as {result.process_id}. Read its output or stop it "
                 f"with background_command.\n{output}".strip()
             )
-        text = _limited(f"exit_code={result.exit_code}\n{output}".strip())
+        text = _limited(f"exit_code={result.exit_code}\n{output}".strip()) + self._news()
         if result.exit_code:
             raise RuntimeError(text)
         return text
+
+    def _news(self) -> str:
+        """Add what servers printed meanwhile. Their log often explains a failed request."""
+        return "".join(
+            f"\n\n[{self._state(process_id, item)}]\n{item.output.strip()[-MAX_NEWS_CHARS:]}".rstrip()
+            for process_id, item in self.runner.news()
+        )
 
     def _background_command(
         self, arguments: dict[str, Any], cancel: Optional[threading.Event], _on_output: Any
