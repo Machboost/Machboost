@@ -83,6 +83,7 @@ final class AppState {
     private(set) var isRefreshing = false
     private var heartbeatTask: Task<Void, Never>?
     private var botPollingTask: Task<Void, Never>?
+    private var botBrowserTask: Task<Void, Never>?
     private var teamAPIs: [UUID: any MachBoostAPIProtocol] = [:]
     private var requestAPIs: [String: any MachBoostAPIProtocol] = [:]
     private var requestHostIDs: [String: UUID] = [:]
@@ -156,6 +157,10 @@ final class AppState {
             Self.syncCLIConnections(storedProfiles, mode: initialInferenceMode)
         }
         bots.notifier.onOpen = { [weak self] in self?.requestedBotID = $0 }
+        bots.browsers.serverPort = configuration.endpoint.port
+        bots.browsers.resolve = { [weak self] approval, approve in
+            await self?.performBotAction { try await $0.resolveBotApproval(approval, approve: approve) } ?? false
+        }
     }
 
     private static func makeBotsModel(isTesting: Bool, usesUITestAPI: Bool) -> BotsModel {
@@ -166,7 +171,8 @@ final class AppState {
         return BotsModel(
             notificationCenter: SystemBotNotificationCenter.isSupported
                 ? SystemBotNotificationCenter() : SilentBotNotificationCenter(),
-            store: UserDefaultsBotStateStore()
+            store: UserDefaultsBotStateStore(),
+            browsers: .savingSignIns()
         )
     }
 
@@ -178,6 +184,12 @@ final class AppState {
             await bots.pollInBackground(every: interval) {
                 guard let self, self.serverIsRunning else { return nil }
                 return self.api
+            }
+        }
+        botBrowserTask = Task { [weak self, bots] in
+            await bots.browsers.serve {
+                guard let self, self.serverIsRunning else { return nil }
+                return self.api as? any MachBoostBotBrowserAPI
             }
         }
     }
@@ -999,6 +1011,7 @@ final class AppState {
     func shutdown() async {
         heartbeatTask?.cancel()
         botPollingTask?.cancel()
+        botBrowserTask?.cancel()
         await daemon.shutdown(endpoint: configuration.endpoint, apiToken: apiToken)
     }
 

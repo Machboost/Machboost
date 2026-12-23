@@ -5,8 +5,10 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from .bot_browser import BrowserBridge
 from .bots import (
     BotError,
+    BotNotFound,
     BotService,
     GrantedBotTools,
     IdleInferenceGate,
@@ -25,11 +27,13 @@ def local_bot_service(
 ) -> BotService:
     """Build the service for a resident server. Nothing runs until start()."""
     store = SQLiteBotStore(path)
+    browser = BrowserBridge(store.settings)
     return BotService(
         store,
         RuntimeBotModel(runtime, store.settings, models=models, teams=teams),
-        GrantedBotTools(store, connectors),
+        GrantedBotTools(store, connectors, browser=browser),
         IdleInferenceGate(interactive_activity(runtime), store.settings),
+        browser=browser,
     )
 
 
@@ -75,6 +79,9 @@ class BotEndpoints:
             f"{BOT_PATH}/settings": self._settings,
             # Listing tools starts connector processes, so it is not a GET.
             f"{BOT_PATH}/tools": self._tools,
+            # Collecting an action hands it out, so it is not a GET either.
+            f"{BOT_PATH}/browser/next": self._next_browser_action,
+            f"{BOT_PATH}/browser/result": self._browser_result,
         }
         route = routes.get(path)
         return self._respond(path, None if route is None else lambda: route(payload))
@@ -183,6 +190,31 @@ class BotEndpoints:
     def _tools(self, _payload: dict[str, Any]) -> Response:
         return _ok("bot-tools", **self.service.available_tools())
 
+    def _next_browser_action(self, payload: dict[str, Any]) -> Response:
+        wait = payload.get("wait_seconds", 0)
+        if isinstance(wait, bool) or not isinstance(wait, (int, float)) or not wait >= 0:
+            raise ValueError("wait_seconds must be a number of at least 0")
+        return _ok(
+            "bot-browser-action",
+            **self._browser().next(
+                _text(payload, "client_id"),
+                holding=_texts(payload, "holding"),
+                held_bots=_texts(payload, "held_bots"),
+                wait_seconds=float(wait),
+            ),
+        )
+
+    def _browser_result(self, payload: dict[str, Any]) -> Response:
+        accepted = self._browser().answer(
+            _text(payload, "client_id"), _text(payload, "action_id"), payload
+        )
+        return _ok("bot-browser-result", accepted=accepted)
+
+    def _browser(self) -> BrowserBridge:
+        if self.service.browser is None:
+            raise BotNotFound("this server has no browser")
+        return self.service.browser
+
 
 def _ok(schema: str, code: int = 200, /, **values: Any) -> Response:
     return code, {"schema": f"machboost.{schema}.v1", **values}
@@ -201,3 +233,10 @@ def _text(payload: dict[str, Any], name: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"missing required field: {name}")
     return value.strip()
+
+
+def _texts(payload: dict[str, Any], name: str) -> list[str]:
+    values = payload.get(name) or []
+    if not isinstance(values, list) or not all(isinstance(value, str) for value in values):
+        raise ValueError(f"{name} must be an array of text")
+    return values

@@ -222,6 +222,10 @@ struct BotEditor: View {
                     Divider()
                     webRow
                 }
+                if draft.browser != nil {
+                    Divider()
+                    browserRow
+                }
                 ForEach(rows) { row in
                     Divider()
                     toolRow(row)
@@ -243,6 +247,10 @@ struct BotEditor: View {
                 note(risk, warning: true)
                     .accessibilityIdentifier("web-risk")
             }
+            if let risk = BotRisk.browser(draft, teammates: chosenTeammates) {
+                note(risk, warning: true)
+                    .accessibilityIdentifier("browser-risk")
+            }
             if draft.fileRoot != nil, draft.grants.contains(where: { $0.mode == "allow" }) {
                 note(
                     "Text in this folder could trick the bot into sending file contents to a tool "
@@ -251,6 +259,33 @@ struct BotEditor: View {
                 )
             }
         }
+    }
+
+    private var browserRow: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Browser")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(AppStyle.ink)
+                Text("Uses web pages beside the conversation, where you can watch and take over. Passwords and card details are always left to you.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(AppStyle.inkMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer()
+            Picker("Browser", selection: Binding(
+                get: { draft.browser ?? .off },
+                set: { draft.browser = $0 }
+            )) {
+                Text("Off").tag(BotBrowserAccess.off)
+                Text("Ask before it acts").tag(BotBrowserAccess.ask)
+                Text("Act by itself").tag(BotBrowserAccess.act)
+            }
+            .labelsHidden()
+            .frame(width: 180)
+            .accessibilityIdentifier("bot-browser")
+        }
+        .padding(14)
     }
 
     private var webRow: some View {
@@ -502,6 +537,9 @@ struct BotEditor: View {
         draft.teammates = draft.teammates ?? []
         draft.web = draft.web ?? .off
         draft.notify = draft.notify ?? true
+        guard appState.bots.overview?.settings.supportsBrowser == true else { return }
+        draft.browser = draft.browser ?? .off
+        draft.thinking = draft.thinking ?? .off
     }
 
     private func setGrant(_ grant: BotToolGrant?, for row: ToolRow) {

@@ -28,8 +28,10 @@ struct BotBrowserView: View {
                     .background(AppStyle.inset)
                     .accessibilityIdentifier("browser-problem")
             }
+            if browser.takeover != nil || browser.holder != .nobody { control }
             if browser.hasPage {
                 BotWebView(webView: browser.webView)
+                    .id(ObjectIdentifier(browser))
                     .accessibilityIdentifier("browser-page")
             } else {
                 empty
@@ -59,6 +61,32 @@ struct BotBrowserView: View {
             sharing = await browser.readPage()
         }
 #endif
+    }
+
+    /// Who has the page, and how to change that.
+    private var control: some View {
+        HStack(spacing: 8) {
+            Text(browser.takeover?.reason ?? (browser.holder == .person ? "You have control" : browser.activity ?? "\(botName) is using this page"))
+                .font(.system(size: 12))
+                .foregroundStyle(AppStyle.ink)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            if browser.takeover != nil {
+                Button("Can’t do this") { Task { await browser.declineTakeover() } }
+                Button("I’m done") { Task { await browser.finishTakeover() } }
+                    .buttonStyle(.appPrimary)
+            } else if browser.holder == .person {
+                Button("Hand back", action: browser.handBack)
+            } else {
+                Button("Take control", action: browser.takeControl)
+            }
+        }
+        .controlSize(.small)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(AppStyle.inset)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("browser-control")
     }
 
     private var toolbar: some View {
@@ -123,7 +151,7 @@ struct BotBrowserView: View {
                 Text("Browse next to \(botName)")
                     .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(AppStyle.ink)
-                Text("Enter an address above, or click a link in a reply. \(botName) sees a page only when you share it.")
+                Text("Enter an address above, or click a link in a reply. \(botName) can use this browser only if you allow it in its settings.")
                     .font(.system(size: 12))
                     .foregroundStyle(AppStyle.inkMuted)
                     .multilineTextAlignment(.center)
@@ -137,7 +165,7 @@ struct BotBrowserView: View {
 
     private var footer: some View {
         HStack(spacing: 10) {
-            Text("Private: cookies and history are not saved")
+            Text("Sign-ins stay on this Mac, in \(botName)’s browser")
                 .font(.system(size: 11))
                 .foregroundStyle(AppStyle.inkMuted)
                 .lineLimit(2)

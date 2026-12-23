@@ -209,6 +209,7 @@ struct BotSheets: ViewModifier {
                     Task {
                         if await appState.performBotAction({ try await $0.deleteBot(id: bot.id) }) {
                             deleted(bot.id)
+                            await appState.bots.browsers.remove(bot.id)
                         }
                     }
                 }
@@ -436,7 +437,7 @@ struct BotApprovalCard: View {
             HStack(alignment: .top, spacing: 12) {
                 AppIconTile(symbol: isWeb ? "globe" : "hand.raised", color: AppStyle.amber)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(isWeb ? "\(botName) wants to read a web page" : "\(botName) wants to use \(approval.call.tool)")
+                    Text(title)
                         .font(.system(size: 14, weight: .medium))
                         .foregroundStyle(AppStyle.ink)
                     Text("\(source) · expires \(BotFormat.date(approval.expiresAt))")
@@ -446,10 +447,10 @@ struct BotApprovalCard: View {
                 Spacer(minLength: 0)
             }
             VStack(alignment: .leading, spacing: 6) {
-                Text(isWeb ? "It will open exactly this address:" : "It will send exactly this:")
+                Text(isWeb ? "It will open exactly this address:" : request == nil ? "It will send exactly this:" : "Exactly this:")
                     .font(.system(size: 12))
                     .foregroundStyle(AppStyle.inkMuted)
-                Text(verbatim: address.map(BotFormat.visible) ?? BotFormat.arguments(approval.call.arguments))
+                Text(verbatim: covered)
                     .font(.system(size: 12, design: .monospaced))
                     .foregroundStyle(AppStyle.ink)
                     .textSelection(.enabled)
@@ -471,9 +472,9 @@ struct BotApprovalCard: View {
             }
             HStack(spacing: 8) {
                 Spacer()
-                Button("Deny") { resolve(approve: false) }
+                Button(isTakeover ? "Can’t do this" : "Deny") { resolve(approve: false) }
                     .accessibilityHint("The bot continues without this call")
-                Button("Approve") { resolve(approve: true) }
+                Button(isTakeover ? "I’m done" : "Approve") { resolve(approve: true) }
                     .buttonStyle(AppButtonStyle(kind: warning == nil ? .primary : .secondary))
                     .accessibilityHint("Allows this one call")
             }
@@ -486,7 +487,20 @@ struct BotApprovalCard: View {
 
     private var isWeb: Bool { BotFormat.isWebPage(approval.call) }
     private var address: String? { BotFormat.webAddress(approval.call) }
-    private var warning: String? { address.flatMap(BotRisk.address) }
+    private var warning: String? { request?.warning ?? address.flatMap(BotRisk.address) }
+    private var request: BotBrowserRequest? { BotBrowserRequest(approval.call) }
+    private var isTakeover: Bool { BotBrowserTakeover(approval) != nil }
+
+    private var title: String {
+        if isWeb { return "\(botName) wants to read a web page" }
+        return "\(botName) wants to \(request?.action ?? "use \(approval.call.tool)")"
+    }
+
+    private var covered: String {
+        if let address { return BotFormat.visible(address) }
+        return request?.details.map { "\($0.label): \($0.text)" }.joined(separator: "\n")
+            ?? BotFormat.arguments(approval.call.arguments)
+    }
 
     private var botName: String {
         appState.bots.bot(id: approval.call.botID)?.name ?? "A bot"
@@ -494,6 +508,7 @@ struct BotApprovalCard: View {
 
     private var source: String {
         if isWeb { return "Public web" }
+        if BotBrowserRequest.isBuiltIn(approval.call) { return "Browser" }
         return appState.mcpServers.first { $0.id == approval.call.serverID }?.name ?? "Connector"
     }
 

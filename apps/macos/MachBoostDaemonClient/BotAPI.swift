@@ -133,7 +133,7 @@ extension MachBoostAPI: MachBoostBotAPI {
         try await get("/api/bots/events?after=\(id)&limit=\(limit)")
     }
 
-    private func post<Response: Decodable>(
+    func post<Response: Decodable>(
         _ path: String,
         body: some Encodable
     ) async throws -> Response {
