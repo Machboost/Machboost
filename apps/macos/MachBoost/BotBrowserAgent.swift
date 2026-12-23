@@ -32,22 +32,14 @@ struct BotBrowserTakeover: Identifiable, Equatable {
 @MainActor
 @Observable
 final class BotBrowsers {
-    private static let pollSeconds = 15.0
-    private static let reportAttempts = 4
-
     private(set) var browsers: [String: BotBrowser] = [:]
-    /// Older servers have no browser for bots.
-    private(set) var isSupported = true
     /// Answers a take-over request. Returns whether the server accepted it.
     @ObservationIgnored var resolve: (BotApproval, Bool) async -> Bool = { _, _ in false }
     /// The port of MachBoost's own server, which pages must never reach.
     @ObservationIgnored var serverPort: Int?
     @ObservationIgnored private let makeStore: (String) -> WKWebsiteDataStore
-    @ObservationIgnored private let clientID = UUID().uuidString
     @ObservationIgnored private var bots: Set<String> = []
-    @ObservationIgnored private var working: Set<String> = []
-    @ObservationIgnored private var finished: [String: BotBrowserOutcome] = [:]
-    @ObservationIgnored private var poll: Task<BotBrowserAssignment, Error>?
+    @ObservationIgnored private let loop = BotActionLoop<BotBrowserAction, BotBrowserPage>()
 
     /// Without a store of its own, a browser keeps nothing after the app quits.
     init(makeStore: @escaping (String) -> WKWebsiteDataStore = { _ in .nonPersistent() }) {
@@ -63,7 +55,7 @@ final class BotBrowsers {
     func browser(for botID: String) -> BotBrowser {
         if let browser = browsers[botID] { return browser }
         let browser = BotBrowser(dataStore: makeStore(botID), serverPort: serverPort)
-        browser.controlChanged = { [weak self] in self?.poll?.cancel() }
+        browser.controlChanged = { [weak self] in self?.loop.controlChanged() }
         browser.answerTakeover = { [weak self] in await self?.resolve($0, $1) ?? false }
         browsers[botID] = browser
         return browser
@@ -108,64 +100,12 @@ final class BotBrowsers {
 
     /// Carries out what bots ask for until the surrounding task ends.
     func serve(api: @MainActor () -> (any MachBoostBotBrowserAPI)?) async {
-        while !Task.isCancelled {
-            guard let api = api(), !(bots.isEmpty && working.isEmpty) else {
-                try? await Task.sleep(for: .seconds(1))
-                continue
-            }
-            let request = BotBrowserPoll(
-                clientID: clientID,
-                holding: working.sorted(),
-                heldBots: browsers.filter { $0.value.holder == .person }.map(\.key).sorted(),
-                waitSeconds: Self.pollSeconds
-            )
-            let poll = Task { try await api.nextBotBrowserAction(request) }
-            self.poll = poll
-            do {
-                let assignment = try await withTaskCancellationHandler {
-                    try await poll.value
-                } onCancel: {
-                    poll.cancel()
-                }
-                isSupported = true
-                if let action = assignment.action { begin(action, using: api) }
-                if !assignment.active { try? await Task.sleep(for: .seconds(3)) }
-            } catch let error as MachBoostAPIError {
-                guard case .server(status: 404, message: _, code: _) = error else {
-                    try? await Task.sleep(for: .seconds(2))
-                    continue
-                }
-                isSupported = false
-                try? await Task.sleep(for: .seconds(30))
-            } catch {
-                // Cancelled when control changes, so that the server hears about it now.
-                if !poll.isCancelled { try? await Task.sleep(for: .seconds(2)) }
-            }
-        }
-        poll?.cancel()
-    }
-
-    private func begin(_ action: BotBrowserAction, using api: any MachBoostBotBrowserAPI) {
-        guard working.insert(action.id).inserted else { return }
-        let browser = browser(for: action.botID)
-        Task {
-            // Sent twice only if the first answer was lost, so it is never done twice.
-            let outcome: BotBrowserOutcome
-            if let known = finished[action.id] {
-                outcome = known
-            } else {
-                outcome = await browser.perform(action)
-            }
-            // The owner stepped in first, so the same action comes back later.
-            if outcome.status != .held { finished[action.id] = outcome }
-            let report = BotBrowserReport(clientID: clientID, actionID: action.id, outcome: outcome)
-            for attempt in 1 ... Self.reportAttempts {
-                if (try? await api.reportBotBrowserAction(report)) != nil { break }
-                try? await Task.sleep(for: .seconds(attempt))
-            }
-            working.remove(action.id)
-            if finished.count > 200 { finished = finished.filter { working.contains($0.key) } }
-        }
+        await loop.serve(
+            source: { api().map { api in .init(next: api.nextBotBrowserAction, report: api.reportBotBrowserAction) } },
+            isNeeded: { !self.bots.isEmpty },
+            heldBots: { self.browsers.filter { $0.value.holder == .person }.map(\.key) },
+            perform: { await self.browser(for: $0.botID).perform($0) }
+        )
     }
 
     /// The same bot always gets the same store.
@@ -336,11 +276,19 @@ extension BotBrowser {
     }
 }
 
+/// Something a bot asks to do, as its approval shows it.
+protocol BotActionRequest {
+    /// Follows "Shopper wants to".
+    var action: String { get }
+    var details: [BotBrowserRequest.Detail] { get }
+    var warning: String? { get }
+}
+
 /// What a bot wants to do in the browser, in words for its owner.
 ///
 /// Everything an approval covers is in `details`, in full and with invisible
 /// characters spelled out.
-struct BotBrowserRequest: Equatable {
+struct BotBrowserRequest: BotActionRequest, Equatable {
     struct Detail: Equatable, Identifiable {
         let id: Int
         let label: String
