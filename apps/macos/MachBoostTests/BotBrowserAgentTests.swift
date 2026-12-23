@@ -69,6 +69,18 @@ final class BotBrowserAgentTests: XCTestCase {
         XCTAssertTrue(outcome.page?.text.contains("pressed inside") == true, outcome.page?.text ?? "")
     }
 
+    func testAPageThatDrawsItselfLateIsWaitedFor() async throws {
+        let page = try await open("/late")
+        XCTAssertTrue(page.text.contains("Drawn at last"), page.text)
+    }
+
+    /// Sites refuse a browser that does not say which one it is.
+    func testTheBrowserIntroducesItself() async throws {
+        _ = try await open("/late")
+        let agent = try await browser.webView.evaluateJavaScript("navigator.userAgent") as? String
+        XCTAssertNotNil(agent?.firstMatch(of: /Version\/[\d.]+ Safari\/[\d.]+ MachBoost\/[\d.]+$/), agent ?? "")
+    }
+
     func testLongPagesComeInParts() async throws {
         let first = try await open("/long")
 
@@ -391,6 +403,11 @@ final class BotBrowserAgentTests: XCTestCase {
     }
 
     private static let pages: [String: String] = [
+        "/late": """
+        <title>Late</title><script>
+        setTimeout(() => { document.body.innerHTML = "<h1>Drawn at last</h1>"; }, 2500);
+        </script><body></body>
+        """,
         "/form": """
         <title>Shop</title><h1>Order a kettle</h1>
         <p style="display:none">display none</p><p style="width:0;height:0;overflow:hidden">zero size</p>
