@@ -809,6 +809,35 @@ class SecretFileTests(BotTestCase):
         self.assertEqual(found, {".env.example", "notes.md"})
 
 
+class DocumentToolTests(BotTestCase):
+    def test_a_bot_reads_and_searches_documents_in_its_folder(self) -> None:
+        folder = self.root / "work"
+        folder.mkdir()
+        (folder / "rent.html").write_text("<h1>Rent</h1><p>The rent is 950 euros</p>")
+        (folder / "broken.docx").write_text("no")
+        (folder / "notes.txt").write_text("the rent is due")
+        (self.root / "outside.html").write_text("<p>rent elsewhere</p>")
+        (folder / "link.html").symlink_to(self.root / "outside.html")
+        bot = self.bot(file_root=str(folder))
+
+        def use(tool: str, **arguments):
+            call = {"id": "1", "function": {"name": tool, "arguments": arguments}}
+            return self.tools.execute(bot, call, threading.Event())
+
+        self.assertIn("The rent is 950 euros", use("read_file", path="rent.html", page="1").content)
+        broken = use("read_file", path="broken.docx")
+        self.assertEqual(broken.status, "error")
+        self.assertIn("broken.docx is damaged", broken.content)
+        for path in ("link.html", "../outside.html", str(self.root / "outside.html")):
+            with self.subTest(path=path):
+                self.assertNotIn("elsewhere", use("read_file", path=path).content)
+        found = use("search_files", query="rent").content
+        self.assertIn("rent.html:3 [Section 1] The rent is 950 euros", found)
+        self.assertIn("notes.txt:1:the rent is due", found)
+        self.assertIn("[not searched: broken.docx is damaged", found)
+        self.assertNotIn("elsewhere", found)
+
+
 class BudgetTests(BotTestCase):
     def exceeded(self, budget: dict, replies: list, limit: str):
         bot = self.bot(budget=budget, grants=[self.grant()])
