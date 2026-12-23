@@ -298,13 +298,27 @@ def tasks() -> list[Task]:
                     """),
             },
             _text("""
-                import json, socket, sys
-                import checks
-                body = json.dumps(checks.status())
-                assert json.loads(open("result.txt").read())["status"] == "ok"
-                assert json.loads(body)["checked"] == "2026-01-05"
+                import json, socket, subprocess, sys, time, urllib.request
+                port = sys.argv[1]
                 with socket.socket() as probe:
-                    assert probe.connect_ex(("127.0.0.1", int(sys.argv[1]))), "server still runs"
+                    assert probe.connect_ex(("127.0.0.1", int(port))), "server still runs"
+                assert json.loads(open("result.txt").read())["checked"] == "2026-01-05"
+                # It may be fixed in either file, so what counts is what the server answers.
+                server = subprocess.Popen([sys.executable, "server.py", port])
+                try:
+                    for attempt in range(50):
+                        try:
+                            with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=5) as reply:
+                                body = json.load(reply)
+                            break
+                        except ConnectionError:
+                            time.sleep(0.1)
+                        except urllib.error.URLError as error:
+                            assert isinstance(error.reason, ConnectionError), error
+                            time.sleep(0.1)
+                    assert body == {"status": "ok", "checked": "2026-01-05"}, body
+                finally:
+                    server.kill()
                 """),
             needs_port=True,
         ),
