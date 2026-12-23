@@ -43,7 +43,10 @@ PLAIN_VARIABLES = {
 PLAIN_PREFIXES = ("LC_",)
 # Noise that no command misses.
 UNMENTIONED = re.compile(r"^(_|PWD|OLDPWD|SHLVL|HOME|TMPDIR|SSH_AUTH_SOCK|__CF.*|XPC_.*|TERM_.*|MACHBOOST_.*)$")
-GIT_KEYS = "^(user\\.(name|email)|init\\.defaultbranch|core\\.(autocrlf|eol|ignorecase|quotepath)|pull\\.|push\\.default|merge\\.conflictstyle)"
+GIT_KEYS = (
+    r"^(user\.(name|email)|init\.defaultbranch|core\.(autocrlf|eol|ignorecase|quotepath)"
+    r"|pull\.|push\.default|merge\.conflictstyle)"
+)
 
 
 @lru_cache(maxsize=4)
