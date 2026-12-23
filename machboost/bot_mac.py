@@ -472,7 +472,8 @@ class MacTools:
         if name == MENU and result.message and result.status == "done":
             # Models take the numbers in the window for those of a menu they have just read.
             path = json.dumps([*checked.action["path"], "…"], ensure_ascii=False)
-            lines = [*lines[1:], lines[0], f"Nothing was chosen yet. Menu items have no numbers: call {MENU} with {path}."]
+            hint = f"Nothing was chosen yet. Menu items have no numbers: call {MENU} with {path}."
+            lines = [*lines[1:], lines[0], hint]
         return ToolResult("\n".join(lines) or "Done.", result.status, result.held_seconds)
 
 
