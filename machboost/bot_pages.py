@@ -389,6 +389,31 @@ PAGE_TOOL = function_tool(
 )
 
 
+def _offering_pages(tool: dict[str, Any], listed: str) -> dict[str, Any]:
+    """Name the pages there are where the model decides between new and changed."""
+    function = tool["function"]
+    parameters = function["parameters"]
+    page_id = {
+        **_PAGE_ID,
+        "description": "To change or add to a page you already made, send the whole new "
+        f"version with its id here. Leave out only for a new page. {listed}",
+    }
+    return {
+        **tool,
+        "function": {
+            **function,
+            "parameters": {
+                **parameters,
+                "properties": {"page_id": page_id, **{
+                    key: value
+                    for key, value in parameters["properties"].items()
+                    if key != "page_id"
+                }},
+            },
+        },
+    }
+
+
 class PageTools:
     """The tools a bot uses to show pages. They reach nothing but the page itself."""
 
@@ -406,22 +431,23 @@ class PageTools:
     def definitions(self, bot: BotConfig, run: BotRun) -> list[dict[str, Any]]:
         if not bot.pages:
             return []
-        tools = [DASHBOARD_TOOL, PAGE_TOOL]
-        if made := self.pages.list(bot.id)[:10]:
-            listed = "\n".join(f"- {page.id}: {page.title}" for page in made)
-            tools.append(
-                function_tool(
-                    OPEN_PAGE,
-                    "Read a page you made earlier, before changing it. To change it, send the "
-                    f"whole new version with its page_id. Your pages:\n{listed}",
-                    {
-                        "type": "object",
-                        "properties": {"page_id": _TEXT},
-                        "required": ["page_id"],
-                    },
-                )
-            )
-        return tools
+        made = self.pages.list(bot.id)[:10]
+        if not made:
+            return [DASHBOARD_TOOL, PAGE_TOOL]
+        listed = "; ".join(f"{page.id} is {page.title!r}" for page in made)
+        tools = [_offering_pages(tool, listed) for tool in (DASHBOARD_TOOL, PAGE_TOOL)]
+        return [
+            *tools,
+            function_tool(
+                OPEN_PAGE,
+                "Read a page you made earlier, before you change it.",
+                {
+                    "type": "object",
+                    "properties": {"page_id": _TEXT},
+                    "required": ["page_id"],
+                },
+            ),
+        ]
 
     def check(self, bot: BotConfig, run: BotRun, call: dict[str, Any]) -> Optional[ToolCheck]:
         name, arguments = call_parts(call)
