@@ -696,6 +696,21 @@ class CodingWorkspaceTests(unittest.TestCase):
         self.assertIn("src/app.py", prepared.title)
         self.assertIn("missing required argument: path", unclear.error)
 
+    def test_refusing_to_replace_an_unread_file_shows_it_unless_it_is_secret(self):
+        workspace = CodingWorkspace(self.root, permission_mode="bypass")
+        (self.root / ".env").write_text("TOKEN=abc\n")
+        write = {"path": "src/app.py", "content": "def greet():\n    return 'hi'\n"}
+
+        refused = workspace.execute(call("write_file", write))
+        secret = workspace.execute(call("write_file", {"path": ".env", "content": "TOKEN=x\n"}))
+        after = workspace.execute(call("write_file", write, "call_2"))
+
+        self.assertEqual(refused.status, "error")
+        self.assertIn("     2      return 'hello'", refused.content)
+        self.assertEqual(secret.status, "error")
+        self.assertNotIn("abc", secret.content)
+        self.assertEqual(after.status, "done")
+
     def test_an_edit_shows_its_result_and_is_recognized_when_repeated(self):
         workspace = CodingWorkspace(self.root, permission_mode="bypass")
         edit = {"path": "src/app.py", "old_text": "return 'hello'", "new_text": "return 'hi'"}
