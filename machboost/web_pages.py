@@ -59,7 +59,7 @@ class PublicPageReader:
         }
         try:
             result = subprocess.run(
-                [sys.executable, "-I", str(Path(__file__).with_name("html_text.py"))],
+                [sys.executable, "-I", "-B", str(Path(__file__).with_name("html_text.py"))],
                 input=json.dumps(request).encode("ascii") + b"\n" + page.data,
                 capture_output=True,
                 timeout=limits.seconds,
