@@ -411,7 +411,7 @@ class HostileFileTests(DocumentCase):
                 self.assertIn("too much memory", self.refusal("a.html", "x", memory_bytes=100_000_000))
 
     def test_only_plain_files_are_opened(self) -> None:
-        pipe = self.root / "a.pdf"
+        pipe = self.root / "a.html"
         os.mkfifo(pipe)
         with self.assertRaisesRegex(DocumentError, "is not a file"):
             IsolatedDocumentReader(DocumentLimits()).read(pipe)
