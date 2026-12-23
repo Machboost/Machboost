@@ -128,6 +128,22 @@ from .request_inputs import (
     request_messages,
 )
 from .residency import MemoryAwareResidency, PendingLoad, Resident, ResidencyPolicy
+from .speech import (
+    AUDIO_BACKEND,
+    AUDIO_PATHS,
+    MAX_FORM_BYTES,
+    SPEECH_PATH,
+    SYSTEM_VOICE_MODEL,
+    TRANSCRIPTIONS_PATH,
+    AudioDecoder,
+    SpeechRequest,
+    SpeechSynthesizer,
+    SystemAudioDecoder,
+    SystemVoice,
+    TranscriptionRequest,
+    parse_form,
+    require_downloaded,
+)
 from .scheduler import EVICTED_REASON, ReplicaPool, RequestAdmissionError
 from .tool_calls import ToolAwareTextStream, extract_tool_calls
 from .team import (
@@ -170,7 +186,7 @@ TEAM_INFERENCE_PATHS = {
     "/v1/messages/count_tokens",
     "/v1/responses",
     "/v1/responses/compact",
-}
+} | AUDIO_PATHS
 
 MODEL_EXECUTION_PATHS = (
     TEAM_INFERENCE_PATHS - {"/api/mcp/search", "/api/mcp/call"}
@@ -581,6 +597,8 @@ class LoadedModel:
                 "reasoning",
                 "tools",
             ]
+        elif self.config.backend == AUDIO_BACKEND:
+            result["capabilities"] = ["transcription"]
         else:
             result["capabilities"] = (
                 ["vision", "chat"]
@@ -1483,6 +1501,27 @@ class RuntimeManager:
             "scheduler": scheduler_result(lease, entry.config.replicas),
         }
 
+    @retry_when_evicted
+    def transcribe(
+        self,
+        model: str,
+        samples: bytes,
+        *,
+        tenant_key: Optional[str] = None,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> str:
+        entry, _ = self.get_or_load(
+            model, options={"backend": AUDIO_BACKEND}, cancel_event=cancel_event
+        )
+        with entry.scheduler.slot(tenant_key=tenant_key, cancel_event=cancel_event) as lease:
+            text = lease.resource.transcribe(
+                samples, check=lambda: check_cancelled(cancel_event)
+            )
+            with entry.lock:
+                entry.requests += 1
+                entry.last_used_at = self.clock()
+        return text
+
     def pull(
         self,
         model: str,
@@ -1805,6 +1844,14 @@ def load_accelerator(
             lazy=config.lazy,
             vision_cache_size=config.vision_cache_size,
             max_batch=max_batch,
+        )
+    if config.backend == AUDIO_BACKEND:
+        from .adapters.mlx_audio import MLXAudioTranscriber
+
+        return ThreadBoundAccelerator(
+            lambda audio: MLXAudioTranscriber.from_pretrained(require_downloaded(audio.model)),
+            config,
+            worker_name="machboost-audio",
         )
     if config.backend == "dflash":
         from .adapters.dflash import DFlashAccelerator
@@ -2157,6 +2204,8 @@ class MachBoostHTTPServer(ThreadingHTTPServer):
         disconnects: Optional[DisconnectWatcher] = None,
         pool: Any = None,
         bot_service: Optional[BotService] = None,
+        audio_decoder: Optional[AudioDecoder] = None,
+        voice: Optional[SpeechSynthesizer] = None,
     ) -> None:
         self.request_guard = request_guard or AllowlistRequestGuard.from_environment()
         self.limits = limits or HTTPLimits.from_environment()
@@ -2187,6 +2236,8 @@ class MachBoostHTTPServer(ThreadingHTTPServer):
         self.connections = ConnectionLimiter(usable_connections(self.limits.max_connections))
         super().__init__(server_address, MachBoostRequestHandler)
         self.disconnects = disconnects or PollingDisconnectWatcher(self.limits)
+        self.audio_decoder = audio_decoder or SystemAudioDecoder()
+        self.voice = voice or SystemVoice()
         self.pool = pool
         if pool is not None:
             pool.attach(self)
@@ -3140,6 +3191,9 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
         if not self.authorize():
             return
         try:
+            if path == TRANSCRIPTIONS_PATH:
+                self.handle_transcription()
+                return
             payload = self.read_json()
             if self.pool is not None and self.pool.handle_post(self, path, payload):
                 return
@@ -3705,6 +3759,9 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
             if path == "/v1/completions":
                 self.handle_openai_completion(payload)
                 return
+            if path == SPEECH_PATH:
+                self.handle_speech(payload)
+                return
             self.send_error_json(404, f"unknown endpoint: {path}")
         except (BrokenPipeError, ConnectionResetError):
             return
@@ -4155,6 +4212,46 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
             )
             return
         self.send_json({"model": model, **result})
+
+    def handle_transcription(self) -> None:
+        """Audio stays on this server: it is not pooled, traced, or kept."""
+        form = parse_form(self.read_body(MAX_FORM_BYTES), self.headers.get("Content-Type", ""))
+        request = TranscriptionRequest.from_form(form)
+
+        def transcribe(cancel_event: threading.Event) -> str:
+            require_downloaded(request.model)
+            samples = self.server.audio_decoder.decode(request.audio)  # type: ignore[attr-defined]
+            return self.runtime.transcribe(
+                request.model,
+                samples,
+                tenant_key=self.principal.id,
+                cancel_event=cancel_event,
+            )
+
+        text = self.run_traced_operation(
+            request_identifier({}, "transcribe"),
+            "transcribe",
+            request.model,
+            transcribe,
+            input_data=None,
+        )
+        if request.response_format == "text":
+            self.send_bytes(text.encode("utf-8"), "text/plain; charset=utf-8")
+        else:
+            self.send_json({"text": text})
+
+    def handle_speech(self, payload: dict[str, Any]) -> None:
+        request = SpeechRequest.from_payload(payload)
+        audio = self.run_traced_operation(
+            request_identifier({}, "speech"),
+            "speech",
+            SYSTEM_VOICE_MODEL,
+            lambda _cancel_event: self.server.voice.synthesize(  # type: ignore[attr-defined]
+                request.text, voice=request.voice, speed=request.speed, kind=request.kind
+            ),
+            input_data=None,
+        )
+        self.send_bytes(audio, request.kind.content_type)
 
     def handle_ollama_generate(self, payload: dict[str, Any]) -> None:
         model = required_string(payload, "model")
@@ -5810,11 +5907,21 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
     def read_json(self) -> dict[str, Any]:
         from .http_body import MAX_BODY_BYTES, decode_body
 
+        body = self.read_body(MAX_BODY_BYTES)
+        if not body:
+            return {}
+        raw = decode_body(body, self.headers.get("Content-Encoding", ""))
+        value = json.loads(raw.decode("utf-8"))
+        if not isinstance(value, dict):
+            raise ValueError("request body must be a JSON object")
+        return value
+
+    def read_body(self, limit: int) -> bytes:
         length = int(self.headers.get("Content-Length", "0"))
-        if length < 0 or length > MAX_BODY_BYTES:
+        if length < 0 or length > limit:
             raise ValueError("request body exceeds permitted size")
         if length <= 0:
-            return {}
+            return b""
         try:
             body = self.rfile.read(length)
         except TimeoutError as exc:
@@ -5822,11 +5929,7 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
             raise ConnectionResetError("request body timed out") from exc
         if len(body) < length:
             raise ConnectionResetError("client closed before sending the request body")
-        raw = decode_body(body, self.headers.get("Content-Encoding", ""))
-        value = json.loads(raw.decode("utf-8"))
-        if not isinstance(value, dict):
-            raise ValueError("request body must be a JSON object")
-        return value
+        return body
 
     def send_json(
         self,
@@ -5845,6 +5948,15 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
+
+    def send_bytes(self, body: bytes, content_type: str) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(body)
 
     def send_html(self, document: str, headers: dict[str, str]) -> None:
         body = document.encode("utf-8")
