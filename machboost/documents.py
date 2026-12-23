@@ -198,7 +198,7 @@ class IsolatedDocumentReader:
         with self._preparing:
             recognition_home().mkdir(parents=True, exist_ok=True)
             self._result(
-                "Text recognition", {"prepare": True, "packages": pdf_packages()}, subprocess.DEVNULL, cancel,
+                "The first scanned page", {"prepare": True, "packages": pdf_packages()}, subprocess.DEVNULL, cancel,
                 command=[os.path.realpath(sys.executable)], seconds=self.limits.prepare_seconds,
             )
 
@@ -231,11 +231,18 @@ class IsolatedDocumentReader:
             raise _RecognitionUnprepared(path.name)
         if "error" in result:
             raise DocumentError(f"{path.name} {result['error']}.")
-        return _document(result)
+        try:
+            return _document(result)
+        except (KeyError, TypeError, ValueError) as exc:
+            # The worker handled a hostile file, so its answer is not trusted either.
+            raise DocumentError(f"{path.name} could not be read; it may be damaged.") from exc
 
     def _open(self, path: Path) -> Any:
         # Opening a pipe would wait for its writer.
-        file = open(path, "rb", opener=lambda name, flags: os.open(name, flags | os.O_NONBLOCK))
+        try:
+            file = open(path, "rb", opener=lambda name, flags: os.open(name, flags | os.O_NONBLOCK))
+        except OSError as exc:
+            raise DocumentError(f"{path.name} could not be opened: {exc.strerror}.") from exc
         status = os.fstat(file.fileno())
         problem = None
         if not stat.S_ISREG(status.st_mode):
