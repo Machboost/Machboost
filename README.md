@@ -1302,6 +1302,34 @@ for chunk in client.chat(
     print(chunk.get("message", {}).get("content", ""), end="", flush=True)
 ```
 
+### Voice
+
+In the app, click the microphone in a message box and talk, or hold it while you
+talk. Words appear as you speak, and a pause ends them. You can change them before
+you send, or have them sent right away. MachBoost can also read replies aloud; any key,
+or talking, stops it. Both are in Settings under Voice.
+
+The app uses the speech recognition and voices of macOS, on the Mac itself. Audio is
+never kept or sent anywhere. The microphone is open only while you talk. Spoken words
+are a message like any other, so they cannot approve a request: that takes a click.
+If macOS does not have your language yet, MachBoost offers to get it from Apple.
+
+The server has the two OpenAI speech routes. Recordings are turned into text by
+[Parakeet TDT 0.6B v3](https://huggingface.co/mlx-community/parakeet-tdt-0.6b-v3)
+(NVIDIA, CC BY 4.0, 2.5 GB), which you download once and which unloads when idle:
+
+```bash
+machboost pull mlx-community/parakeet-tdt-0.6b-v3
+curl http://127.0.0.1:11435/v1/audio/transcriptions -F model=whisper-1 -F file=@note.m4a
+curl http://127.0.0.1:11435/v1/audio/speech -H 'Content-Type: application/json' \
+  -d '{"model": "tts-1", "voice": "alloy", "input": "Hello there."}' -o hello.wav
+```
+
+| Route | Accepts | Limits |
+| --- | --- | --- |
+| `/v1/audio/transcriptions` | WAV, MP3, M4A, AAC, FLAC, Ogg, or Opus; `response_format` `json` or `text` | 25 MB and 30 minutes |
+| `/v1/audio/speech` | `input`, `speed`, `response_format` `wav`, `aac`, `m4a`, or `flac` (`wav` by default), and `voice`: a voice from `say -v '?'`, or an OpenAI name for the voice of this Mac | 4096 characters |
+
 ## When It Helps
 
 MachBoost is designed for workloads where the model is likely to continue with text already present nearby:
