@@ -374,7 +374,7 @@ class CodingWorkspace:
     def _list_files(self, arguments: dict[str, Any], _cancel: Any, _on_output: Any) -> str:
         base = self._path(arguments.get("path") or ".", must_exist=True)
         if not base.is_dir():
-            raise ValueError(f"not a directory: {self._relative(base)}")
+            return self._relative(base)
         pattern = str(arguments.get("pattern") or "").strip()
         wanted = re.compile(glob_expression(pattern), re.IGNORECASE) if pattern else None
         depth = None if wanted else max(1, min(8, int(arguments.get("depth") or 3)))
