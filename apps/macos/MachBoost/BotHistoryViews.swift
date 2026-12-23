@@ -189,6 +189,9 @@ struct BotAboutView: View {
             Divider()
             fact("Model", bot.model)
             fact("Folder", bot.fileRoot.map { "\($0) (read only)" } ?? "No file access")
+            if let browser = bot.browser {
+                fact("Browser", browser == .off ? "Off" : browser == .ask ? "Asks before it acts" : "Acts by itself")
+            }
             if let web = bot.web { fact("Web", BotFormat.web(web)) }
             fact("Tools", tools)
             if bot.teammates != nil { fact("Teammates", teammates) }
