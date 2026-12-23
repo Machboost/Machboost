@@ -39,6 +39,7 @@ class GenerationRow:
     peak_memory: float = 0.0
     logprobs: Any = None
     finish_reason: Optional[str] = None
+    accepted_draft_tokens: int = 0
 
 
 class LanguageModelView:
@@ -112,7 +113,7 @@ def stream_text_rows(
         detokenizer = make_streaming_detokenizer(processor)
     started = clock()
     first_at = started
-    cached = count = 0
+    cached = count = guessed = 0
     token = None
 
     def row(text: str, finish_reason: Optional[str] = None) -> GenerationRow:
@@ -127,6 +128,7 @@ def stream_text_rows(
             generation_tps=count / decode,
             cached_tokens=cached,
             finish_reason=finish_reason,
+            accepted_draft_tokens=guessed,
         )
 
     for event in engine.stream(request, cancel_event=cancel_event):
@@ -135,6 +137,7 @@ def stream_text_rows(
             cached = event.cached_prompt_tokens
         token = event.token
         count += 1
+        guessed += event.guessed
         if token in stops:
             detokenizer.finalize()
             yield row(detokenizer.last_segment, "stop")

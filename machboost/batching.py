@@ -17,6 +17,12 @@ import time
 from typing import Any, Callable, Iterable, Optional, Protocol, Sequence
 
 from machboost.accelerator import Accelerator, DraftSettings
+from machboost.drafting import (
+    DraftModel,
+    GuessPlanner,
+    SoloDrafting,
+    measure_round_seconds,
+)
 
 
 DEFAULT_MAX_BATCH = 16
@@ -41,6 +47,8 @@ SELF_CHECK_QUESTIONS = (
 )
 SELF_CHECK_TOKENS = 4
 SELF_CHECK_MAX_DRIFT = 0.4
+SPEED_CHECK_QUESTION = "Write a Python function that reverses a string, with a docstring."
+SPEED_CHECK_TOKENS = 512
 
 
 class PrefillPacer:
@@ -138,6 +146,7 @@ class BatchToken:
     token: int
     finish_reason: Optional[str] = None
     cached_prompt_tokens: int = 0
+    guessed: bool = False
 
 
 class BatchBackend(Protocol):
@@ -240,6 +249,7 @@ class BatchEngine:
                 submission.cancelled.set()
 
     def snapshot(self) -> dict[str, Any]:
+        drafting = getattr(self.backend, "drafting_info", None)
         return {
             "enabled": self.backend is not None,
             "disabled_reason": self.disabled_reason,
@@ -249,6 +259,7 @@ class BatchEngine:
             "peak_batch": self._peak,
             "decode_steps": self._steps,
             "decoded_tokens": self._decoded,
+            "drafting": drafting() if callable(drafting) else None,
         }
 
     def close(self) -> None:
@@ -388,6 +399,9 @@ class MLXBatchBackend:
         self._trimmable = self._cache_module.can_trim_prompt_cache(probe) and not any(
             getattr(layer, "max_size", 0) for layer in probe
         )
+        self._drafting: Optional[SoloDrafting] = None
+        # Why guessing is off: words for people, and the error behind them.
+        self._drafting_off: Optional[tuple[str, Optional[str]]] = None
         self._batch = self._new_batch()
         self._self_check()
 
@@ -402,6 +416,43 @@ class MLXBatchBackend:
                     raise ValueError("batched output differs from single-request output")
                 if token != other:
                     break
+
+    def enable_drafting(self, load: Callable[[], DraftModel]) -> bool:
+        """Guess tokens for single requests, if that is measurably faster here."""
+        try:
+            model = load()
+            planner = GuessPlanner(self._measure_drafting(model))
+        except Exception as exc:
+            # Guessing is optional, so nothing about it may stop the model.
+            self._drafting_off = ("it could not be loaded", str(exc) or type(exc).__name__)
+            self.reset()
+            return False
+        if not planner.count():
+            self._drafting_off = ("no speed gain measured on this Mac", None)
+            return False
+        self._drafting = SoloDrafting(model, planner)
+        return True
+
+    def drafting_info(self) -> Optional[dict[str, Any]]:
+        if self._drafting is not None:
+            return {"active": True, "reason": None, **self._drafting.snapshot()}
+        if self._drafting_off is not None:
+            reason, error = self._drafting_off
+            return {"active": False, "reason": reason, "error": error}
+        return None
+
+    def _measure_drafting(self, model: DraftModel) -> list[float]:
+        prompt = self._check_prompt(SPEED_CHECK_QUESTION)
+        uid = self.insert(BatchRequest(prompt, SPEED_CHECK_TOKENS))
+        try:
+            while not self._batch.next()[1]:
+                pass
+            with self._mx.stream(self._stream):
+                return measure_round_seconds(
+                    model, self._batch._generation_batch, self._batch.next
+                )
+        finally:
+            self.remove([uid])
 
     def _check_prompt(self, text: str) -> tuple[int, ...]:
         tokenizer = self.service.tokenizer
@@ -432,14 +483,21 @@ class MLXBatchBackend:
         return list(outputs.values())
 
     def _new_batch(self) -> Any:
-        return self._generate.BatchGenerator(
+        batch = self._generate.BatchGenerator(
             self.service.model,
             completion_batch_size=self.max_batch,
             prefill_batch_size=min(8, self.max_batch),
             stream=self._stream,
         )
+        batch._generation_batch = _aligned_generation_batch(self._generate).empty(
+            self.service.model, batch.sampler
+        )
+        return batch
 
     def insert(self, request: BatchRequest) -> int:
+        if self._drafting is not None:
+            with self._mx.stream(self._stream):
+                self._drafting.rejoin()
         prompt = list(request.prompt)
         cache, rest = None, prompt
         store = self._store(request.prompt_cache)
@@ -481,6 +539,9 @@ class MLXBatchBackend:
         return uid
 
     def step(self) -> list[tuple[int, BatchToken]]:
+        drafted = self._drafted_step()
+        if drafted is not None:
+            return drafted
         prompt_responses, responses = self._paced_next()
         checkpoints = [
             response.uid
@@ -504,6 +565,38 @@ class MLXBatchBackend:
                 self._remember(uid, response.all_tokens, response.prompt_cache)
                 self._forget(uid)
         return results
+
+    def _drafted_step(self) -> Optional[list[tuple[int, BatchToken]]]:
+        # Only a reply that is already streaming, with nobody else to serve.
+        if self._drafting is None or len(self._requests) != 1 or not self._reported:
+            return None
+        ((uid, (request, _)),) = self._requests.items()
+        try:
+            with self._mx.stream(self._stream):
+                result = self._drafting.step(self._batch._generation_batch, request)
+        except Exception as exc:
+            # This reply is lost, but later ones must not fail the same way.
+            self._drafting = None
+            self._drafting_off = ("it failed during a reply", str(exc) or type(exc).__name__)
+            raise
+        if result is None:
+            return None
+        if result.finish_reason is not None:
+            self._remember(uid, result.context, result.caches)
+            self._batch.remove([uid])
+            self._forget(uid)
+        last = len(result.tokens) - 1
+        return [
+            (
+                uid,
+                BatchToken(
+                    token,
+                    result.finish_reason if index == last else None,
+                    guessed=0 < index <= result.accepted,
+                ),
+            )
+            for index, token in enumerate(result.tokens)
+        ]
 
     def _paced_next(self) -> tuple[list[Any], list[Any]]:
         batch, pacer = self._batch, self._pacer
@@ -531,6 +624,8 @@ class MLXBatchBackend:
         return result
 
     def remove(self, uids: Sequence[int]) -> None:
+        if self._drafting is not None:
+            self._drafting.drop()
         self._batch.remove(list(uids))
         for uid in uids:
             self._forget(uid)
@@ -539,6 +634,8 @@ class MLXBatchBackend:
         return not self._memory_limit or self._mx.get_active_memory() < self._memory_limit
 
     def reset(self) -> None:
+        if self._drafting is not None:
+            self._drafting.drop()
         self._batch.close()
         self._requests.clear()
         self._reported.clear()
@@ -607,12 +704,10 @@ class MLXBatchBackend:
 
     def _budget_processor(self, request: BatchRequest, prompt_length: int) -> Any:
         # Stays lazy: reading tokens back would stall every row in the batch.
-        mx, budget, calls = self._mx, request.thinking_budget, 0
+        mx, budget = self._mx, request.thinking_budget
 
         def force_end(tokens: Any, logits: Any) -> Any:
-            nonlocal calls
-            calls += 1
-            if calls <= budget.limit:
+            if tokens.shape[0] - prompt_length < budget.limit:
                 return logits
             still_open = mx.all(tokens[prompt_length:] != budget.end_token)
             forced = mx.where(
@@ -621,6 +716,18 @@ class MLXBatchBackend:
             return mx.where(still_open, forced, logits)
 
         return force_end
+
+
+def _aligned_generation_batch(generate: Any) -> Any:
+    class AlignedGenerationBatch(generate.GenerationBatch):
+        def filter(self, keep: list[int]) -> None:
+            super().filter(keep)
+            # mlx-lm keeps the empty entries of finished requests, which shifts
+            # later requests away from their own penalties and thinking budget.
+            if not any(self.logits_processors):
+                self.logits_processors = [[] for _ in keep]
+
+    return AlignedGenerationBatch
 
 
 class _BatchedService:
