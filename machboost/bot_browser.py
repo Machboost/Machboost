@@ -417,6 +417,11 @@ class BrowserBridge:
     kept on disk: after a restart an unfinished action is reported, never repeated.
     """
 
+    # What a bridge to somewhere else, such as other apps, changes.
+    place = "browser"
+    unreported = UNREPORTED
+    parse: Callable[[Any], Any] = staticmethod(BrowserPage.from_dict)
+
     def __init__(
         self, settings: Callable[[], Any], *, clock: Callable[[], float] = time.monotonic
     ) -> None:
@@ -431,6 +436,9 @@ class BrowserBridge:
         self._latest_poll = 0
         self._held: set[str] = set()
         self._closed = False
+
+    def action_seconds(self) -> float:
+        return self.settings().browser_action_seconds
 
     # The engine's side
 
@@ -483,9 +491,9 @@ class BrowserBridge:
             if (
                 cancel_event.is_set()
                 or not self._connected()
-                or now - job.delivered_at > settings.browser_action_seconds
+                or now - job.delivered_at > self.action_seconds()
             ):
-                return BrowserResult("unknown", UNREPORTED, held_seconds=held)
+                return BrowserResult("unknown", self.unreported, held_seconds=held)
             return None
         message = ""
         if cancel_event.is_set():
@@ -493,9 +501,9 @@ class BrowserBridge:
         if not self._connected():
             message = "The MachBoost app closed before this was done."
         elif held > settings.browser_hold_seconds:
-            message = "Your owner is still using the browser, so this was not done."
-        elif now - job.waiting_since > settings.browser_action_seconds:
-            message = "The browser was busy, so this was not done."
+            message = f"Your owner is still using the {self.place}, so this was not done."
+        elif now - job.waiting_since > self.action_seconds():
+            message = f"The {self.place} was busy, so this was not done."
         return BrowserResult("error", message, held_seconds=held) if message else None
 
     def forget(self, bot_id: str) -> None:
@@ -534,7 +542,7 @@ class BrowserBridge:
                     job.delivered_at, job.waiting_since = None, self.clock()
                 else:
                     # The app that had it is gone, and may have carried it out first.
-                    job.result = BrowserResult("unknown", UNREPORTED)
+                    job.result = BrowserResult("unknown", self.unreported)
             self._changed.notify_all()
             deadline = self.clock() + min(wait_seconds, self.settings().browser_poll_seconds)
             self._polls += 1
@@ -563,7 +571,7 @@ class BrowserBridge:
         status = payload.get("status")
         if status not in RESULT_STATES:
             raise ValueError(f"status must be one of: {', '.join(RESULT_STATES)}")
-        page = BrowserPage.from_dict(payload["page"]) if payload.get("page") else None
+        page = self.parse(payload["page"]) if payload.get("page") else None
         with self._changed:
             job = self._jobs.get(action_id)
             if client_id != self._client or job is None or job.result is not None:
