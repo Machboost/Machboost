@@ -2,984 +2,599 @@
 <html lang="en" data-repository="__MACHBOOST_REPOSITORY__">
   <head>
     <meta charset="utf-8" />
+    <!-- api.github.com is asked for the newest disk image, and only when someone presses Download. -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src https://api.github.com; base-uri 'none'; form-action 'none'"
+    />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>MachBoost: give your Mac a job</title>
     <meta
       name="description"
-      content="A home for local AI on your Mac. Chat, code, connect your tools, and share resident models with your team. Free community preview for Apple Silicon."
+      content="A free Mac app with bots you just talk to. They read your project, use a browser beside you, and build pages, with AI models that run on your own Mac."
     />
-    <meta name="theme-color" content="#0f2e22" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#fcfdfc" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0c1311" media="(prefers-color-scheme: dark)" />
     <meta property="og:type" content="website" />
-    <meta property="og:title" content="MachBoost | A home for your local AI." />
+    <meta property="og:site_name" content="MachBoost" />
+    <meta property="og:title" content="Give your Mac a job." />
     <meta
       property="og:description"
-      content="Your models. Your machines. A little more possibility."
-    />
-    <meta
-      property="og:image"
-      content="__MACHBOOST_SITE_URL__/assets/machboost-classical-hero.webp"
+      content="Bots you just talk to, with AI models that run on your own Mac. Free for Apple Silicon."
     />
     <meta property="og:url" content="__MACHBOOST_SITE_URL__/" />
+    <meta property="og:image" content="__MACHBOOST_SITE_URL__/assets/machboost-card.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta
+      property="og:image:alt"
+      content="MachBoost’s round green bot looking up at the words: Give your Mac a job."
+    />
     <meta name="twitter:card" content="summary_large_image" />
     <link rel="canonical" href="__MACHBOOST_SITE_URL__/" />
-    <title>MachBoost | A home for your local AI.</title>
     <link rel="icon" href="assets/machboost-mark.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="assets/machboost-icon.png" />
-    <link
-      rel="preload"
-      href="assets/machboost-classical-hero.webp"
-      as="image"
-      fetchpriority="high"
-    />
-    <link
-      rel="preload"
-      href="assets/geist-latin.woff2"
-      as="font"
-      type="font/woff2"
-      crossorigin
-    />
-    <link rel="stylesheet" href="styles.css?v=20261218-green" />
-    <script defer src="assets/lucide.min.js"></script>
-    <script defer src="app.js?v=20261218"></script>
+    <link rel="preload" href="assets/archivo-latin.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="stylesheet" href="styles.css?v=20261222" />
+    <script type="module" src="app.js?v=20261222"></script>
   </head>
-  <body>
+  <body id="top">
     <a class="skip-link" href="#main">Skip to content</a>
 
     <header class="site-header">
-      <nav class="nav" aria-label="Main navigation">
-        <a class="brand" href="#top" aria-label="MachBoost home"
-          ><img
-            src="assets/machboost-mark.svg"
-            width="24"
-            height="24"
-            alt=""
-          /><span>MachBoost</span></a
-        >
-        <div class="nav-links">
-          <a href="#how">How it works</a><a href="#features">The app</a
-          ><a href="#team">For teams</a><a href="#benchmarks">Performance</a
-          ><a href="#developers">Developers</a>
-        </div>
-        <div class="nav-actions">
-          <a
-            class="icon-button github-link"
-            href="https://github.com/Machboost/Machboost"
-            data-repository-path=""
-            aria-label="MachBoost on GitHub"
-            title="View source on GitHub"
-            ><i data-lucide="github"></i
-          ></a>
-          <a class="btn btn-cream btn-small" href="#install"
-            ><span>Get MachBoost</span
-            ><span class="btn-box"><i data-lucide="arrow-up-right"></i></span
-          ></a>
-          <button
-            class="mobile-menu icon-button"
-            type="button"
-            aria-label="Open navigation"
-            aria-expanded="false"
-            aria-controls="mobile-nav"
-          >
-            <i data-lucide="menu"></i>
-          </button>
-        </div>
+      <a class="brand" href="#top">
+        <img src="assets/machboost-mark.svg" width="26" height="26" alt="" />MachBoost
+      </a>
+      <nav class="site-nav" id="site-nav" aria-label="Main" popover>
+        <a href="#bots">Bots</a>
+        <a href="#code">Coding</a>
+        <a href="#team">Teams</a>
+        <a href="#privacy">Privacy</a>
+        <a href="#developers">Developers</a>
+        <a href="https://github.com/Machboost/Machboost" data-repository-path="">GitHub</a>
       </nav>
-      <nav
-        id="mobile-nav"
-        class="mobile-nav"
-        aria-label="Mobile navigation"
-        hidden
+      <button class="pause" type="button" data-pause hidden>
+        <span class="face coat-green" aria-hidden="true"></span><span data-pause-label>Pause bots</span>
+      </button>
+      <a
+        class="button small header-get"
+        href="https://github.com/Machboost/Machboost/releases/latest"
+        data-repository-path="/releases/latest"
+        data-download
+        >Download</a
       >
-        <a href="#how">How it works</a><a href="#features">The app</a
-        ><a href="#team">For teams</a><a href="#benchmarks">Performance</a
-        ><a href="#developers">Developers</a><a href="#install">Download</a>
-      </nav>
+      <button class="menu-button" type="button" popovertarget="site-nav">Menu</button>
     </header>
 
     <main id="main">
-      <section id="top" class="hero" aria-labelledby="hero-title">
-        <div class="hero-frame">
-          <img
-            class="hero-art"
-            src="assets/machboost-classical-hero.webp"
-            alt="Painted marble portico where a seated marble philosopher gestures to a silver laptop on a plinth while students gather to watch."
-            width="2000"
-            height="1125"
-            fetchpriority="high"
-          />
-        </div>
-        <div class="shell hero-body">
-          <div class="hero-lead">
-            <p class="tag">
-              <i data-lucide="zap"></i> Local-first AI for Apple Silicon
-            </p>
-            <h1 id="hero-title">
-              Your models.<br />Your Mac.<br /><span>Your team.</span>
-            </h1>
-          </div>
-          <div class="hero-side">
-            <p class="hero-copy">
-              A native home for local models. Chat, code in your repository,
-              connect your tools, and put one powerful Mac to work for the whole
-              team.
-            </p>
-            <div class="hero-actions">
-              <a class="btn btn-forest" href="#workflow"
-                ><span>See it work</span></a
-              ><a
-                class="btn btn-cream"
-                href="https://github.com/Machboost/Machboost/releases/latest"
-                data-repository-path="/releases/latest"
-                data-download
-                ><span>Download for Mac</span
-                ><span class="btn-box"><i data-lucide="arrow-down"></i></span
-              ></a>
-            </div>
-            <p class="hero-meta">
-              Free community preview <span>·</span> Apple Silicon
-              <span>·</span> macOS 14+
-            </p>
-          </div>
-        </div>
-      </section>
-
-      <section class="gallery" aria-label="What MachBoost brings together">
-        <ul class="arc" role="list">
-          <li class="arc-card" style="--d: 3">
-            <img
-              src="assets/machboost-classical-forge.webp"
-              alt=""
-              width="900"
-              height="1200"
-              loading="lazy"
-            />
-            <span class="card-chip"><i data-lucide="cpu"></i> Bundled MLX</span>
-          </li>
-          <li class="arc-card" style="--d: 2">
-            <img
-              src="assets/machboost-classical-scholars.webp"
-              alt=""
-              width="900"
-              height="1200"
-              loading="lazy"
-            />
-            <span class="card-chip"
-              ><i data-lucide="messages-square"></i> Chat</span
-            >
-          </li>
-          <li class="arc-card" style="--d: 1">
-            <img
-              src="assets/machboost-classical-messenger.webp"
-              alt=""
-              width="900"
-              height="1200"
-              loading="lazy"
-            />
-            <span class="card-chip"
-              ><i data-lucide="folder-code"></i> Repository tools</span
-            >
-          </li>
-          <li class="arc-card" style="--d: 0">
-            <img
-              src="assets/machboost-classical-council.webp"
-              alt=""
-              width="900"
-              height="1200"
-              loading="lazy"
-            />
-            <span class="card-chip"
-              ><i data-lucide="network"></i> Shared host</span
-            >
-          </li>
-          <li class="arc-card" style="--d: 1">
-            <img
-              src="assets/machboost-classical-observatory.webp"
-              alt=""
-              width="900"
-              height="1200"
-              loading="lazy"
-            />
-            <span class="card-chip"
-              ><i data-lucide="shapes"></i> Model library</span
-            >
-          </li>
-          <li class="arc-card" style="--d: 2">
-            <img
-              class="mirror"
-              src="assets/machboost-classical-scholars.webp"
-              alt=""
-              width="900"
-              height="1200"
-              loading="lazy"
-            />
-            <span class="card-chip"
-              ><i data-lucide="puzzle"></i> MCP extensions</span
-            >
-          </li>
-          <li class="arc-card" style="--d: 3">
-            <img
-              class="mirror"
-              src="assets/machboost-classical-forge.webp"
-              alt=""
-              width="900"
-              height="1200"
-              loading="lazy"
-            />
-            <span class="card-chip"
-              ><i data-lucide="scan-eye"></i> Vision models</span
-            >
-          </li>
-        </ul>
-        <p class="gallery-note">Works with the tools you already use</p>
-        <ul class="stack-strip" role="list">
-          <li><i data-lucide="message-square-code"></i> ChatGPT &amp; Codex</li>
-          <li><i data-lucide="message-circle"></i> Claude preview</li>
-          <li><i data-lucide="braces"></i> OpenAI API</li>
-          <li><i data-lucide="sparkles"></i> Anthropic Messages</li>
-          <li><i data-lucide="plug"></i> Ollama API</li>
-          <li><i data-lucide="box"></i> Hugging Face models</li>
-        </ul>
-      </section>
-
-      <section id="how" class="section how-section" aria-labelledby="how-title">
-        <div class="shell">
-          <div class="section-intro centered">
-            <p class="tag"><i data-lucide="zap"></i> Simple. Local. Yours.</p>
-            <h2 id="how-title">How MachBoost works</h2>
-            <p>
-              Pick a model, bring your context, and decide where inference
-              runs.
-            </p>
-          </div>
-          <ol class="steps" role="list">
-            <li class="step">
-              <span class="step-number">1</span>
-              <div class="step-card">
-                <span class="icon-square"><i data-lucide="shapes"></i></span>
-                <h3>Pick a model</h3>
-                <p>
-                  Browse compatible MLX text and MLX-VLM vision models. Check
-                  capabilities before anything downloads.
-                </p>
-                <img
-                  src="assets/machboost-classical-observatory.webp"
-                  alt=""
-                  width="900"
-                  height="1200"
-                  loading="lazy"
-                />
-                <span class="step-foot cream"
-                  ><i data-lucide="shield-check"></i> Weights stay in your
-                  Hugging Face cache</span
-                >
-              </div>
-            </li>
-            <li class="step">
-              <span class="step-number">2</span>
-              <div class="step-card">
-                <span class="icon-square"
-                  ><i data-lucide="message-square-code"></i
-                ></span>
-                <h3>Ask, attach, or code</h3>
-                <p>
-                  Stream answers, keep files close, or give a tool-capable model
-                  your repository with the permissions you choose.
-                </p>
-                <img
-                  src="assets/machboost-classical-scholars.webp"
-                  alt=""
-                  width="900"
-                  height="1200"
-                  loading="lazy"
-                />
-                <span class="step-foot cream"
-                  ><i data-lucide="hard-drive"></i> Chat history stays on your
-                  Mac</span
-                >
-              </div>
-            </li>
-            <li class="step">
-              <span class="step-number">3</span>
-              <div class="step-card">
-                <span class="icon-square"><i data-lucide="network"></i></span>
-                <h3>Share the compute</h3>
-                <p>
-                  Serve resident models from one Mac to teammates with scoped
-                  keys, or connect to a saved shared host.
-                </p>
-                <img
-                  src="assets/machboost-classical-council.webp"
-                  alt=""
-                  width="900"
-                  height="1200"
-                  loading="lazy"
-                />
-                <span class="step-foot forest"
-                  ><i data-lucide="key-round"></i> Authenticated LAN serving is
-                  opt-in</span
-                >
-              </div>
-            </li>
-          </ol>
-          <ul class="facts-bar" role="list">
-            <li>
-              <span class="fact-icon"><i data-lucide="package"></i></span>
-              <div>
-                <strong>Bundled runtime</strong
-                ><span>Python, MLX, and MLX-VLM ship inside the app.</span>
-              </div>
-            </li>
-            <li>
-              <span class="fact-icon"><i data-lucide="layers"></i></span>
-              <div>
-                <strong>Resident models</strong
-                ><span>Loaded once and kept between requests.</span>
-              </div>
-            </li>
-            <li>
-              <span class="fact-icon"><i data-lucide="eye-off"></i></span>
-              <div>
-                <strong>No telemetry upload</strong
-                ><span>No account, cloud sync, or usage reporting.</span>
-              </div>
-            </li>
-            <li>
-              <span class="fact-icon"><i data-lucide="lock"></i></span>
-              <div>
-                <strong>Localhost by default</strong
-                ><span>LAN serving only when you turn it on.</span>
-              </div>
-            </li>
-          </ul>
-        </div>
-      </section>
-
-      <section
-        id="workflow"
-        class="section workflow-section"
-        aria-labelledby="workflow-title"
-      >
-        <div class="shell">
-          <div class="section-intro centered">
-            <p class="tag"><i data-lucide="zap"></i> See it work</p>
-            <h2 id="workflow-title">From “hey” to<br />“here's the diff.”</h2>
-            <p>
-              A question, a code change, or a model for the whole team. Start
-              where you are and keep your own workflow.
-            </p>
-          </div>
-          <div
-            class="workflow-demo"
-            aria-label="Illustrative MachBoost workflow"
-          >
-            <div class="demo-bar">
-              <span
-                ><img
-                  src="assets/machboost-mark.svg"
-                  alt=""
-                  width="18"
-                  height="18"
-                />
-                MachBoost <span class="demo-divider">/</span> Fieldnotes</span
-              ><span class="example-label">Auto-playing example</span>
-            </div>
-            <div
-              class="workflow-tabs"
-              role="tablist"
-              aria-label="Explore a MachBoost workflow"
-            >
-              <button
-                id="workflow-chat"
-                role="tab"
-                aria-controls="workflow-panel"
-                aria-selected="true"
-                data-workflow="chat"
-                type="button"
-              >
-                <span class="tab-number">1</span
-                ><i data-lucide="messages-square"></i><span>Just ask</span>
-              </button>
-              <button
-                id="workflow-code"
-                role="tab"
-                aria-controls="workflow-panel"
-                aria-selected="false"
-                data-workflow="code"
-                tabindex="-1"
-                type="button"
-              >
-                <span class="tab-number">2</span
-                ><i data-lucide="folder-code"></i><span>Make a change</span>
-              </button>
-              <button
-                id="workflow-team"
-                role="tab"
-                aria-controls="workflow-panel"
-                aria-selected="false"
-                data-workflow="team"
-                tabindex="-1"
-                type="button"
-              >
-                <span class="tab-number">3</span><i data-lucide="network"></i
-                ><span>Share the compute</span>
-              </button>
-            </div>
-            <div
-              id="workflow-panel"
-              class="workflow-panel"
-              role="tabpanel"
-              aria-labelledby="workflow-chat"
-              tabindex="0"
-            >
-              <div class="demo-conversation">
-                <div class="demo-user">
-                  <span class="avatar">You</span>
-                  <p id="demo-question">
-                    What should I know before the next release?
-                  </p>
-                </div>
-                <div class="demo-answer">
-                  <img
-                    src="assets/machboost-mark.svg"
-                    width="24"
-                    height="24"
-                    alt="MachBoost"
-                  />
-                  <div>
-                    <p id="demo-answer">
-                      The release notes mention three changes: a new search
-                      endpoint, stricter input validation, and an updated client
-                      SDK.
-                    </p>
-                    <div id="demo-activity" class="demo-activity">
-                      <i data-lucide="file-text"></i
-                      ><span>Context: release-notes.md</span
-                      ><span class="demo-check"
-                        ><i data-lucide="check"></i
-                      ></span>
-                    </div>
-                  </div>
-                </div>
-                <div class="demo-input">
-                  <span id="demo-input-text">Ask a follow-up...</span
-                  ><span class="btn-box"><i data-lucide="arrow-up"></i></span>
-                </div>
-              </div>
-              <aside class="demo-explanation">
-                <span class="mini-tag" id="demo-label"
-                  >YOUR MODEL. YOUR CONTEXT.</span
-                >
-                <h3 id="demo-title">Pick up the conversation.</h3>
-                <p id="demo-description">
-                  Keep files attached across follow-ups and your model resident
-                  between requests. Your next question doesn't have to start
-                  over.
-                </p>
-                <a id="demo-link" class="text-link" href="#features"
-                  >Meet the app <i data-lucide="arrow-up-right"></i
-                ></a>
-              </aside>
-            </div>
-            <div class="demo-foot">
-              <span
-                ><span class="status-dot"></span> Illustration of the
-                workflow</span
-              ><span>Sample responses, not live inference</span>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section
-        id="features"
-        class="section features-section"
-        aria-labelledby="features-title"
-      >
-        <div class="shell">
-          <div class="section-intro centered">
-            <p class="tag"><i data-lucide="zap"></i> The app</p>
-            <h2 id="features-title">
-              Everything a local<br />AI workspace needs
-            </h2>
-            <p>
-              A native Mac app for conversations that become work. Bring your
-              files, your repository, and a model you choose.
-            </p>
-          </div>
-          <div class="feature-grid">
-            <article class="feature feature-wide">
-              <div class="feature-text">
-                <span class="icon-square"
-                  ><i data-lucide="messages-square"></i
-                ></span>
-                <h3>A little more than chat</h3>
-                <p>
-                  Streaming answers, Markdown, reasoning controls, and saved
-                  conversations. Keep text files and images close at hand.
-                </p>
-                <ul class="checks" role="list">
-                  <li><i data-lucide="check"></i> Streaming Markdown</li>
-                  <li><i data-lucide="check"></i> Attachments</li>
-                  <li><i data-lucide="check"></i> Search &amp; export</li>
-                </ul>
-              </div>
-              <figure class="feature-shot">
-                <a
-                  href="assets/machboost-coding.webp"
-                  target="_blank"
-                  rel="noopener"
-                  aria-label="Open full-size MachBoost coding app preview"
-                  ><img
-                    src="assets/machboost-coding.webp"
-                    alt="MachBoost app with Muse Glimmer, repository tool calls, a code diff, and reasoning controls. Sample workspace from a UI test, captured September 6, 2026."
-                    width="2360"
-                    height="1560"
-                    loading="lazy"
-                /></a>
-                <figcaption>
-                  App preview · sample workspace · September 2026
-                </figcaption>
-              </figure>
-            </article>
-            <article class="feature">
-              <span class="icon-square"><i data-lucide="folder-code"></i></span>
-              <h3>Context meets action</h3>
-              <p>
-                Give a compatible model repository tools. Follow its calls,
-                choose edit permissions, and inspect the changes it makes.
-              </p>
-              <ul class="checks" role="list">
-                <li><i data-lucide="check"></i> Permissions</li>
-                <li><i data-lucide="check"></i> Reviewable diffs</li>
-              </ul>
-            </article>
-            <article class="feature">
-              <span class="icon-square"><i data-lucide="puzzle"></i></span>
-              <h3>Your tools are welcome</h3>
-              <p>
-                Connect MCP servers and add custom instructions. Connector
-                secrets stay local.
-              </p>
-              <ul class="checks" role="list">
-                <li><i data-lucide="check"></i> Local &amp; remote MCP</li>
-                <li><i data-lucide="check"></i> Instructions</li>
-              </ul>
-            </article>
-            <article class="feature">
-              <span class="icon-square"><i data-lucide="scan-eye"></i></span>
-              <h3>Models, checked first</h3>
-              <p>
-                Compatible MLX and MLX-VLM models, with capabilities checked
-                before you download. Reasoning, tools, and vision depend on the
-                model.
-              </p>
-              <ul class="checks" role="list">
-                <li><i data-lucide="check"></i> Hugging Face discovery</li>
-                <li><i data-lucide="check"></i> Vision models</li>
-              </ul>
-            </article>
-          </div>
-          <div class="feature-foot">
-            <span
-              >Local chat history <span>·</span> Bundled Python + MLX
-              <span>·</span> Compatible vision models</span
-            ><a
-              class="text-link"
-              href="https://github.com/Machboost/Machboost/blob/main/apps/macos/README.md"
-              data-repository-path="/blob/main/apps/macos/README.md"
-              >Desktop guide <i data-lucide="arrow-up-right"></i
-            ></a>
-          </div>
-        </div>
-      </section>
-
-      <section
-        id="team"
-        class="section team-section"
-        aria-labelledby="team-title"
-      >
-        <div class="shell team-layout">
-          <figure class="team-art">
-            <img
-              src="assets/machboost-classical-council.webp"
-              alt="Marble council chamber where seated figures with laptops face one silver desktop computer on a pedestal."
-              width="900"
-              height="1200"
-              loading="lazy"
-            />
-          </figure>
-          <div class="team-copy">
-            <p class="tag tag-cream"><i data-lucide="zap"></i> For teams</p>
-            <h2 id="team-title">One powerful Mac.<br />A whole team's AI.</h2>
-            <p>
-              Your teammates don't all need a workstation. Share a resident
-              model from one Mac, then connect through MachBoost or a compatible
-              coding tool.
-            </p>
-            <div
-              class="network"
-              aria-label="Example: clients send authenticated inference to a shared Mac. Repository tools run on the client."
-            >
-              <div class="network-clients">
-                <div>
-                  <i data-lucide="laptop"></i><strong>Design's MacBook</strong
-                  ><span>MachBoost app</span>
-                </div>
-                <div>
-                  <i data-lucide="laptop"></i
-                  ><strong>Engineering's laptop</strong
-                  ><span>Compatible coding tool</span>
-                </div>
-                <div>
-                  <i data-lucide="monitor"></i><strong>Your workstation</strong
-                  ><span>OpenAI-compatible client</span>
-                </div>
-              </div>
-              <div class="network-connection">
-                <i data-lucide="key-round"></i> Your private network ·
-                authenticated requests <i data-lucide="arrow-down"></i>
-              </div>
-              <div class="network-server">
-                <span class="server-emblem"
-                  ><img
-                    src="assets/machboost-mark.svg"
-                    alt=""
-                    width="24"
-                    height="24"
-                /></span>
-                <div>
-                  <strong>Studio</strong
-                  ><span>Resident models. A bounded request queue.</span>
-                </div>
-                <span class="server-status"
-                  ><span class="status-dot"></span> Ready to serve</span
-                >
-              </div>
-              <p class="network-caption">
-                Illustrative setup. Choose a preferred device or let the app
-                rank compatible saved hosts.
-              </p>
-            </div>
-            <p class="team-note">
-              Routing happens before generation. Each stream stays on its host;
-              device memory isn't pooled. Repository tools run on the client.
-              Paid API fallback is optional and explicitly configured.
-            </p>
+      <section class="hero" aria-labelledby="hero-title">
+        <div class="hero-words">
+          <h1 id="hero-title">Give your Mac a job.</h1>
+          <p>
+            MachBoost is a Mac app with bots you just talk to. They read your project, use a browser
+            beside you, and build pages you can click. The AI models run on your own Mac.
+          </p>
+          <div class="hero-get">
             <a
-              class="btn btn-cream"
-              href="https://github.com/Machboost/Machboost/blob/main/docs/TEAM_GATEWAY.md"
-              data-repository-path="/blob/main/docs/TEAM_GATEWAY.md"
-              ><span>Set up a shared host</span
-              ><span class="btn-box"><i data-lucide="arrow-up-right"></i></span
-            ></a>
+              class="button"
+              href="https://github.com/Machboost/Machboost/releases/latest"
+              data-repository-path="/releases/latest"
+              data-download
+              >Download for Mac</a
+            >
+            <span>Free community preview for Apple Silicon, macOS&nbsp;14 or newer</span>
+          </div>
+        </div>
+        <div class="stage">
+          <span class="face coat-green hero-face" id="hero-face" aria-hidden="true"></span>
+          <div class="talk">
+            <p class="bubble">What can I get going for you?</p>
+            <div class="talk-say" id="talk-say" role="group" aria-label="Say something to the bot" hidden></div>
+            <p class="fine">Scripted examples. The real ones run in the app.</p>
+            <div class="talk-log" id="talk-log" aria-live="polite"></div>
           </div>
         </div>
       </section>
 
-      <section id="fit" class="section fit-section" aria-labelledby="fit-title">
-        <div class="shell">
-          <div class="section-intro centered">
-            <p class="tag"><i data-lucide="zap"></i> Where it fits</p>
-            <h2 id="fit-title">Built for work that<br />repeats its context</h2>
+      <section class="turn" id="bots" aria-labelledby="bots-title">
+        <h2 class="ask" id="bots-title">Make me a bot for that.</h2>
+        <div class="reply">
+          <span class="face coat-green" aria-hidden="true"></span>
+          <div class="say">
             <p>
-              Acceleration helps when the answer can draw on text you supply or
-              on a prefix MachBoost has already processed.
+              Say what you want done. The main bot sets up another bot for it, hands over the work,
+              and tells you how it went.
+            </p>
+            <p>
+              You can also talk to each bot yourself, put it on a schedule, and let bots ask each
+              other questions. A new bot can’t reach your files or tools until you say so. With a
+              capable model it can open web pages, and you can switch that off.
             </p>
           </div>
         </div>
-        <ul class="fit-rail" role="list" tabindex="0" aria-label="Likely fits">
-          <li class="fit-card">
-            <img
-              src="assets/machboost-classical-observatory.webp"
-              alt=""
-              width="900"
-              height="1200"
-              loading="lazy"
-            />
-            <div>
-              <span class="mini-tag on-forest">Internal knowledge</span>
-              <p>
-                RAG answers often quote or closely follow retrieved source
-                passages.
+
+        <div class="window crew">
+          <div class="crew-list">
+            <h3>Your bots</h3>
+            <div data-tabs="vertical" aria-label="Your bots">
+              <button type="button" id="crew-main" aria-controls="crew-main-panel">
+                <span class="face coat-green" aria-hidden="true"></span>
+                <span><b>MachBoost</b><i>Ready</i></span>
+              </button>
+              <button type="button" id="crew-brief" aria-controls="crew-brief-panel">
+                <span class="face coat-orange tall is-thinking" aria-hidden="true"></span>
+                <span><b>Morning project brief</b><i>Working</i></span>
+              </button>
+              <button type="button" id="crew-triage" aria-controls="crew-triage-panel">
+                <span class="face coat-orange is-asking" data-triage-face aria-hidden="true"></span>
+                <span><b>Issue triage</b><i class="is-amber" data-triage-status>Needs your approval</i></span>
+              </button>
+              <button type="button" id="crew-sweep" aria-controls="crew-sweep-panel">
+                <span class="face coat-yellow tall is-stuck" aria-hidden="true"></span>
+                <span><b>Weekly TODO sweep</b><i class="is-red">Last run did not finish</i></span>
+              </button>
+            </div>
+          </div>
+
+          <div class="crew-panels">
+            <div class="crew-panel" tabindex="0" id="crew-main-panel">
+              <span class="face coat-green" aria-hidden="true"></span>
+              <h3>Eyes open: ready when you are.</h3>
+              <div class="thread">
+                <p class="bubble mine">How are my bots doing?</p>
+                <p class="bubble">
+                  The brief is reading your project now. Triage is waiting for you. The weekly sweep
+                  ran out of time, so have a look at that one.
+                </p>
+              </div>
+            </div>
+            <div class="crew-panel" tabindex="0" id="crew-brief-panel">
+              <span class="face coat-orange tall is-thinking" aria-hidden="true"></span>
+              <h3>Looking around: at work.</h3>
+              <ul class="steps">
+                <li>List files</li>
+                <li>Read CHANGELOG.md</li>
+                <li class="is-now">Search files for “TODO”</li>
+              </ul>
+              <p class="note">
+                It runs weekdays at 08:30 and reads one folder. Bots work while MachBoost is open and
+                your Mac is awake.
               </p>
             </div>
-          </li>
-          <li class="fit-card">
-            <img
-              src="assets/machboost-classical-forge.webp"
-              alt=""
-              width="900"
-              height="1200"
-              loading="lazy"
-            />
-            <div>
-              <span class="mini-tag on-forest">Repository code</span>
-              <p>
-                Later questions over a stable indexed repo can reuse its exact
-                prefix.
+            <div class="crew-panel" tabindex="0" id="crew-triage-panel">
+              <span class="face coat-orange is-asking" data-triage-face aria-hidden="true"></span>
+              <h3 data-triage-title>Wide eyes: it needs you.</h3>
+              <div class="request">
+                <p><b>Issue triage wants to use list_issues</b></p>
+                <p>GitHub, repository “atlas”, open issues only</p>
+                <div class="request-buttons" data-triage-buttons hidden>
+                  <button class="button small secondary" type="button" data-triage="deny">Deny</button>
+                  <button class="button small" type="button" data-triage="approve">Approve</button>
+                </div>
+              </div>
+              <p class="note" data-triage-note role="status">
+                You see the exact call first. Approving it allows this one call and nothing else.
               </p>
             </div>
-          </li>
-          <li class="fit-card">
-            <img
-              src="assets/machboost-classical-scholars.webp"
-              alt=""
-              width="900"
-              height="1200"
-              loading="lazy"
-            />
-            <div>
-              <span class="mini-tag on-forest">Policies &amp; runbooks</span>
-              <p>Responses frequently reproduce stable, approved wording.</p>
+            <div class="crew-panel" tabindex="0" id="crew-sweep-panel">
+              <span class="face coat-yellow tall is-stuck" aria-hidden="true"></span>
+              <h3>One eye shut: something went wrong.</h3>
+              <div class="thread">
+                <p class="bubble">
+                  I used all the time I’m allowed for one run, so I stopped before the last folder.
+                </p>
+              </div>
+              <p class="note">Every bot has limits on steps, tool calls, tokens, and time.</p>
             </div>
-          </li>
-          <li class="fit-card">
-            <img
-              src="assets/machboost-classical-messenger.webp"
-              alt=""
-              width="900"
-              height="1200"
-              loading="lazy"
-            />
-            <div>
-              <span class="mini-tag on-forest">Config &amp; templates</span>
-              <p>
-                Outputs contain predictable local structures and repeated
-                fields.
+          </div>
+        </div>
+      </section>
+
+      <section class="turn" id="browser" aria-labelledby="browser-title">
+        <h2 class="ask" id="browser-title">Look it up. I’ll watch.</h2>
+        <div class="reply">
+          <span class="face coat-pink wide" data-browser-face aria-hidden="true"></span>
+          <div class="say">
+            <p>
+              A bot can use a browser that sits right beside your conversation. It opens pages and
+              follows links by itself, and asks before it does anything else.
+            </p>
+            <p>
+              Take control whenever you like. When a page wants a password, a payment, or a CAPTCHA,
+              the bot asks you to step in, and carries on once you hand the page back.
+            </p>
+          </div>
+        </div>
+
+        <div class="window browser" id="browser-demo" data-holder="bot">
+          <div class="browser-chat">
+            <div class="who">
+              <span class="face coat-pink wide" data-browser-face aria-hidden="true"></span>
+              <span><b>Researcher</b><i data-browser-state>Working</i></span>
+            </div>
+            <div class="thread">
+              <p class="bubble mine">
+                Our import makes duplicate rows after a retry. How do others solve that?
+              </p>
+              <ul class="steps">
+                <li>Open https://example.com/import-retries</li>
+                <li class="is-now" data-browser-step>Look at the page</li>
+              </ul>
+              <p class="bubble" data-browser-answer hidden>
+                Give every row a key that stays the same between attempts. Then a second try updates
+                the row instead of adding one.
               </p>
             </div>
-          </li>
-          <li class="fit-card">
-            <img
-              src="assets/machboost-classical-council.webp"
-              alt=""
-              width="900"
-              height="1200"
-              loading="lazy"
-            />
-            <div>
-              <span class="mini-tag on-forest">Repeated images</span>
+            <p class="composer" aria-hidden="true">Message Researcher</p>
+          </div>
+          <div class="browser-pane">
+            <div class="address">
+              <svg viewBox="0 0 12 14" width="10" height="12" aria-hidden="true">
+                <path d="M3 6V4a3 3 0 0 1 6 0v2h.5A1.5 1.5 0 0 1 11 7.5v4A1.5 1.5 0 0 1 9.5 13h-7A1.5 1.5 0 0 1 1 11.5v-4A1.5 1.5 0 0 1 2.5 6Zm1.4 0h3.2V4a1.6 1.6 0 0 0-3.2 0Z" />
+              </svg>
+              https://example.com/import-retries
+            </div>
+            <div class="web-page">
+              <h3>Retrying an import safely</h3>
               <p>
-                Asking again about the same unchanged image can reuse visual
-                work.
+                An import that stops halfway can be started again without creating duplicates, as long
+                as every row carries a key that stays the same between attempts.
+              </p>
+              <p>
+                Wait a little longer after each failure, and give up after a fixed number of attempts.
               </p>
             </div>
-          </li>
-        </ul>
-        <p class="shell fit-caveat">
-          <i data-lucide="info"></i> Usually not a fit: a first question,
-          brainstorming, or a changed image. Those run near native backend
-          speed, and the server layer can add latency.
+            <div class="control">
+              <span class="face coat-pink wide" data-browser-face aria-hidden="true"></span>
+              <span data-browser-status role="status">Reading the page</span>
+              <button class="button small secondary" type="button" data-browser-control hidden>
+                Take control
+              </button>
+            </div>
+          </div>
+        </div>
+        <p class="aside">
+          A web page can try to trick a bot. MachBoost warns you when a bot could mix private files
+          with the open web.
         </p>
       </section>
 
-      <section
-        id="benchmarks"
-        class="section benchmark-section"
-        aria-labelledby="benchmarks-title"
-      >
-        <div class="shell">
-          <div class="benchmark-head">
-            <div>
-              <p class="tag"><i data-lucide="zap"></i> Performance</p>
-              <h2 id="benchmarks-title">
-                Some work deserves<br />to be done once.
-              </h2>
-            </div>
-            <p>
-              Reusable context can save the model from processing the same input
-              again. Here's a recorded example, with the conditions left in.
-            </p>
-          </div>
-          <div class="benchmark-panel">
-            <div class="benchmark-result">
-              <span class="mini-tag on-forest">Repository-prefix reuse</span>
-              <div class="large-metric">2.89<span>×</span></div>
-              <p>median paired speedup</p>
-              <span class="verified"
-                ><i data-lucide="check-check"></i> 10 / 10 token-identical
-                pairs</span
-              >
-            </div>
-            <div class="benchmark-chart">
-              <div class="chart-heading">
-                <h3>Same model. Same weights. Same prompts.</h3>
-                <span>Lower wall time is better</span>
-              </div>
-              <div class="bar-row">
-                <div>
-                  <span>Native MLX · cache off</span><strong>3.501 s</strong>
-                </div>
-                <div class="bar-track"><div class="bar baseline"></div></div>
-              </div>
-              <div class="bar-row">
-                <div>
-                  <span>MachBoost · prefix reuse</span><strong>1.186 s</strong>
-                </div>
-                <div class="bar-track"><div class="bar accelerated"></div></div>
-              </div>
-              <p class="chart-note">
-                Qwen2.5 3B · 4-bit · Apple M5 Pro · 48 GB<br />10 repository
-                questions · greedy decoding · up to 48 output tokens<br />August
-                15, 2026 · MachBoost 0.11.0. Bars show medians; 2.89× is the
-                median of paired ratios.
+      <section class="turn" id="pages" aria-labelledby="pages-title">
+        <h2 class="ask" id="pages-title">Put that in a chart.</h2>
+        <div class="side-by-side">
+          <div class="reply">
+            <span class="face coat-orange tall" aria-hidden="true"></span>
+            <div class="say">
+              <p>
+                Ask for a dashboard, a report, or a small tool, and the bot makes a page you can
+                click. It opens beside the conversation.
+              </p>
+              <p>
+                Pages work offline and can’t load anything from the internet. Save one as a single
+                HTML file, or turn on a read-only link for people on your network.
               </p>
             </div>
           </div>
-          <div class="benchmark-boundary">
-            <span class="icon-square small"><i data-lucide="info"></i></span>
-            <p>
-              This is a historical repeated-context result, not a promise of
-              faster generation everywhere. First questions and new context may
-              get little or no speedup. A later Gemma/Muse audit found output
-              differences on cached follow-ups; cache behavior depends on the
-              model and runtime.
-            </p>
-          </div>
-          <div class="evidence-links">
-            <a
-              href="https://github.com/Machboost/Machboost/blob/main/results/native_workspace_team_qwen25_3b_20260815.json"
-              data-repository-path="/blob/main/results/native_workspace_team_qwen25_3b_20260815.json"
-              >Recorded results <i data-lucide="arrow-up-right"></i></a
-            ><a
-              href="https://github.com/Machboost/Machboost/blob/main/docs/latency-audit-20260921.md"
-              data-repository-path="/blob/main/docs/latency-audit-20260921.md"
-              >Latency audit <i data-lucide="arrow-up-right"></i></a
-            ><a
-              href="https://github.com/Machboost/Machboost/blob/main/scripts/benchmark_workspace_prefix.py"
-              data-repository-path="/blob/main/scripts/benchmark_workspace_prefix.py"
-              >Run the benchmark <i data-lucide="arrow-up-right"></i
-            ></a>
+          <div class="window dashboard" id="dashboard">
+            <h3>Issues this week</h3>
+            <div class="legend" role="group" aria-label="Show in the chart" hidden>
+              <button type="button" data-series="open" aria-pressed="true">
+                <span class="key"></span>Open
+              </button>
+              <button type="button" data-series="closed" aria-pressed="true">
+                <span class="key"></span>Closed
+              </button>
+            </div>
+            <dl class="chart">
+              <div>
+                <dt>Imports</dt>
+                <dd><span data-series="open"><svg viewBox="0 0 8 1" preserveAspectRatio="none" aria-hidden="true"><rect width="8" height="1" /></svg><b>8<span class="sr-only"> open</span></b></span><span data-series="closed"><svg viewBox="0 0 8 1" preserveAspectRatio="none" aria-hidden="true"><rect width="5" height="1" /></svg><b>5<span class="sr-only"> closed</span></b></span></dd>
+              </div>
+              <div>
+                <dt>Sync</dt>
+                <dd><span data-series="open"><svg viewBox="0 0 8 1" preserveAspectRatio="none" aria-hidden="true"><rect width="4" height="1" /></svg><b>4<span class="sr-only"> open</span></b></span><span data-series="closed"><svg viewBox="0 0 8 1" preserveAspectRatio="none" aria-hidden="true"><rect width="6" height="1" /></svg><b>6<span class="sr-only"> closed</span></b></span></dd>
+              </div>
+              <div>
+                <dt>Notes</dt>
+                <dd><span data-series="open"><svg viewBox="0 0 8 1" preserveAspectRatio="none" aria-hidden="true"><rect width="2" height="1" /></svg><b>2<span class="sr-only"> open</span></b></span><span data-series="closed"><svg viewBox="0 0 8 1" preserveAspectRatio="none" aria-hidden="true"><rect width="3" height="1" /></svg><b>3<span class="sr-only"> closed</span></b></span></dd>
+              </div>
+            </dl>
+            <p class="fine">Sample data. Try the buttons.</p>
           </div>
         </div>
       </section>
 
-      <section
-        id="developers"
-        class="section developer-section"
-        aria-labelledby="developers-title"
-      >
-        <div class="shell developer-layout">
-          <div>
-            <p class="tag"><i data-lucide="zap"></i> Developers</p>
-            <h2 id="developers-title">
-              Familiar commands.<br />Your own compute.
-            </h2>
+      <section class="turn" id="code" aria-labelledby="code-title">
+        <h2 class="ask" id="code-title">Now fix the bug.</h2>
+        <div class="reply">
+          <span class="face coat-green" aria-hidden="true"></span>
+          <div class="say">
             <p>
-              Use the terminal, connect a coding client, or build on the same
-              resident server that powers the app.
+              Bots never edit your files. For that, open a chat in Dev mode and pick a repository. A
+              model that supports tools can then find and read code, edit it, run your tests, keep a
+              server running, and show you the Git diff.
             </p>
-            <ul class="checks stacked" role="list">
-              <li>
-                <i data-lucide="check"></i> OpenAI Chat Completions &amp;
-                Responses
-              </li>
-              <li><i data-lucide="check"></i> Anthropic Messages</li>
-              <li><i data-lucide="check"></i> Ollama-compatible endpoints</li>
-            </ul>
-            <a
-              class="text-link"
-              href="https://github.com/Machboost/Machboost/tree/main/examples/python"
-              data-repository-path="/tree/main/examples/python"
-              >Runnable examples <i data-lucide="arrow-up-right"></i
-            ></a>
           </div>
-          <div class="code-workbench">
-            <div
-              class="code-tabs"
-              role="tablist"
-              aria-label="Connection examples"
-            >
-              <button
-                id="tab-terminal"
-                role="tab"
-                aria-controls="panel-terminal"
-                aria-selected="true"
-                type="button"
-              >
-                <i data-lucide="terminal"></i> Terminal</button
-              ><button
-                id="tab-python"
-                role="tab"
-                aria-controls="panel-python"
-                aria-selected="false"
-                tabindex="-1"
-                type="button"
-              >
-                <i data-lucide="code-2"></i> Python</button
-              ><button
-                id="tab-codex"
-                role="tab"
-                aria-controls="panel-codex"
-                aria-selected="false"
-                tabindex="-1"
-                type="button"
-              >
-                Codex</button
-              ><button
-                id="tab-claude"
-                role="tab"
-                aria-controls="panel-claude"
-                aria-selected="false"
-                tabindex="-1"
-                type="button"
-              >
-                Claude
-              </button>
-            </div>
-            <div
-              id="panel-terminal"
-              class="code-panel"
-              role="tabpanel"
-              aria-labelledby="tab-terminal"
-              tabindex="0"
-            >
-              <div class="code-toolbar">
-                <span>zsh / install &amp; run</span
-                ><button
-                  class="copy-button icon-button"
-                  data-copy-target="terminal-code"
-                  type="button"
-                  aria-label="Copy terminal commands"
-                  title="Copy terminal commands"
-                >
-                  <i data-lucide="copy"></i>
-                </button>
+        </div>
+        <div class="code-layout">
+          <div class="window code">
+            <p class="bubble mine">Retrying an import adds duplicate rows. Can you fix it?</p>
+            <ul class="steps">
+              <li>Search files for “insert(row”</li>
+              <li>Read sync.py</li>
+            </ul>
+            <figure class="diff">
+              <figcaption>sync.py</figcaption>
+              <pre tabindex="0"><code><span>  for row in rows:</span>
+<del>-     table.insert(row)  # TODO: retry?</del>
+<ins>+     table.upsert(row, key=row.import_id)</ins></code></pre>
+            </figure>
+            <ul class="steps">
+              <li>Run python -m unittest tests.test_sync</li>
+            </ul>
+            <p class="bubble">
+              Fixed. A repeated import now updates the row it wrote before, and the sync tests pass.
+            </p>
+            <p class="fine">Sample conversation</p>
+          </div>
+          <div class="modes">
+            <h3>You decide how much it may do</h3>
+            <dl>
+              <div>
+                <dt>Plan</dt>
+                <dd>Reads and thinks. Changes nothing.</dd>
               </div>
-              <pre><code id="terminal-code"><span class="code-comment"># Install with the native MLX backend</span>
+              <div>
+                <dt>Manual</dt>
+                <dd>Asks before every edit and command, and shows the full change.</dd>
+              </div>
+              <div>
+                <dt>Accept edits</dt>
+                <dd>Edits files by itself. Asks before commands.</dd>
+              </div>
+              <div>
+                <dt>Bypass permissions</dt>
+                <dd>Works without asking, inside the folder you picked.</dd>
+              </div>
+            </dl>
+            <!-- Rewrite this sentence when `sandbox` is switched on in features.js. -->
+            <p>
+              Approved commands run with your own user permissions, so read them before you say yes.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <section class="turn" id="tools" aria-labelledby="tools-title">
+        <h2 class="ask" id="tools-title">Use my GitHub too.</h2>
+        <div class="reply">
+          <span class="face coat-orange is-asking" aria-hidden="true"></span>
+          <div class="say">
+            <p>
+              Connect the services you already use through MCP. Start with one of these, or add any
+              other local or remote server.
+            </p>
+          </div>
+        </div>
+        <ul class="names" aria-label="Connectors in the catalog">
+          <li>Brave Search</li>
+          <li>Context7</li>
+          <li>Exa</li>
+          <li>GitHub</li>
+          <li>Hugging Face</li>
+          <li>Linear</li>
+          <li>Microsoft Learn</li>
+          <li>Playwright</li>
+          <li>Stripe</li>
+          <li>Tavily</li>
+        </ul>
+        <p class="aside">
+          Bots get connector tools one at a time, and you choose whether each one asks first. Your
+          keys stay on your Mac, but a connector sends its service whatever the tool needs. Some need
+          their own account or key.
+        </p>
+      </section>
+
+      <!-- Filled from features.js. Stays hidden until at least one feature there is switched on. -->
+      <section class="turn" id="more" aria-labelledby="more-title" hidden>
+        <h2 class="ask" id="more-title">What else can you do?</h2>
+        <ul class="more" id="feature-list"></ul>
+      </section>
+
+      <section class="turn" id="team" aria-labelledby="team-title">
+        <h2 class="ask" id="team-title">Can my team use it too?</h2>
+        <div class="reply">
+          <span class="face coat-green" aria-hidden="true"></span>
+          <div class="say">
+            <p>
+              Yes. One powerful Mac can answer for everyone. Teammates connect with their own key,
+              from MachBoost or from a coding tool they already use.
+            </p>
+            <p>
+              Sharing is off until you turn it on. The Macs don’t pool their memory: each answer
+              comes from one machine.
+            </p>
+            <p>
+              <a
+                href="https://github.com/Machboost/Machboost/blob/main/docs/TEAM_GATEWAY.md"
+                data-repository-path="/blob/main/docs/TEAM_GATEWAY.md"
+                >Set up a shared Mac</a
+              >
+            </p>
+          </div>
+        </div>
+        <figure class="result" id="serving">
+          <figcaption>
+            <h3>Sixteen people at once</h3>
+            <p>Total tokens per second at 16 users on Llama 3.2 3B. Higher is better.</p>
+          </figcaption>
+          <dl class="bars">
+            <div class="is-best">
+              <dt>This version</dt>
+              <dd><svg viewBox="0 0 309 1" preserveAspectRatio="none" aria-hidden="true"><rect width="309" height="1" /></svg><b>309</b></dd>
+            </div>
+            <div>
+              <dt>MachBoost 0.17.0</dt>
+              <dd><svg viewBox="0 0 309 1" preserveAspectRatio="none" aria-hidden="true"><rect width="117" height="1" /></svg><b>117</b></dd>
+            </div>
+          </dl>
+          <!-- PLACEHOLDER serving-large-model: Gemma 4 26B at 8 users is in docs/serving-benchmark-20261222.md; add it here after the release build is measured again. -->
+          <p class="caveat">
+            This is level with the mlx-lm server, and one user sees no speedup. It works for MLX text
+            models and text turns on supported vision models.
+            <a
+              href="https://github.com/Machboost/Machboost/blob/main/docs/serving-benchmark-20261222.md"
+              data-repository-path="/blob/main/docs/serving-benchmark-20261222.md"
+              >Method and limits</a
+            >
+          </p>
+        </figure>
+      </section>
+
+      <section class="turn" id="benchmarks" aria-labelledby="benchmarks-title">
+        <h2 class="ask" id="benchmarks-title">So is it always faster?</h2>
+        <div class="reply">
+          <span class="face coat-green" aria-hidden="true"></span>
+          <div class="say">
+            <p>
+              No. It helps when MachBoost has already read the same thing, such as the repository you
+              keep asking about. A first question runs at about the model’s normal speed, and the
+              server can add a little.
+            </p>
+          </div>
+        </div>
+        <figure class="result">
+          <figcaption>
+            <h3><strong>2.89×</strong> median paired speedup</h3>
+            <p>
+              Asking again about the same repository. Same model, same weights, same prompts, and
+              10 / 10 token-identical pairs. Lower wall time is better.
+            </p>
+          </figcaption>
+          <dl class="bars">
+            <div class="is-best">
+              <dt>MachBoost, prefix reuse</dt>
+              <dd><svg viewBox="0 0 3.501 1" preserveAspectRatio="none" aria-hidden="true"><rect width="1.186" height="1" /></svg><b>1.186 s</b></dd>
+            </div>
+            <div>
+              <dt>Native MLX, cache off</dt>
+              <dd><svg viewBox="0 0 3.501 1" preserveAspectRatio="none" aria-hidden="true"><rect width="3.501" height="1" /></svg><b>3.501 s</b></dd>
+            </div>
+          </dl>
+          <p class="caveat">
+            Qwen2.5 3B, 4-bit, on an Apple M5 Pro with 48 GB. 10 repository questions, greedy
+            decoding, up to 48 output tokens. August 15, 2026, MachBoost 0.11.0. Bars show medians;
+            2.89× is the median of paired ratios.
+          </p>
+          <p class="caveat">
+            This is a historical repeated-context result, not a promise of faster generation
+            everywhere. First questions and new context may get little or no speedup. A later
+            Gemma/Muse audit found output differences on cached follow-ups; cache behavior depends on
+            the model and runtime.
+          </p>
+          <p class="links">
+            <a
+              href="https://github.com/Machboost/Machboost/blob/main/results/native_workspace_team_qwen25_3b_20260815.json"
+              data-repository-path="/blob/main/results/native_workspace_team_qwen25_3b_20260815.json"
+              >Recorded results</a
+            >
+            <a
+              href="https://github.com/Machboost/Machboost/blob/main/docs/latency-audit-20260921.md"
+              data-repository-path="/blob/main/docs/latency-audit-20260921.md"
+              >Latency audit</a
+            >
+            <a
+              href="https://github.com/Machboost/Machboost/blob/main/scripts/benchmark_workspace_prefix.py"
+              data-repository-path="/blob/main/scripts/benchmark_workspace_prefix.py"
+              >Run it yourself</a
+            >
+          </p>
+        </figure>
+      </section>
+
+      <section class="turn" id="privacy" aria-labelledby="privacy-title">
+        <h2 class="ask" id="privacy-title">Where does my stuff go?</h2>
+        <div class="home">
+          <div class="home-in">
+            <span class="face coat-green" aria-hidden="true"></span>
+            <h3>With a local model, it stays on your Mac.</h3>
+            <p>
+              Your chats, the files you attach, your bots’ notes and pages, and the answers. There is
+              no account, and MachBoost does not upload telemetry.
+            </p>
+          </div>
+          <div class="home-out">
+            <h3>These do send something, when you use them</h3>
+            <dl>
+              <div>
+                <dt>Downloading a model or an update</dt>
+                <dd>Contacts the site it comes from.</dd>
+              </div>
+              <div>
+                <dt>Letting a bot use the web</dt>
+                <dd>Contacts the sites it opens, with whatever it types there.</dd>
+              </div>
+              <div>
+                <dt>Turning on a connector</dt>
+                <dd>Sends that service what each tool call contains.</dd>
+              </div>
+              <div>
+                <dt>Using an online model or a shared Mac</dt>
+                <dd>Sends it the messages and context for every answer it gives.</dd>
+              </div>
+              <div>
+                <dt>Sharing a page</dt>
+                <dd>Shows it to anyone with the link who can reach your Mac.</dd>
+              </div>
+            </dl>
+          </div>
+        </div>
+      </section>
+
+      <section class="turn" id="developers" aria-labelledby="developers-title">
+        <h2 class="ask" id="developers-title">I live in the terminal.</h2>
+        <div class="side-by-side is-wide-right">
+          <div class="reply">
+            <span class="face coat-grey" aria-hidden="true"></span>
+            <div class="say">
+              <p>
+                Then use the same server from there. It speaks the OpenAI Chat Completions and
+                Responses APIs, Anthropic Messages, and Ollama-compatible endpoints.
+              </p>
+              <p>
+                <a
+                  href="https://github.com/Machboost/Machboost/tree/main/examples/python"
+                  data-repository-path="/tree/main/examples/python"
+                  >Runnable examples</a
+                >
+              </p>
+            </div>
+          </div>
+          <div class="terminal">
+            <div data-tabs="horizontal" aria-label="Connection examples">
+              <button type="button" id="tab-terminal" aria-controls="panel-terminal">Terminal</button>
+              <button type="button" id="tab-python" aria-controls="panel-python">Python</button>
+              <button type="button" id="tab-codex" aria-controls="panel-codex">Codex</button>
+              <button type="button" id="tab-claude" aria-controls="panel-claude">Claude</button>
+            </div>
+            <div class="terminal-panel" id="panel-terminal">
+              <button class="copy" type="button" hidden>Copy<span class="sr-only"> terminal commands</span></button>
+              <pre tabindex="0"><code># Install with the native MLX backend
 python3 -m pip install --upgrade "machboost[mlx]"
 
-<span class="code-comment"># Download a model and start a conversation</span>
+# Download a model and start a conversation
 machboost pull qwen2.5:3b
 machboost run qwen2.5:3b
 
-<span class="code-comment"># Start the API server</span>
+# Start the API server
 machboost serve</code></pre>
-              <p class="code-footnote">
-                The Mac app includes its runtime. This CLI install uses your
-                Python environment.
-              </p>
+              <p>The Mac app includes its runtime. This CLI install uses your Python environment.</p>
             </div>
-            <div
-              id="panel-python"
-              class="code-panel"
-              role="tabpanel"
-              aria-labelledby="tab-python"
-              tabindex="0"
-              hidden
-            >
-              <div class="code-toolbar">
-                <span>Python / OpenAI SDK</span
-                ><button
-                  class="copy-button icon-button"
-                  data-copy-target="python-code"
-                  type="button"
-                  aria-label="Copy Python example"
-                  title="Copy Python example"
-                >
-                  <i data-lucide="copy"></i>
-                </button>
-              </div>
-              <pre><code id="python-code">import os
+            <div class="terminal-panel" id="panel-python">
+              <button class="copy" type="button" hidden>Copy<span class="sr-only"> Python example</span></button>
+              <pre tabindex="0"><code>import os
 from openai import OpenAI
 
 client = OpenAI(
@@ -995,339 +610,177 @@ for chunk in client.chat.completions.create(
     if chunk.choices:
         print(chunk.choices[0].delta.content or "",
               end="", flush=True)</code></pre>
-              <p class="code-footnote">
-                Install the OpenAI SDK, load the model, and set your host's key.
-                Use its LAN endpoint for a shared Mac.
+              <p>
+                Install the OpenAI SDK, load the model, and set your host’s key. Use its LAN endpoint
+                for a shared Mac.
               </p>
             </div>
-            <div
-              id="panel-codex"
-              class="code-panel"
-              role="tabpanel"
-              aria-labelledby="tab-codex"
-              tabindex="0"
-              hidden
-            >
-              <div class="code-toolbar">
-                <span>ChatGPT Desktop + Codex CLI</span
-                ><button
-                  class="copy-button icon-button"
-                  data-copy-target="codex-code"
-                  type="button"
-                  aria-label="Copy Codex commands"
-                  title="Copy Codex commands"
-                >
-                  <i data-lucide="copy"></i>
-                </button>
-              </div>
-              <pre><code id="codex-code"><span class="code-comment"># Connect ChatGPT's Codex workspace</span>
+            <div class="terminal-panel" id="panel-codex">
+              <button class="copy" type="button" hidden>Copy<span class="sr-only"> Codex commands</span></button>
+              <pre tabindex="0"><code># Connect ChatGPT's Codex workspace
 machboost launch chatgpt
 
-<span class="code-comment"># Launch Codex CLI with MachBoost</span>
+# Launch Codex CLI with MachBoost
 machboost launch codex
 
-<span class="code-comment"># Restore the previous desktop provider</span>
+# Restore the previous desktop provider
 machboost launch chatgpt --restore</code></pre>
-              <p class="code-footnote">
-                Uses the Responses API. The CLI profile is separate from your
-                usual provider configuration.
+              <p>
+                Uses the Responses API. The CLI profile is separate from your usual provider
+                configuration.
               </p>
             </div>
-            <div
-              id="panel-claude"
-              class="code-panel"
-              role="tabpanel"
-              aria-labelledby="tab-claude"
-              tabindex="0"
-              hidden
-            >
-              <div class="code-toolbar">
-                <span>Claude Desktop gateway / preview</span
-                ><button
-                  class="copy-button icon-button"
-                  data-copy-target="claude-code"
-                  type="button"
-                  aria-label="Copy Claude commands"
-                  title="Copy Claude commands"
-                >
-                  <i data-lucide="copy"></i>
-                </button>
-              </div>
-              <pre><code id="claude-code"><span class="code-comment"># Connect Claude Desktop to this Mac</span>
+            <div class="terminal-panel" id="panel-claude">
+              <button class="copy" type="button" hidden>Copy<span class="sr-only"> Claude commands</span></button>
+              <pre tabindex="0"><code># Connect Claude Desktop to this Mac
 machboost launch claude-desktop
 
-<span class="code-comment"># Or use a saved shared host</span>
+# Or use a saved shared host
 machboost launch claude-desktop --connection studio
 
-<span class="code-comment"># Restore the previous provider</span>
+# Restore the previous provider
 machboost launch claude-desktop --restore</code></pre>
-              <p class="code-footnote">
-                Also available in the app's Apps view. Long Claude Code tool
-                loops remain a compatibility preview.
+              <p>
+                Also available in the app’s Apps view. Long Claude Code tool loops remain a
+                compatibility preview.
               </p>
             </div>
           </div>
         </div>
       </section>
 
-      <section
-        id="questions"
-        class="section faq-section"
-        aria-labelledby="faq-title"
-      >
-        <div class="shell faq-layout">
-          <div class="faq-aside">
-            <p class="tag"><i data-lucide="zap"></i> Questions</p>
-            <h2 id="faq-title">Good questions.<br />Straight answers.</h2>
+      <section class="turn" id="questions" aria-labelledby="questions-title">
+        <h2 class="ask" id="questions-title">A few more questions.</h2>
+        <div class="faq">
+          <details>
+            <summary>Do I need Ollama or Python?</summary>
             <p>
-              What MachBoost does, what it doesn't, and what stays on your Mac.
+              No. The Mac app includes its Python and MLX runtime. The standalone CLI requires Python
+              and the matching backend extras.
             </p>
-            <div class="faq-help">
-              <strong>Still have questions?</strong>
-              <a
-                class="btn btn-cream btn-small"
-                href="https://github.com/Machboost/Machboost/issues"
-                data-repository-path="/issues"
-                ><span>Ask on GitHub</span
-                ><span class="btn-box"
-                  ><i data-lucide="arrow-up-right"></i></span
-              ></a>
-            </div>
-          </div>
-          <div class="faq-list">
-            <details open>
-              <summary>
-                Is it faster for every prompt?<span
-                  class="faq-toggle"
-                  aria-hidden="true"
-                ></span>
-              </summary>
-              <p>
-                No. The strongest measured gains come from useful reusable
-                context. A fresh question may run at native backend speed, and
-                the server can add overhead. Benchmarks name the workload,
-                model, cache state, and limitations.
-              </p>
-            </details>
-            <details>
-              <summary>
-                Do I need Ollama or Python?<span
-                  class="faq-toggle"
-                  aria-hidden="true"
-                ></span>
-              </summary>
-              <p>
-                The Mac app includes its Python and MLX runtime. No separate
-                Python installation or Ollama is needed for native models. The
-                standalone CLI requires Python and the matching backend extras.
-              </p>
-            </details>
-            <details>
-              <summary>
-                Can other computers use my Mac's models?<span
-                  class="faq-toggle"
-                  aria-hidden="true"
-                ></span>
-              </summary>
-              <p>
-                Yes. Enable authenticated LAN serving on the host, then connect
-                with its address and a scoped key. MachBoost clients can use
-                saved hosts; other tools can use a compatible API. Serving
-                shares inference, not the machines' GPU memory.
-              </p>
-            </details>
-            <details>
-              <summary>
-                Which models and file types work?<span
-                  class="faq-toggle"
-                  aria-hidden="true"
-                ></span>
-              </summary>
-              <p>
-                The desktop app supports compatible MLX text and MLX-VLM vision
-                repositories. Reasoning, tool calls, and visual inputs depend on
-                the model and backend. Attach plain text, source code, folders
-                of text/code, and supported images. Check model capabilities
-                before downloading.
-              </p>
-            </details>
-            <details>
-              <summary>
-                Does anything leave my Mac?<span
-                  class="faq-toggle"
-                  aria-hidden="true"
-                ></span>
-              </summary>
-              <p>
-                Local inference and chats stay on your Mac. Shared hosts and
-                paid-provider fallback receive requests you send to them. MCP
-                connectors follow their service behavior. Downloads and update
-                checks contact their providers. MachBoost does not upload
-                telemetry.
-              </p>
-            </details>
-            <details>
-              <summary>
-                Why does macOS block the first launch?<span
-                  class="faq-toggle"
-                  aria-hidden="true"
-                ></span>
-              </summary>
-              <p>
-                The community build is ad-hoc signed and isn't Apple-notarized.
-                After the first blocked launch, use System Settings → Privacy
-                &amp; Security → Open Anyway. Verify the release checksum first.
-                Supported installations use a signed Sparkle update feed.
-              </p>
-            </details>
-          </div>
+          </details>
+          <details>
+            <summary>Which Mac do I need?</summary>
+            <p>
+              Any Mac with Apple Silicon and macOS 14 or newer runs the app. How large a model you can
+              use depends on its memory: Muse Glimmer 30B in 4-bit recommends at least 32 GB, and
+              smaller models need less. A Mac with little memory can use a shared one instead.
+            </p>
+          </details>
+          <details>
+            <summary>Which models work?</summary>
+            <p>
+              Compatible MLX text models and MLX-VLM vision models from Hugging Face. Reasoning, tools,
+              and vision depend on the model, and the app shows what each one can do before you
+              download it.
+            </p>
+          </details>
+          <details>
+            <summary>How good are the bots?</summary>
+            <p>
+              As good as the model you give them. Small models make more mistakes, above all with
+              tools and long tasks. Start a bot with read-only access and check its first few runs.
+            </p>
+          </details>
+          <details>
+            <summary>Why does macOS block the first launch?</summary>
+            <p>
+              The community build is ad-hoc signed and isn’t Apple-notarized. After the first blocked
+              launch, use System Settings, Privacy &amp; Security, Open Anyway. Verify the release
+              checksum first. Supported installations use a signed Sparkle update feed.
+            </p>
+          </details>
         </div>
+        <p class="aside">
+          Something else?
+          <a
+            href="https://github.com/Machboost/Machboost/issues"
+            data-repository-path="/issues"
+            >Ask on GitHub</a
+          >
+        </p>
       </section>
 
-      <section
-        id="install"
-        class="install-section"
-        aria-labelledby="install-title"
-      >
-        <div class="shell install-panel">
-          <div class="install-copy">
-            <p class="tag tag-cream"><i data-lucide="zap"></i> Download</p>
-            <h2 id="install-title">Your next idea.<br />Your own machine.</h2>
-            <p>Download a model. Open a conversation. See where it goes.</p>
-            <div class="install-actions">
+      <section class="turn install" id="install" aria-labelledby="install-title">
+        <h2 class="ask" id="install-title">OK, let’s go.</h2>
+        <div class="install-body">
+          <ol>
+            <li>
+              <h3>Download and drag</h3>
+              <p>Open the disk image and move MachBoost to Applications.</p>
+            </li>
+            <li>
+              <h3>Approve the first launch</h3>
+              <p>
+                macOS blocks it once, because this preview isn’t notarized by Apple. Go to Privacy
+                &amp; Security and choose Open Anyway.
+              </p>
+            </li>
+            <li>
+              <h3>Pick a model and say hi</h3>
+              <p>Models download separately, and only after you confirm.</p>
+            </li>
+          </ol>
+          <div class="install-get">
+            <a
+              class="button"
+              href="https://github.com/Machboost/Machboost/releases/latest"
+              data-repository-path="/releases/latest"
+              data-download
+              >Download for Mac</a
+            >
+            <p>
+              Free and open source.
               <a
-                class="btn btn-cream"
                 href="https://github.com/Machboost/Machboost/releases/latest"
                 data-repository-path="/releases/latest"
-                data-download
-                ><span>Download for Mac</span
-                ><span class="btn-box"><i data-lucide="arrow-down"></i></span></a
-              ><a
-                class="btn btn-ghost"
-                href="https://github.com/Machboost/Machboost"
-                data-repository-path=""
-                ><i data-lucide="github"></i><span>Explore the source</span></a
+                >Release notes and checksums</a
               >
-            </div>
-            <p id="release-status" class="release-status" aria-live="polite">
-              Latest community preview · Apple Silicon · macOS 14+
-            </p>
-            <ol class="install-steps" role="list">
-              <li>
-                <span>1</span>
-                <div>
-                  <strong>Download &amp; drag</strong>
-                  <p>Open the DMG. Move MachBoost to Applications.</p>
-                </div>
-              </li>
-              <li>
-                <span>2</span>
-                <div>
-                  <strong>Approve the first launch</strong>
-                  <p>
-                    Privacy &amp; Security → Open Anyway, after macOS blocks it.
-                  </p>
-                </div>
-              </li>
-              <li>
-                <span>3</span>
-                <div>
-                  <strong>Find your model</strong>
-                  <p>
-                    Download a compatible model or connect to a shared host.
-                  </p>
-                </div>
-              </li>
-            </ol>
-            <p class="install-disclosure">
-              Free community preview. Ad-hoc signed; not Apple-notarized.
-              <a
-                class="checksum-link"
-                href="https://github.com/Machboost/Machboost/releases/latest"
-                data-repository-path="/releases/latest"
-                >Release notes &amp; checksums
-                <i data-lucide="arrow-up-right"></i
-              ></a>
             </p>
           </div>
-          <figure class="install-art">
-            <img
-              src="assets/machboost-classical-rotunda.webp"
-              alt="Sunlit marble rotunda where an orator gestures beside a silver laptop on a lectern before a seated audience of marble figures."
-              width="1400"
-              height="1050"
-              loading="lazy"
-            />
-          </figure>
         </div>
       </section>
     </main>
 
     <footer class="site-footer">
-      <div class="shell footer-top">
-        <div>
-          <a class="brand" href="#top"
-            ><img
-              src="assets/machboost-mark.svg"
-              width="24"
-              height="24"
-              alt=""
-            /><span>MachBoost</span></a
+      <div class="footer-links">
+        <nav aria-label="Project">
+          <a href="https://github.com/Machboost/Machboost" data-repository-path="">Source</a>
+          <a
+            href="https://github.com/Machboost/Machboost/blob/main/README.md"
+            data-repository-path="/blob/main/README.md"
+            >Documentation</a
           >
-          <p>Your models. Your machines.<br />A little more possibility.</p>
-        </div>
-        <div class="footer-links">
-          <div>
-            <span>Explore</span><a href="#features">The app</a
-            ><a href="#team">For teams</a><a href="#benchmarks">Performance</a>
-          </div>
-          <div>
-            <span>Build</span
-            ><a
-              href="https://github.com/Machboost/Machboost/blob/main/README.md"
-              data-repository-path="/blob/main/README.md"
-              >Documentation</a
-            ><a
-              href="https://github.com/Machboost/Machboost/tree/main/examples/python"
-              data-repository-path="/tree/main/examples/python"
-              >Examples</a
-            ><a
-              href="https://github.com/Machboost/Machboost/releases"
-              data-repository-path="/releases"
-              >Releases</a
-            >
-          </div>
-          <div>
-            <span>Say hello</span
-            ><a
-              href="https://github.com/Machboost/Machboost"
-              data-repository-path=""
-              >GitHub</a
-            ><a
-              href="https://github.com/Machboost/Machboost/issues"
-              data-repository-path="/issues"
-              >Feedback &amp; issues</a
-            ><a
-              href="https://github.com/Machboost/Machboost/blob/main/LICENSE"
-              data-repository-path="/blob/main/LICENSE"
-              >MIT license</a
-            >
-          </div>
-        </div>
+          <a
+            href="https://github.com/Machboost/Machboost/blob/main/apps/macos/README.md"
+            data-repository-path="/blob/main/apps/macos/README.md"
+            >Mac app guide</a
+          >
+          <a href="https://github.com/Machboost/Machboost/releases" data-repository-path="/releases"
+            >Releases</a
+          >
+          <a href="https://github.com/Machboost/Machboost/issues" data-repository-path="/issues"
+            >Issues</a
+          >
+          <a
+            href="https://github.com/Machboost/Machboost/blob/main/LICENSE"
+            data-repository-path="/blob/main/LICENSE"
+            >MIT license</a
+          >
+        </nav>
+        <p>
+          An independent project, not affiliated with Apple, Anthropic, OpenAI, or Ollama. This page
+          sets no cookies and has no trackers.
+        </p>
       </div>
-      <div class="shell footer-bottom">
-        <span>Built for Apple Silicon. Built in the open.</span
-        ><span
-          >Independent project. Not affiliated with Apple, Anthropic, OpenAI, or
-          Ollama. Illustrations are AI-generated.</span
-        >
+      <div class="crew-asleep" aria-hidden="true">
+        <span class="face coat-orange tall is-asleep"></span>
+        <span class="face coat-pink wide is-asleep"></span>
+        <span class="face coat-green is-asleep"></span>
+        <span class="face coat-yellow tall is-asleep"></span>
+        <span class="face coat-grey is-asleep"></span>
       </div>
     </footer>
-    <div
-      id="copy-status"
-      class="sr-only"
-      role="status"
-      aria-live="polite"
-    ></div>
+    <p class="sr-only" id="announce" role="status"></p>
   </body>
 </html>
