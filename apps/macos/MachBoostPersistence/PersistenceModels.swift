@@ -10,6 +10,8 @@ public enum MessageRole: String, Codable, Sendable {
 public enum AttachmentKind: String, Codable, Sendable {
     case text
     case image
+    /// Read by the local server, such as a PDF or an Office file.
+    case document
 }
 
 @Model
@@ -137,6 +139,11 @@ public final class ChatAttachment {
     public var byteCount: Int64
     public var createdAt: Date
     public var conversation: Conversation?
+    /// What a document holds, such as "12 pages", once it has been read.
+    public var detail: String?
+    /// Why a document cannot be read.
+    public var problem: String?
+    public var textLength: Int?
 
     public init(
         id: UUID = UUID(),

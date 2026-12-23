@@ -157,9 +157,14 @@ TOOLS = (
     Tool(
         "read_file",
         READ,
-        "Read a text file with line numbers.",
+        "Read a text file with line numbers, or the text of a PDF, Word, Excel, PowerPoint, "
+        "RTF, or EPUB file.",
         {
             "path": _string(),
+            "page": {
+                "type": "integer",
+                "description": "Only for documents: the page, sheet, or slide to start at.",
+            },
             "start_line": {"type": "integer"},
             "end_line": {"type": "integer"},
         },

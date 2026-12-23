@@ -25,8 +25,8 @@ final class AccessibilityMacDriverTests: XCTestCase {
         window.title = "Practice"
         window.alphaValue = 0
         window.orderBack(nil)
-        // A new window takes a moment to be known by its name.
-        for _ in 0 ..< 100 where try await driver.read(appID).window != "Practice" {
+        // A new window takes a moment to be known by its name, and longer while the app starts.
+        for _ in 0 ..< 500 where try await driver.read(appID).window != "Practice" {
             try await Task.sleep(for: .milliseconds(20))
         }
     }

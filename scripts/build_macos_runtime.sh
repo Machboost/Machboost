@@ -101,6 +101,7 @@ import dflash_mlx
 import mlx
 import mlx_lm
 import mlx_vlm
+import pypdfium2
 # Fails when an update to mflux starts to need a package that is left out.
 from mflux.models.z_image.variants.z_image import ZImage
 
@@ -116,6 +117,7 @@ print(json.dumps({
     "mlx": getattr(mlx, "__version__", "installed"),
     "mlx_lm": getattr(mlx_lm, "__version__", "installed"),
     "mlx_vlm": getattr(mlx_vlm, "__version__", "installed"),
+    "pypdfium2": pypdfium2.version.PYPDFIUM_INFO.version,
 }, sort_keys=True))
 PY
 
