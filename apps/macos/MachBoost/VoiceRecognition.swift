@@ -110,7 +110,16 @@ final class AnalyzerSpeechRecognizer: SpeechRecognizing {
         guard installed.contains(supported.identifier(.bcp47)) else {
             throw VoiceProblem.languageNotDownloaded(supported)
         }
+        try await claim(supported)
         return supported
+    }
+
+    /// macOS wants an app to say which language it uses, and allows only a few at a time.
+    private static func claim(_ language: Locale) async throws {
+        let claimed = await AssetInventory.reservedLocales
+        guard !claimed.contains(where: { $0.identifier(.bcp47) == language.identifier(.bcp47) }) else { return }
+        for other in claimed { await AssetInventory.release(reservedLocale: other) }
+        try await AssetInventory.reserve(locale: language)
     }
 }
 
