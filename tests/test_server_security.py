@@ -444,13 +444,21 @@ class DocumentRouteTests(ServerCase):
         for method, headers, expected in (
             ("POST", json_type, 401),
             ("POST", {**json_type, "Authorization": f"Bearer {key}"}, 403),
-            ("POST", {**ADMIN, **json_type, "Origin": "https://evil.example"}, 403),
             ("GET", ADMIN, 404),
         ):
             with self.subTest(method=method, expected=expected):
                 status, body = ask(method, headers)
                 self.assertEqual(status, expected, body)
                 self.assertNotIn("private words", body)
+
+    def test_a_website_cannot_have_files_read_from_a_server_without_a_key(self) -> None:
+        page = self.root / "a.html"
+        page.write_text("<p>private words</p>")
+        self.start()
+        self.assertEqual(self.request("/api/documents/read", {"path": str(page)})[0], 200)
+        status, body = self.request("/api/documents/read", {"path": str(page)}, WEBSITE)
+        self.assertEqual(status, 403)
+        self.assertNotIn("private words", str(body))
 
 
 if __name__ == "__main__":
