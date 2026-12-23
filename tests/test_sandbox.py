@@ -31,6 +31,11 @@ def call(name, **arguments):
     return {"id": "1", "function": {"name": name, "arguments": arguments}}
 
 
+def last_line(result):
+    """What the command itself said. Apple's tools may first print a warning about Xcode."""
+    return result.output.splitlines()[-1].strip()
+
+
 class Sandboxed(unittest.TestCase):
     """A project and, next to it, files that are none of its business."""
 
@@ -107,7 +112,7 @@ class FileTests(Sandboxed):
             f"echo x > '{self.outside}/secret'",
             f"rm '{self.outside}/secret'",
             f"chmod 777 '{self.outside}'",
-            f"TMPDIR='{self.outside}' mktemp",
+            f"mktemp '{self.outside}/new.XXXXXX'",
             "echo x > /private/tmp/machboost-test-escape",
             "echo x >> /Users/Shared/machboost-test-escape",
         ):
@@ -214,7 +219,7 @@ class GitTests(Sandboxed):
         self.addCleanup(sandbox.close)
         self.addCleanup(runner.close)
         commit = "echo 2 > a; git add a; git -c user.name=t -c user.email=t@example.com commit -qm two; git log --oneline | wc -l"
-        self.assertEqual(runner.run(commit, timeout=30).output.strip(), "2")
+        self.assertEqual(last_line(runner.run(commit, timeout=30)), "2")
         self.assertNotEqual(runner.run("git config core.fsmonitor evil", timeout=30).exit_code, 0)
         # A forged link must not open a folder that knows nothing of this project.
         (copy / ".git").write_text(f"gitdir: {self.outside}\n")
@@ -228,7 +233,7 @@ class GitTests(Sandboxed):
         self.addCleanup(sandbox.close)
         self.addCleanup(runner.close)
         commit = "echo 2 > b; git add b; git -c user.name=t -c user.email=t@example.com commit -qm two; git log --oneline | wc -l"
-        self.assertEqual(runner.run(commit, timeout=30).output.strip(), "1")
+        self.assertEqual(last_line(runner.run(commit, timeout=30)), "1")
         (self.root / ".env").write_text(SECRET)
         (part / ".env").write_text("mine")
         self.assertEqual(runner.run("cat ../a; cat .env; cat ../.env 2>/dev/null", timeout=30).output, "1\nmine")
@@ -297,7 +302,7 @@ class NetworkTests(Sandboxed):
             port = free.getsockname()[1]
         started = self.run_it(f"exec /usr/bin/python3 -m http.server {port} --bind 127.0.0.1", background=True)
         self.assertIsNotNone(started.process_id, started.output)
-        result = self.run_it(f"curl -s -o /dev/null -w '%{{http_code}}' http://localhost:{port}/")
+        result = self.run_it(f"curl -s --retry 20 --retry-delay 1 --retry-connrefused -o /dev/null -w '%{{http_code}}' http://localhost:{port}/")
         self.assertEqual(result.output, "200")
         self.runner.stop(started.process_id)
         self.assertFalse(self.connects(port))
@@ -418,7 +423,7 @@ class ProgramTests(Sandboxed):
             "'com.apple.pasteboard.1', 'com.apple.tccd', 'com.apple.dnssd.service') "
             "if c.bootstrap_look_up(b, n.encode(), ctypes.byref(p)) == 0])"
         )
-        self.assertEqual(self.run_it(f'/usr/bin/python3 -c "{look}"').output, "[]\n")
+        self.assertEqual(last_line(self.run_it(f'/usr/bin/python3 -c "{look}"')), "[]")
 
     def test_ordinary_programs_end_with_an_answer_or_an_error_and_never_crash(self):
         reports = Path.home() / "Library/Logs/DiagnosticReports"
