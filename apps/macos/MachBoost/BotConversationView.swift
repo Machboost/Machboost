@@ -25,7 +25,13 @@ struct BotConversationView: View {
     private var bots: BotsModel { appState.bots }
     /// Older servers have no conversations, so their bots show only what they did.
     private var tabs: [BotPanelTab] {
-        bots.hasConversations ? BotPanelTab.allCases : BotPanelTab.allCases.filter { ![.browser, .pages].contains($0) }
+        BotPanelTab.allCases.filter { tab in
+            switch tab {
+            case .browser, .pages: bots.hasConversations
+            case .mac: bots.overview?.settings.supportsMac == true
+            default: true
+            }
+        }
     }
     private var openTab: BotPanelTab? {
         bots.hasConversations ? panel : panel.flatMap { tabs.contains($0) ? $0 : nil } ?? .runs
@@ -212,6 +218,7 @@ struct BotConversationView: View {
                 share: send,
                 clearData: { Task { await bots.browsers.clearData(for: bot.id) } }
             )
+        case .mac: scroll { BotMacView(bot: bot, control: bots.mac, change: change) }
         case .pages: BotPagesView(bot: bot, openPageID: $openPageID)
         case .runs: scroll { BotRunsView(bot: bot) }
         case .notes: scroll { BotNotesView(bot: bot) }
@@ -309,6 +316,7 @@ struct BotConversationView: View {
     }
 
     private func runNow() {
+        bots.mac.invite(bot.id)
         Task {
             await appState.performBotAction { try await $0.runBot(id: bot.id) }
             try? await bots.refreshConversation(botID: bot.id, using: appState.api)
@@ -340,6 +348,7 @@ struct BotConversationView: View {
         case "notes": panel = .notes
         case "about": panel = .about
         case "browser-empty": panel = .browser
+        case "mac": panel = .mac
         case "page": open(UITestBotFixture.samplePage)
         case "browser-bot":
             if let url = BotBrowserAddress.url(from: "example.com/import-retries") { openInBrowser(url) }
@@ -537,7 +546,7 @@ private struct BotChatView: View {
     /// Shown before the first message only, so that it does not nag.
     private var modelWarning: String? {
         guard bot.fileRoot != nil || !bot.grants.isEmpty || (bot.web ?? .off) != .off
-            || (bot.browser ?? .off) != .off else { return nil }
+            || (bot.browser ?? .off) != .off || (bot.mac ?? .off) != .off else { return nil }
         return appState.botModels.first { $0.name == bot.model }?.toolWarning
     }
 
@@ -583,7 +592,9 @@ private struct BotChatView: View {
                 setFileRoot: { root in change { $0.fileRoot = root } },
                 setWeb: { web in change { $0.web = web } },
                 browser: bots.overview?.settings.supportsBrowser == true ? bot.browser ?? .off : nil,
-                setBrowser: { access in change { $0.browser = access } }
+                setBrowser: { access in change { $0.browser = access } },
+                mac: bots.overview?.settings.supportsMac == true ? bot.mac ?? .off : nil,
+                setMac: { access in change { $0.mac = access } }
             ) {
                 Divider()
                 Button("Schedule, tools, and teammates…", action: edit)
