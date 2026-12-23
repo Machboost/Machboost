@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import argparse
 import base64
 from http.client import HTTPConnection
+from io import StringIO
 import json
 from pathlib import Path
 import threading
@@ -13,6 +15,7 @@ from unittest import mock
 from machboost.bot_images import MAKE_IMAGE, FileImageStore, ImageStoreLimits, ImageTools
 from machboost.bots import BotConfig, BotConflict, BotNotFound, BotReply
 from machboost.image_api import IMAGES_PATH
+from machboost.image_cli import run_image
 from machboost.image_engine import ImageStopped
 from machboost.image_models import IMAGE_MODELS
 from machboost.image_rules import SEXUAL, ImageRefused
@@ -234,6 +237,17 @@ class RouteTests(api.BotAPITestCase):
             if code:
                 self.assertIn(code, json.dumps(body))
         self.assertEqual(self.images.requests, [])
+
+    def test_the_command_line_shows_a_refusal_in_words(self) -> None:
+        errors = StringIO()
+        args = argparse.Namespace(
+            prompt="nude", output=Path("unused-picture.png"), count=1, model=None, size="square",
+            steps=None, seed=None, json=False, timeout=10,
+            endpoint=f"http://127.0.0.1:{self.server.server_address[1]}",
+        )
+        with mock.patch.dict("os.environ", {"MACHBOOST_API_TOKEN": api.TOKEN}):
+            self.assertEqual(run_image(args, error_stream=errors), 2)
+        self.assertIn("error: MachBoost does not make sexual images.", errors.getvalue())
 
     def test_streams_as_events_or_lines(self) -> None:
         payload = {"prompt": "a fox", "stream": True}
