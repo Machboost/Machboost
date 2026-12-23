@@ -1,367 +1,335 @@
-const configuredRepository =
-  document.documentElement.dataset.repository?.trim() ?? "";
-const pageOwner = location.hostname.endsWith(".github.io")
-  ? location.hostname.split(".")[0]
-  : "";
-const pageProject = location.pathname.split("/").filter(Boolean)[0] ?? "";
-const repositoryPattern = /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/;
-const repository = repositoryPattern.test(configuredRepository)
-  ? configuredRepository
-  : pageOwner && pageProject
-    ? `${pageOwner}/${pageProject}`
-    : "Machboost/Machboost";
-const repositoryURL = repository
-  ? `https://github.com/${repository}`
-  : "https://github.com";
-const latestReleaseURL = `${repositoryURL}/releases/latest`;
+import { features } from "./features.js";
 
-function initializeIcons() {
-  window.lucide?.createIcons({
-    attrs: { "aria-hidden": "true", "stroke-width": "1.7" },
-  });
+const DEFAULT_REPOSITORY = "Machboost/Machboost";
+const RELEASE_TIMEOUT_MS = 4000;
+const THINKING_MS = 1100;
+const COPIED_MS = 1800;
+// Any higher and the eyes would leave the face.
+const MAX_LOOK_UP = -0.5;
+
+const root = document.documentElement;
+const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+const find = (selector, within = document) => within.querySelector(selector);
+const findAll = (selector, within = document) => [...within.querySelectorAll(selector)];
+
+function make(tag, className = "", text = "") {
+  const element = document.createElement(tag);
+  element.className = className;
+  element.textContent = text;
+  return element;
 }
+
+function makeFace(...classes) {
+  const face = make("span", ["face", ...classes].join(" "));
+  face.setAttribute("aria-hidden", "true");
+  return face;
+}
+
+function setMood(face, mood) {
+  face.classList.remove("is-thinking", "is-asking", "is-stuck");
+  if (mood) face.classList.add(`is-${mood}`);
+}
+
+// Links
+
+function repositoryName() {
+  const name = root.dataset.repository ?? "";
+  return /^[\w.-]+\/[\w.-]+$/.test(name) ? name : DEFAULT_REPOSITORY;
+}
+
+const repository = repositoryName();
 
 function initializeRepositoryLinks() {
-  document.querySelectorAll("[data-repository-path]").forEach((link) => {
-    link.href = `${repositoryURL}${link.dataset.repositoryPath ?? ""}`;
-  });
-  document.querySelectorAll("[data-repository-text]").forEach((span) => {
-    span.textContent = repository || "OWNER/machboost";
+  findAll("[data-repository-path]").forEach((link) => {
+    link.href = `https://github.com/${repository}${link.dataset.repositoryPath}`;
   });
 }
 
-function initializeMobileNavigation() {
-  const button = document.querySelector(".mobile-menu");
-  const navigation = document.getElementById("mobile-nav");
-  const close = () => {
-    button.setAttribute("aria-expanded", "false");
-    button.setAttribute("aria-label", "Open navigation");
-    navigation.hidden = true;
-  };
-  button.addEventListener("click", () => {
-    const isOpen = button.getAttribute("aria-expanded") === "true";
-    button.setAttribute("aria-expanded", String(!isOpen));
-    button.setAttribute(
-      "aria-label",
-      isOpen ? "Open navigation" : "Close navigation",
-    );
-    navigation.hidden = isOpen;
-  });
-  navigation
-    .querySelectorAll("a")
-    .forEach((link) => link.addEventListener("click", close));
-  document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && !navigation.hidden) {
-      close();
-      button.focus();
-    }
-  });
-  matchMedia("(min-width: 801px)").addEventListener("change", close);
+function isReleaseFile(address) {
+  const url = new URL(address);
+  const folder = `/${repository}/releases/download/`.toLowerCase();
+  return url.origin === "https://github.com" && url.pathname.toLowerCase().startsWith(folder);
 }
+
+async function newestDiskImage() {
+  const response = await fetch(`https://api.github.com/repos/${repository}/releases/latest`, {
+    headers: { Accept: "application/vnd.github+json" },
+    referrerPolicy: "no-referrer",
+    signal: AbortSignal.timeout(RELEASE_TIMEOUT_MS),
+  });
+  if (!response.ok) throw new Error("Release unavailable");
+  const { assets } = await response.json();
+  const image = assets.find(({ name }) => /^MachBoost-.*-arm64\.dmg$/.test(name));
+  if (!isReleaseFile(image.browser_download_url)) throw new Error("Unexpected address");
+  return image.browser_download_url;
+}
+
+// GitHub is contacted only after someone asks for the download. Without an answer, or with a
+// modified click, the link still leads to the release page.
+function initializeDownloads() {
+  findAll("[data-download]").forEach((link) => {
+    link.addEventListener("click", async (event) => {
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      location.assign(await newestDiskImage().catch(() => link.href));
+    });
+  });
+}
+
+function initializeMenu() {
+  const menu = find("#site-nav");
+  menu.addEventListener("click", (event) => {
+    if (event.target.closest("a") && menu.matches(":popover-open")) menu.hidePopover();
+  });
+}
+
+// Tabs
 
 function initializeTabs() {
-  const tabs = [...document.querySelectorAll('.code-tabs [role="tab"]')];
-  function select(tab, focus = false) {
-    tabs.forEach((item) => {
-      const selected = item === tab;
-      item.setAttribute("aria-selected", String(selected));
-      item.tabIndex = selected ? 0 : -1;
-      document.getElementById(item.getAttribute("aria-controls")).hidden =
-        !selected;
-    });
-    if (focus) tab.focus();
-  }
-  tabs.forEach((tab, index) => {
-    tab.addEventListener("click", () => select(tab));
-    tab.addEventListener("keydown", (event) => {
-      const targets = {
-        ArrowRight: (index + 1) % tabs.length,
-        ArrowLeft: (index + tabs.length - 1) % tabs.length,
-        Home: 0,
-        End: tabs.length - 1,
-      };
-      if (Object.hasOwn(targets, event.key)) {
+  findAll("[data-tabs]").forEach((list) => {
+    const tabs = findAll("button", list);
+    const panelOf = (tab) => document.getElementById(tab.getAttribute("aria-controls"));
+    const select = (tab) =>
+      tabs.forEach((item) => {
+        item.setAttribute("aria-selected", String(item === tab));
+        item.tabIndex = item === tab ? 0 : -1;
+        panelOf(item).hidden = item !== tab;
+      });
+
+    list.setAttribute("role", "tablist");
+    list.setAttribute("aria-orientation", list.dataset.tabs);
+    tabs.forEach((tab, index) => {
+      tab.setAttribute("role", "tab");
+      panelOf(tab).setAttribute("role", "tabpanel");
+      panelOf(tab).setAttribute("aria-labelledby", tab.id);
+      tab.addEventListener("click", () => select(tab));
+      tab.addEventListener("keydown", (event) => {
+        const next = {
+          ArrowDown: index + 1,
+          ArrowRight: index + 1,
+          ArrowUp: index - 1,
+          ArrowLeft: index - 1,
+          Home: 0,
+          End: -1,
+        }[event.key];
+        if (next === undefined) return;
         event.preventDefault();
-        select(tabs[targets[event.key]], true);
-      }
+        const target = tabs.at(next % tabs.length);
+        select(target);
+        target.focus();
+      });
+    });
+    select(tabs[0]);
+  });
+}
+
+// The first screen: a scripted talk with the main bot
+
+const talks = [
+  {
+    say: "Brief me on my project every weekday.",
+    reply:
+      "I made a bot for that. It can’t read anything yet, so pick the folder it should look at.",
+    card: { face: ["coat-orange", "tall"], title: "Morning project brief", detail: "New bot" },
+  },
+  {
+    say: "Check my order. You’ll need my login.",
+    reply:
+      "The page is open beside us. Signing in is your part: take control, and hand the page back when you’re in.",
+    mood: "asking",
+  },
+  {
+    say: "Turn this week’s issues into a chart.",
+    reply: "Done. You can click around in it, and it works offline.",
+    card: { page: true, title: "Issues this week", detail: "Interactive page" },
+  },
+];
+
+function talkCard({ face, title, detail }) {
+  const card = make("div", "talk-card");
+  const words = make("span");
+  words.append(make("b", "", title), make("i", "", detail));
+  card.append(face ? makeFace(...face) : make("span", "page-icon"), words);
+  return card;
+}
+
+function initializeTalk() {
+  const log = find("#talk-log");
+  const face = find("#hero-face");
+  const choices = find("#talk-say");
+  let pending;
+
+  const answer = ({ reply, card, mood }) => {
+    setMood(face, mood);
+    log.replaceChildren(make("p", "bubble", reply));
+    if (card) log.append(talkCard(card));
+  };
+  const say = (talk, button) => {
+    clearTimeout(pending);
+    setMood(face, "thinking");
+    findAll("button", choices).forEach((item) => {
+      item.classList.toggle("is-quiet", item !== button);
+    });
+    log.replaceChildren(make("p", "bubble is-waiting", "Working"));
+    pending = setTimeout(answer, THINKING_MS, talk);
+  };
+
+  talks.forEach((talk) => {
+    const button = make("button", "", talk.say);
+    button.type = "button";
+    button.addEventListener("click", () => say(talk, button));
+    choices.append(button);
+  });
+  choices.hidden = false;
+}
+
+// The big face looks at the pointer.
+function initializeGaze() {
+  const face = find("#hero-face");
+  const hero = find(".hero");
+  let frame;
+  hero.addEventListener("pointermove", ({ clientX, clientY }) => {
+    if (reducedMotion.matches || frame) return;
+    frame = requestAnimationFrame(() => {
+      frame = undefined;
+      const box = face.getBoundingClientRect();
+      const x = (clientX - box.left - box.width / 2) / (innerWidth / 2);
+      const y = (clientY - box.top - box.width * 0.3) / (innerHeight / 2);
+      face.style.setProperty("--look-x", Math.max(-1, Math.min(1, x)).toFixed(3));
+      face.style.setProperty("--look-y", Math.max(MAX_LOOK_UP, Math.min(1, y)).toFixed(3));
     });
   });
 }
 
-function autoplayWhileVisible(element, play) {
-  const motion = matchMedia("(prefers-reduced-motion: reduce)");
-  const timers = new Set();
-  let visible = false;
-  let running = false;
-  let settle = () => {};
-  const later = (action, delay) => {
-    if (!running) return;
-    const timer = setTimeout(() => {
-      timers.delete(timer);
-      if (running) action();
-    }, delay);
-    timers.add(timer);
-  };
-  const pause = () => {
-    running = false;
-    timers.forEach(clearTimeout);
-    timers.clear();
-    settle();
-    element.dataset.playback = motion.matches ? "reduced-motion" : "paused";
-  };
-  const update = () => {
-    const allowed =
-      visible &&
-      !document.hidden &&
-      !motion.matches &&
-      !element.contains(document.activeElement);
-    if (!allowed) {
-      if (running) pause();
-      else
-        element.dataset.playback = motion.matches ? "reduced-motion" : "paused";
-    } else if (!running) {
-      running = true;
-      element.dataset.playback = "playing";
-      settle = play(later);
-    }
-  };
-  const observer = new IntersectionObserver(
-    ([entry]) => {
-      visible = entry.isIntersecting;
-      update();
+// The rest of the page
+
+function initializePause() {
+  const button = find("[data-pause]");
+  button.hidden = false;
+  button.addEventListener("click", () => {
+    const paused = root.classList.toggle("bots-paused");
+    find("[data-pause-label]").textContent = paused ? "Resume bots" : "Pause bots";
+  });
+}
+
+function initializeApproval() {
+  const buttons = find("[data-triage-buttons]");
+  const outcomes = {
+    approve: {
+      mood: "thinking",
+      status: "Working",
+      title: "Looking around: back at work.",
+      note: "Approved, once. The next call asks again.",
     },
-    { threshold: 0.2 },
+    deny: {
+      status: "Ready",
+      title: "Eyes open: ready when you are.",
+      note: "Denied. The bot is told, and works with what it has.",
+    },
+  };
+  buttons.hidden = false;
+  buttons.addEventListener("click", ({ target }) => {
+    const outcome = outcomes[target.dataset.triage];
+    if (!outcome) return;
+    findAll("[data-triage-face]").forEach((face) => setMood(face, outcome.mood));
+    const status = find("[data-triage-status]");
+    status.textContent = outcome.status;
+    status.classList.remove("is-amber");
+    find("[data-triage-title]").textContent = outcome.title;
+    find("[data-triage-note]").textContent = outcome.note;
+    find("#crew-triage-panel").focus();
+    buttons.hidden = true;
+  });
+}
+
+function initializeBrowser() {
+  const demo = find("#browser-demo");
+  const button = find("[data-browser-control]");
+  const faces = findAll("[data-browser-face]");
+  const show = (holder, { status, state, mood, action }) => {
+    demo.dataset.holder = holder;
+    find("[data-browser-status]").textContent = status;
+    find("[data-browser-state]").textContent = state;
+    button.textContent = action;
+    faces.forEach((face) => setMood(face, mood));
+  };
+  const atWork = { status: "Reading the page", state: "Working", mood: "thinking", action: "Take control" };
+
+  button.hidden = false;
+  show("bot", atWork);
+  button.addEventListener("click", () => {
+    if (demo.dataset.holder === "person") {
+      show("bot", { status: "Researcher is using this page", state: "Ready", action: "Take control" });
+      find("[data-browser-step]").classList.remove("is-now");
+      find("[data-browser-answer]").hidden = false;
+    } else {
+      show("person", {
+        status: "You have control. Researcher is waiting.",
+        state: "Waiting for you",
+        action: "Hand back",
+      });
+    }
+  });
+}
+
+function initializeDashboard() {
+  const dashboard = find("#dashboard");
+  const legend = find(".legend", dashboard);
+  legend.hidden = false;
+  findAll("button", legend).forEach((button) => {
+    button.addEventListener("click", () => {
+      const shown = button.getAttribute("aria-pressed") !== "true";
+      button.setAttribute("aria-pressed", String(shown));
+      findAll(`.chart [data-series="${button.dataset.series}"]`, dashboard).forEach((bar) => {
+        bar.hidden = !shown;
+      });
+    });
+  });
+}
+
+function initializeFeatures() {
+  const live = features.filter((feature) => feature.live);
+  find("#feature-list").append(
+    ...live.map(({ id, face, ask, answer }) => {
+      const item = make("li");
+      const words = make("div");
+      item.id = id;
+      words.append(make("h3", "", ask), make("p", "", answer));
+      item.append(makeFace(face), words);
+      return item;
+    }),
   );
-  observer.observe(element);
-  element.addEventListener("focusin", update);
-  element.addEventListener("focusout", () => queueMicrotask(update));
-  document.addEventListener("visibilitychange", update);
-  motion.addEventListener("change", update);
-  window.addEventListener("pagehide", pause);
-  window.addEventListener("pageshow", update);
-  update();
-}
-
-function initializeWorkflow() {
-  const examples = {
-    chat: {
-      question: "What should I know before the next release?",
-      answer:
-        "The release notes mention three changes: a new search endpoint, stricter input validation, and an updated client SDK.",
-      activity: "Context: release-notes.md",
-      input: "Ask a follow-up...",
-      label: "YOUR MODEL. YOUR CONTEXT.",
-      title: "Pick up the conversation.",
-      description:
-        "Keep files attached across follow-ups and your model resident between requests. Your next question doesn't have to start over.",
-      link: "Meet the app",
-      href: "#features",
-    },
-    code: {
-      question: "Add a check for an empty search query.",
-      answer:
-        "I read the search handler and added input validation. The change is ready for you to review in the workspace diff.",
-      activity: "Read search.py → edited validation → review diff",
-      input: "Review the change or ask for another...",
-      label: "A WORKSPACE, WITH YOUR PERMISSION",
-      title: "From context to a change.",
-      description:
-        "Use a model with tool support to inspect your repository and make focused edits. Choose access permissions and keep the changes in view.",
-      link: "Explore coding in the app",
-      href: "#features",
-    },
-    team: {
-      question: "Use the team's Studio for this conversation.",
-      answer:
-        "This conversation uses the shared host's model. Your repository tools stay on this computer; inference requests go to the Studio.",
-      activity: "Shared host: Studio · model resident",
-      input: "Ask using the connected host...",
-      label: "YOUR NETWORK. A SHARED MODEL.",
-      title: "Give compute some company.",
-      description:
-        "Keep models loaded on a shared Mac. Connect with a scoped key and let teammates use the same server from their app or compatible API client.",
-      link: "See the shared setup",
-      href: "#team",
-    },
-  };
-  const tabs = [...document.querySelectorAll("[data-workflow]")];
-  let currentIndex = 0;
-  function select(tab, focus = false, later = null) {
-    currentIndex = tabs.indexOf(tab);
-    const example = examples[tab.dataset.workflow];
-    tabs.forEach((item) => {
-      const selected = item === tab;
-      item.setAttribute("aria-selected", String(selected));
-      item.tabIndex = selected ? 0 : -1;
-    });
-    document
-      .getElementById("workflow-panel")
-      .setAttribute("aria-labelledby", tab.id);
-    for (const field of [
-      "question",
-      "answer",
-      "label",
-      "title",
-      "description",
-    ]) {
-      document.getElementById(`demo-${field}`).textContent = example[field];
-    }
-    document.querySelector("#demo-activity > span").textContent =
-      example.activity;
-    document.getElementById("demo-input-text").textContent = example.input;
-    const link = document.getElementById("demo-link");
-    link.replaceChildren(document.createTextNode(`${example.link} `));
-    const icon = document.createElement("i");
-    icon.dataset.lucide = "arrow-up-right";
-    link.append(icon);
-    link.href = example.href;
-    initializeIcons();
-    if (focus) tab.focus();
-    const output = document.getElementById("demo-answer");
-    const panel = document.getElementById("workflow-panel");
-    const finish = () => {
-      output.textContent = example.answer;
-      panel.setAttribute("aria-busy", "false");
-    };
-    if (later) {
-      output.textContent = "";
-      panel.setAttribute("aria-busy", "true");
-      let position = 0;
-      const write = () => {
-        position += 3;
-        output.textContent = example.answer.slice(0, position);
-        if (position < example.answer.length) later(write, 25);
-        else finish();
-      };
-      later(write, 350);
-    } else finish();
-    return finish;
-  }
-  tabs.forEach((tab, index) => {
-    tab.addEventListener("click", () => select(tab));
-    tab.addEventListener("keydown", (event) => {
-      const targets = {
-        ArrowRight: (index + 1) % tabs.length,
-        ArrowLeft: (index + tabs.length - 1) % tabs.length,
-        Home: 0,
-        End: tabs.length - 1,
-      };
-      if (Object.hasOwn(targets, event.key)) {
-        event.preventDefault();
-        select(tabs[targets[event.key]], true);
-      }
-    });
-  });
-  autoplayWhileVisible(document.querySelector(".workflow-demo"), (later) => {
-    let settle = () => {};
-    const cycle = () => {
-      settle = select(tabs[currentIndex], false, later);
-      later(() => {
-        currentIndex = (currentIndex + 1) % tabs.length;
-        cycle();
-      }, 8000);
-    };
-    cycle();
-    return () => settle();
-  });
+  find("#more").hidden = live.length === 0;
 }
 
 function initializeCopyButtons() {
-  document.querySelectorAll(".copy-button").forEach((button) => {
-    const label = button.getAttribute("aria-label");
-    let resetTimer;
+  findAll(".copy").forEach((button) => {
+    const label = button.firstChild;
+    const announce = find("#announce");
+    button.hidden = false;
     button.addEventListener("click", async () => {
-      const target = document.getElementById(button.dataset.copyTarget);
       try {
-        await navigator.clipboard.writeText(target.textContent);
-        button.setAttribute("aria-label", "Copied");
-        button.innerHTML = '<i data-lucide="check"></i>';
-        document.getElementById("copy-status").textContent =
-          "Example copied to clipboard.";
-        initializeIcons();
-        clearTimeout(resetTimer);
-        resetTimer = setTimeout(() => {
-          button.setAttribute("aria-label", label);
-          button.innerHTML = '<i data-lucide="copy"></i>';
-          initializeIcons();
-        }, 1800);
+        await navigator.clipboard.writeText(find("code", button.parentElement).textContent);
+        label.textContent = "Copied";
+        announce.textContent = "Copied to the clipboard.";
       } catch {
-        document.getElementById("copy-status").textContent =
-          "Clipboard unavailable. Select the example text to copy it.";
+        announce.textContent = "Could not copy. Select the text to copy it yourself.";
+        label.textContent = "Select to copy";
       }
+      setTimeout(() => (label.textContent = "Copy"), COPIED_MS);
     });
   });
 }
 
-async function initializeRelease() {
-  const status = document.getElementById("release-status");
-  const downloadButtons = document.querySelectorAll("[data-download]");
-  if (!repository) return;
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 8000);
-  try {
-    const response = await fetch(
-      `https://api.github.com/repos/${repository}/releases/latest`,
-      {
-        headers: { Accept: "application/vnd.github+json" },
-        signal: controller.signal,
-      },
-    );
-    if (!response.ok) throw new Error("Release unavailable");
-    const release = await response.json();
-    const dmg = release.assets?.find((asset) =>
-      /^MachBoost-.*-arm64\.dmg$/.test(asset.name),
-    );
-    const trustedAsset = (asset) => {
-      try {
-        const url = new URL(asset?.browser_download_url);
-        return (
-          url.origin === "https://github.com" &&
-          url.pathname
-            .toLowerCase()
-            .startsWith(`/${repository.toLowerCase()}/releases/download/`)
-        );
-      } catch {
-        return false;
-      }
-    };
-    if (!trustedAsset(dmg)) throw new Error("DMG unavailable");
-    downloadButtons.forEach((button) => {
-      button.href = dmg.browser_download_url;
-    });
-    const size =
-      Number.isFinite(dmg.size) && dmg.size > 0
-        ? `${(dmg.size / 1024 / 1024).toFixed(0)} MB`
-        : "DMG";
-    status.textContent = `${release.tag_name} · ${size} · Apple Silicon · macOS 14+`;
-    const checksum = release.assets.find(
-      (asset) => asset.name === `${dmg.name}.sha256`,
-    );
-    if (trustedAsset(checksum)) {
-      document.querySelector(".checksum-link").insertAdjacentElement(
-        "afterend",
-        Object.assign(document.createElement("a"), {
-          href: checksum.browser_download_url,
-          textContent: "SHA-256",
-          className: "checksum-download",
-        }),
-      );
-    }
-  } catch {
-    downloadButtons.forEach((button) => {
-      button.href = latestReleaseURL;
-    });
-    status.textContent =
-      "Apple Silicon · macOS 14+ · Download from GitHub Releases";
-  } finally {
-    clearTimeout(timeout);
-  }
-}
-
-initializeIcons();
 initializeRepositoryLinks();
-initializeMobileNavigation();
+initializeFeatures();
 initializeTabs();
-initializeWorkflow();
+initializeMenu();
+initializeDownloads();
+initializePause();
+initializeTalk();
+initializeGaze();
+initializeApproval();
+initializeBrowser();
+initializeDashboard();
 initializeCopyButtons();
-initializeRelease();
