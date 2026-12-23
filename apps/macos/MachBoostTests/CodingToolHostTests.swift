@@ -13,9 +13,13 @@ final class CodingToolHostTests: XCTestCase {
             .resolvingSymlinksInPath()
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         try "let greeting = \"hello\"\n".write(to: file("App.swift"), atomically: true, encoding: .utf8)
+        // Commands keep their caches here instead of among the person's own.
+        setenv("MACHBOOST_HOME", root.path + "-state", 1)
     }
 
     override func tearDownWithError() throws {
+        unsetenv("MACHBOOST_HOME")
+        try? FileManager.default.removeItem(atPath: root.path + "-state")
         try FileManager.default.removeItem(at: root)
     }
 
