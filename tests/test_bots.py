@@ -1274,10 +1274,12 @@ class RuntimeModelTests(BotTestCase):
         self.addCleanup(runtime.close)
         store = SQLiteBotStore(self.root / "real.sqlite3")
         self.addCleanup(store.close)
+        connectors = MCPConnectorManager(self.extensions)
+        self.addCleanup(connectors.close)
         service = BotService(
             store,
             RuntimeBotModel(runtime, store.settings),
-            GrantedBotTools(store, MCPConnectorManager(self.extensions)),
+            GrantedBotTools(store, connectors),
             IdleInferenceGate(interactive_activity(runtime), store.settings),
         )
         service.update_settings({"idle_grace_seconds": 0, "poll_seconds": 0.01})
