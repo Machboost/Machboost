@@ -23,7 +23,8 @@ DEFAULT_SITES = (
 # Other people's files, other apps' data, and temporary files of other programs.
 HIDDEN = (
     "/Users", "/Volumes", "/Network", "/private/tmp", "/private/var/folders", "/private/var/tmp",
-    "/private/var/root", "/private/var/log", "/Library/Keychains", "/Library/Application Support",
+    "/private/var/root", "/private/var/log", "/private/var/db/diagnostics", "/Library/Keychains",
+    "/Library/Application Support",
     "/opt/homebrew/var", "/usr/local/var", "/cores",
 )
 # In the home folder. Not even a project that contains one of these can read it.
