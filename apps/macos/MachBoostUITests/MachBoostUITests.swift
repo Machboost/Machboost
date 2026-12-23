@@ -1005,7 +1005,22 @@ final class MachBoostUITests: XCTestCase {
         }
         app.launch()
         app.activate()
+        dismissSystemPrompts()
         return app
+    }
+
+    /// Declines whatever macOS asks. Its questions lie over the app and take the clicks.
+    @MainActor
+    private func dismissSystemPrompts() {
+        let prompts = XCUIApplication(bundleIdentifier: "com.apple.UserNotificationCenter").dialogs
+        for _ in 0..<3 where prompts.firstMatch.exists {
+            let prompt = prompts.firstMatch
+            let words = prompt.staticTexts.allElementsBoundByIndex.map { $0.value as? String ?? $0.label }
+            let answers = prompt.buttons.allElementsBoundByIndex.map { $0.title.isEmpty ? $0.label : $0.title }
+            print("macOS asked: \(words) \(answers)")
+            let decline = prompt.buttons.matching(NSPredicate(format: "title BEGINSWITH 'Don' OR label BEGINSWITH 'Don'")).firstMatch
+            (decline.exists ? decline : prompt.buttons.firstMatch).click()
+        }
     }
 
     nonisolated private func repositoryRoot() -> String {
