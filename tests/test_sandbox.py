@@ -381,6 +381,20 @@ class ProxyTests(unittest.TestCase):
         self.assertTrue(answer.endswith(b"answer"))
         self.assertEqual(far.recv(4096), self.hello("good.example") + b"more")
 
+    def test_a_failed_download_does_not_look_like_a_missing_package(self):
+        class Fetcher:
+            def fetch(self, url, limits, *, accept, keep_partial=False):
+                if "missing" in url:
+                    raise ValueError("The package returned HTTP 404")
+                raise ValueError("could not be downloaded") from OSError("offline")
+
+        for name, code in (("missing", b" 404 "), ("offline", b" 502 ")):
+            proxy = SiteProxy(self.Gate("proxy.golang.org"), fetcher=Fetcher())
+            self.addCleanup(proxy.close)
+            with socket.create_connection(("127.0.0.1", proxy.port), timeout=5) as client:
+                client.sendall(f"GET /go/{name}/@v/list HTTP/1.0\r\n\r\n".encode())
+                self.assertIn(code, client.recv(4096))
+
     def test_broken_greetings_name_no_site(self):
         whole = self.hello("good.example")
         self.assertEqual(hello_site(whole), "good.example")
