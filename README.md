@@ -276,8 +276,25 @@ but asks before the rest, `plan` blocks mutations, and `bypass` allows workspace
 actions without prompts. Built-in file tools cannot escape the selected workspace
 or access `.git` metadata, and files that usually hold secrets, such as `.env`, need your
 approval even to read. An approval shows the full change and covers nothing else. Every
-command MachBoost starts ends with it, even after a crash. Shell commands run with your user permissions, not in an
-OS sandbox; review commands before approving them. Tool results include failure
+command MachBoost starts ends with it, even after a crash.
+
+On a Mac, commands run in a sandbox that macOS enforces, whichever permission mode is on.
+They can change files in the workspace and temporary files only. They cannot read the rest
+of your home folder, start other apps, change the programs Git runs, or reach MachBoost.
+On the internet they reach package registries (npm, PyPI, crates.io, and Go) and nothing else.
+They get a home folder of their own, and none of your account's variables that could hold a key.
+When something is refused, MachBoost names it, and you can allow that one thing once or for
+the project. `/sandbox` shows what is allowed, `/sandbox forget` takes it back, and
+`/sandbox off` or `--no-sandbox` runs commands with everything your account can do. The
+model has no way to do any of this.
+
+The sandbox has limits. A command can send your project's files to a package registry, for
+example by publishing a package with someone else's key. It can see the arguments and
+variables of your other running programs. Docker, `ps`, graphics (Metal), and programs that
+ignore proxy settings do not work inside it, and `git init`, `git clone`, and `git config`
+ask first. Whatever a command leaves in the project still runs when you run it yourself.
+
+Tool results include failure
 status and output, and file edits show a diff preview. Use `/changes` for changes
 made by this session's file tools, or `/diff` for the whole Git working tree,
 including pre-existing and shell-command edits. `/mode`, `/workspace`, `/tools`, and
@@ -328,11 +345,23 @@ read-only access to one folder. Connector tools are granted one at a time:
 `--ask CONNECTOR/TOOL` waits for your approval of the exact call every time, and
 `--allow-read CONNECTOR/TOOL` runs without asking. A grant stops working if the
 connector or tool changes. Running a bot starts the connectors it was granted.
-Bots never run shell commands or edit files, and each has limits on steps, tool
-calls, tokens, and time. Text a bot reads can still mislead it, so avoid
+Each bot has limits on steps, tool calls, tokens, and time. Text a bot reads can still mislead it, so avoid
 combining private files with tools that run without asking. By default bots wait
 while you chat; `machboost bot settings inference_policy=shared` changes that.
 The app has the same controls under **Bots**.
+
+A bot reads its folder and nothing more unless you say so. It can also edit files, or
+edit and run commands:
+
+```sh
+machboost bot set "Project brief" --files run
+machboost bot edits "Project brief"
+machboost bot undo CHANGE_ID
+```
+
+It asks before every edit and command, and shows the whole change. `--files-without-asking`
+skips that for its folder. Commands of bots always run in the sandbox. You can undo a bot's
+own edits, but not what a command changed.
 
 Talk with a bot, let it ask other bots, or let it read public web pages:
 
@@ -358,7 +387,7 @@ machboost bot changes
 machboost bot undo CHANGE_ID
 ```
 
-New bots start without access. The main bot can only ask you to let a bot read a
+New bots start without access. The main bot can only ask you to let a bot use a
 folder, read web pages, or use a connector tool, and you see exactly what is granted.
 After it has read text from a bot with access, creating and changing bots needs your
 approval too, because that text might be trying to steer it.
