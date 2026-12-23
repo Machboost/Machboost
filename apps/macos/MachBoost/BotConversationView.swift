@@ -23,6 +23,7 @@ struct BotConversationView: View {
     let openBot: (String) -> Void
 
     private var bots: BotsModel { appState.bots }
+    private var connectorIDs: [String] { appState.mcpServers.filter(\.enabled).map(\.id) }
     /// Older servers have no conversations, so their bots show only what they did.
     private var tabs: [BotPanelTab] {
         BotPanelTab.allCases.filter { tab in
@@ -67,6 +68,11 @@ struct BotConversationView: View {
         }
         .background(AppStyle.canvas)
         .task(id: activeRun?.id) { await follow() }
+        .task(id: connectorIDs) {
+            // One that cannot be reached is reported in the bot's settings.
+            guard !connectorIDs.isEmpty, Set(bots.connectors.map(\.id)) != Set(connectorIDs) else { return }
+            _ = try? await bots.tools(using: appState.api)
+        }
         .onChange(of: needsBrowser, initial: true) { _, needed in
             // Seeing the page is the point, so it opens by itself, but never over another tab.
             if needed, panel == nil { withAnimation(.snappy(duration: 0.24)) { panel = .browser } }
@@ -655,7 +661,10 @@ private struct BotChatView: View {
                         $0.files = files
                         $0.filesAsk = asks
                     }
-                }
+                },
+                connectors: bots.connectors,
+                grants: bot.grants,
+                setGrants: { grants in change { $0.grants = grants } }
             ) {
                 Divider()
                 Button("Schedule, tools, and teammates…", action: edit)
