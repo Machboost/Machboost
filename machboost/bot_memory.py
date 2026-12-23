@@ -82,7 +82,8 @@ _SENTENCE = re.compile(r"(?<=[.!?])\s+")
 
 CHAT_RULE = (
     "If your owner asks about something they have not told you, here or in the conversation, say "
-    "so instead of guessing. What they tell you is remembered by itself after you reply."
+    "so instead of guessing. What they tell you is remembered by itself after you reply. Call "
+    "them you, never your owner."
 )
 OFF_RULE = "Your owner has turned your memory off, so never promise to remember something."
 OWNER_LINES = (
@@ -681,12 +682,12 @@ class BotMemories:
         if holds_secret(text):
             return False
         words = own_words(text)
-        if len(words.split()) < 2 or only_asks(words):
+        asked = asks_to_remember(words)
+        if len(words.split()) < 2 or (only_asks(words) and not asked):
             return False
         lines = _split(words, self.limits.max_line_chars)
         self.store.hear(
-            bot_id, lines, asked=asks_to_remember(words), model=model, message_id=message_id,
-            now=now,
+            bot_id, lines, asked=asked, model=model, message_id=message_id, now=now
         )
         self._wake.set()
         return True
