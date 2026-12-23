@@ -9,11 +9,13 @@ final class VoiceModel {
     enum Setting {
         static let sendsRightAway = "machboost.voice.sends-right-away.v1"
         static let readsReplies = "machboost.voice.reads-replies.v1"
+        static let usesLargerModel = "machboost.voice.uses-larger-model.v1"
         static let voiceID = "machboost.voice.voice-id.v1"
     }
 
     let input: VoiceInput
     let speaker: ReplySpeaker
+    let correction = VoiceCorrection()
     /// The message box that is being talked to.
     fileprivate var owner: UUID?
 
@@ -40,6 +42,7 @@ struct VoiceButton: View {
     @Environment(AppState.self) private var appState
     @AppStorage(VoiceModel.Setting.sendsRightAway) private var sendsRightAway = false
     @AppStorage(VoiceModel.Setting.readsReplies) private var readsReplies = false
+    @AppStorage(VoiceModel.Setting.usesLargerModel) private var usesLargerModel = false
     @State private var id = UUID()
     @State private var press = VoicePress()
     @State private var spoken = SpokenDraft("")
@@ -92,7 +95,7 @@ struct VoiceButton: View {
             voice.speaker.stop()
             voice.owner = id
             spoken = SpokenDraft(text)
-            voice.input.start(hear)
+            voice.input.start(correct: usesLargerModel ? VoiceCorrection.transcriber(for: appState) : nil, hear)
         case .finish: voice.input.finish()
         case nil: break
         }
@@ -291,12 +294,14 @@ struct VoiceSettings: View {
     @Environment(AppState.self) private var appState
     @AppStorage(VoiceModel.Setting.sendsRightAway) private var sendsRightAway = false
     @AppStorage(VoiceModel.Setting.readsReplies) private var readsReplies = false
+    @AppStorage(VoiceModel.Setting.usesLargerModel) private var usesLargerModel = false
     @AppStorage(VoiceModel.Setting.voiceID) private var voiceID = ""
     @State private var voices: [AVSpeechSynthesisVoice] = []
 
     var body: some View {
         Toggle("Send a message as soon as I stop talking", isOn: $sendsRightAway)
             .accessibilityIdentifier("voice-sends-right-away")
+        if VoiceCorrection.isSupported() { largerModel }
         Toggle("Read replies aloud", isOn: $readsReplies)
             .accessibilityIdentifier("voice-reads-replies")
             .onChange(of: readsReplies) { _, reads in
@@ -318,6 +323,34 @@ struct VoiceSettings: View {
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
             .task { voices = SystemSpeechVoice.choices() }
+    }
+
+    private var largerModel: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if VoiceCorrection.isDownloaded(appState) {
+                Toggle("Check my words with a larger model", isOn: $usesLargerModel)
+                    .accessibilityIdentifier("voice-larger-model")
+            } else {
+                HStack(spacing: 10) {
+                    Text("Check my words with a larger model")
+                    if let progress = appState.voice.correction.progress {
+                        ProgressView(value: progress).frame(width: 120)
+                    } else {
+                        Button("Download \(VoiceCorrection.downloadSizeGB.formatted()) GB") {
+                            Task {
+                                await appState.voice.correction.download(using: appState)
+                                usesLargerModel = VoiceCorrection.isDownloaded(appState)
+                            }
+                        }
+                        .disabled(!appState.serverIsRunning)
+                    }
+                }
+            }
+            Text("Gets names and noisy speech right more often. It uses about 3 GB of memory while you talk and for a few minutes after.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     private func name(of voice: AVSpeechSynthesisVoice) -> String {
