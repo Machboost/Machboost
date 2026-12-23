@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 from datetime import datetime
 import json
-import os
 from pathlib import Path
 import re
 import sys
@@ -15,9 +14,8 @@ from urllib.parse import urlencode
 
 from .bots import ACTIVE_STATES, WEB_MODES, BotBudget
 from .client import MachBoostAPIError, MachBoostClient, ensure_server
+from .schedule_text import UNIT_SECONDS, WEEKDAYS, describe_schedule, local_timezone
 
-WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
-UNIT_SECONDS = {"m": 60, "h": 3_600, "d": 86_400}
 RUN_POLL_SECONDS = 1.0
 CHAT_POLL_SECONDS = 0.25
 CHAT_HELP = "Type a message. /clear forgets the conversation, /exit leaves."
@@ -167,34 +165,12 @@ def weekday_numbers(value: str) -> list[int]:
     return sorted({WEEKDAYS.index(name) for name in names})
 
 
-def local_timezone(link: Path = Path("/etc/localtime")) -> str:
-    """The IANA name is needed so that a schedule follows daylight saving time."""
-    if name := os.environ.get("TZ", "").lstrip(":"):
-        return name
-    _, found, name = os.path.realpath(link).partition("/zoneinfo/")
-    return name if found else "UTC"
-
-
 def printable(text: str) -> str:
     """Bots repeat text from files and the web, which must not control the terminal."""
     return "".join(
         character if character.isprintable() or character in "\n\t" else "\N{REPLACEMENT CHARACTER}"
         for character in text
     )
-
-
-def describe_schedule(schedule: dict[str, Any]) -> str:
-    if schedule["kind"] == "interval":
-        seconds = int(schedule["every_seconds"])
-        for unit in ("d", "h", "m"):
-            if seconds % UNIT_SECONDS[unit] == 0:
-                return f"every {seconds // UNIT_SECONDS[unit]}{unit}"
-        return f"every {seconds}s"
-    if schedule["kind"] == "daily":
-        days = schedule["weekdays"]
-        when = "daily" if len(days) == 7 else ",".join(WEEKDAYS[day] for day in days)
-        return f"{when} {schedule['at']} {schedule['timezone']}"
-    return "manual"
 
 
 def _print_json(value: Any, output: TextIO) -> int:
