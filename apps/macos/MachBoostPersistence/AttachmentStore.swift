@@ -38,6 +38,8 @@ public enum AttachmentStore {
     public static func remove(_ attachment: ChatAttachment) {
         let path = URL(fileURLWithPath: attachment.importedPath)
         try? FileManager.default.removeItem(at: path)
+        // The conversation's folder. This fails while it still holds other files.
+        rmdir(path.deletingLastPathComponent().path)
     }
 
     private static func importFile(
