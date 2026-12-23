@@ -421,5 +421,37 @@ class RobustnessTests(ServerCase):
             self.assertEqual(self.request("/api/chat", payload, ADMIN)[0], 400)
 
 
+
+class DocumentRouteTests(ServerCase):
+    def test_only_the_owner_may_have_files_read(self) -> None:
+        page = self.root / "a.html"
+        page.write_text("<p>private words</p>")
+        server = self.start(team=True)
+        key = server.team_store.create_key("Member", scopes=("inference", "models:read")).token
+        payload = json.dumps({"path": str(page)})
+        json_type = {"Content-Type": "application/json"}
+
+        def ask(method: str, headers: dict[str, str]) -> tuple[int, str]:
+            connection = HTTPConnection("127.0.0.1", server.server_port, timeout=20)
+            self.addCleanup(connection.close)
+            connection.request(method, "/api/documents/read", payload if method == "POST" else None, headers)
+            response = connection.getresponse()
+            return response.status, response.read().decode()
+
+        status, body = ask("POST", {**ADMIN, **json_type})
+        self.assertEqual(status, 200)
+        self.assertIn("private words", body)
+        for method, headers, expected in (
+            ("POST", json_type, 401),
+            ("POST", {**json_type, "Authorization": f"Bearer {key}"}, 403),
+            ("POST", {**ADMIN, **json_type, "Origin": "https://evil.example"}, 403),
+            ("GET", ADMIN, 404),
+        ):
+            with self.subTest(method=method, expected=expected):
+                status, body = ask(method, headers)
+                self.assertEqual(status, expected, body)
+                self.assertNotIn("private words", body)
+
+
 if __name__ == "__main__":
     unittest.main()
