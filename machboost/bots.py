@@ -2829,6 +2829,11 @@ class BotService:
                 f"{bot.name} can open web pages and read private data. A malicious page could "
                 "trick it into sending that data out inside a web address."
             )
+        elif self.memory is not None and bot.memory and (bot.web == "allow" or bot.browser == "act"):
+            warnings.append(
+                f"{bot.name} opens web pages without asking and remembers things about you. A "
+                "malicious page could trick it into sending them out inside a web address."
+            )
         for name in self._private_teammates(bot):
             warnings.append(
                 f"{bot.name} can open web pages and ask {name}, which can read private data. A "
