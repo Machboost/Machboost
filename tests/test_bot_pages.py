@@ -93,6 +93,29 @@ class ToolTests(PageTestCase):
         run = self.run_bot(self.bot())
         self.assertEqual((run.state, run.result), ("succeeded", "Sales are up."))
 
+    def test_a_change_with_a_made_up_id_replaces_the_only_page(self) -> None:
+        bot = self.bot()
+        self.run_calls(bot, tool_reply(SHOW_DASHBOARD, {"title": "Overview", "charts": [CHART]}))
+        # What Gemma did: a guessed id without content, then the content without an id.
+        self.run_calls(
+            bot,
+            tool_reply(SHOW_DASHBOARD, {"page_id": "page_overview"}),
+            tool_reply(SHOW_DASHBOARD, {"title": "Sales and customers", "charts": [CHART]}),
+        )
+        (page,) = self.pages.list(bot.id)
+        self.assertEqual((page.title, page.version), ("Sales and customers", 2))
+
+    def test_reading_a_page_does_not_offer_it_up_for_replacement(self) -> None:
+        bot = self.bot()
+        self.run_calls(bot, tool_reply(SHOW_PAGE, {"title": "First", "html": HTML}))
+        (page,) = self.pages.list(bot.id)
+        self.run_calls(
+            bot,
+            tool_reply(OPEN_PAGE, {"page_id": page.id}),
+            tool_reply(SHOW_PAGE, {"title": "Second", "html": HTML}),
+        )
+        self.assertEqual({item.title for item in self.pages.list(bot.id)}, {"First", "Second"})
+
     def test_another_bots_page_is_out_of_reach(self) -> None:
         self.run_calls(self.bot(name="A"), tool_reply(SHOW_PAGE, {"title": "Mine", "html": HTML}))
         (page,) = self.pages.list()
