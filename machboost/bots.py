@@ -371,6 +371,8 @@ class BotConfig:
     thinking: str = "off"
     notify: bool = True
     pages: bool = True
+    # Remember what the owner says, and use it.
+    memory: bool = True
     budget: BotBudget = field(default_factory=BotBudget)
     created_at: float = 0.0
     updated_at: float = 0.0
@@ -393,6 +395,7 @@ class BotConfig:
         _choice(self.thinking, "thinking", THINKING_LEVELS)
         _boolean(self.notify, "notify")
         _boolean(self.pages, "pages")
+        _boolean(self.memory, "memory")
         if len({(grant.server_id, grant.tool) for grant in self.grants}) != len(self.grants):
             raise ValueError("each tool can be granted only once")
 
@@ -456,6 +459,8 @@ class BotSettings:
     browser_client_seconds: float = 10.0
     # How long a bot waits while its owner has the browser.
     browser_hold_seconds: float = 1_800.0
+    # An embedding model that finds memories by meaning; without one, words and time do.
+    memory_model: str = ""
 
     def __post_init__(self) -> None:
         _choice(self.inference_policy, "inference_policy", INFERENCE_POLICIES)
@@ -463,7 +468,9 @@ class BotSettings:
             if item.name == "inference_policy":
                 continue
             value = getattr(self, item.name)
-            if isinstance(item.default, int):
+            if isinstance(item.default, str):
+                _text(value, item.name, required=False)
+            elif isinstance(item.default, int):
                 _integer(value, item.name)
             elif item.name in {"idle_grace_seconds", "cold_keep_alive"}:
                 _number(value, item.name)
@@ -774,6 +781,34 @@ class RunTools(Protocol):
     def execute(
         self, bot: BotConfig, run: BotRun, call: dict[str, Any], *, approved: bool = False
     ) -> ToolResult: ...
+
+
+class OwnerMemory(Protocol):
+    """What bots know about their owner from before."""
+
+    def start(self) -> None: ...
+
+    def close(self) -> None: ...
+
+    def heard(self, bot: BotConfig, message: BotMessage) -> None:
+        """Take note of what the owner wrote."""
+
+    def recall(self, bot: BotConfig, run: BotRun) -> str:
+        """What to remind a bot of in this run, or nothing."""
+
+    def takes_notes(self, bot: BotConfig, run: BotRun) -> bool: ...
+
+    def switched_off(self, bot_id: str) -> None: ...
+
+    def conversation_cleared(self, bot_id: str, *, forget: bool) -> None: ...
+
+    def notes(self, bot_id: str) -> list[BotNote]: ...
+
+    def save_note(
+        self, bot_id: str, content: str, *, now: float, note_id: Optional[str] = None
+    ) -> BotNote: ...
+
+    def delete_note(self, note_id: str) -> bool: ...
 
 
 class InferenceGate(Protocol):
@@ -2647,6 +2682,7 @@ class BotService:
         self.gate = gate
         # Added after construction, because some of them act on this service.
         self.run_tools: tuple[RunTools, ...] = ()
+        self.memory: Optional[OwnerMemory] = None
         self.clock = clock
         self.wall_clock = wall_clock
         self._lock = threading.RLock()
@@ -2656,6 +2692,11 @@ class BotService:
         self._closing = threading.Event()
         self._wake = threading.Event()
         self._loop_thread: Optional[threading.Thread] = None
+
+    @property
+    def working(self) -> bool:
+        """Whether a bot is in the middle of a run."""
+        return bool(self._active)
 
     @property
     def running(self) -> bool:
@@ -2674,6 +2715,8 @@ class BotService:
                 target=self._loop, name="machboost-bots", daemon=True
             )
             self._loop_thread.start()
+            if self.memory is not None:
+                self.memory.start()
             return True
 
     def close(self, *, timeout: float = 5.0) -> None:
@@ -2682,6 +2725,8 @@ class BotService:
         self._wake.set()
         if self.browser is not None:
             self.browser.close()
+        if self.memory is not None:
+            self.memory.close()
         with self._lock:
             threads = [*self._threads.values()]
             if self._loop_thread is not None:
@@ -2877,7 +2922,10 @@ class BotService:
                 for grant in bot.grants
             ),
         )
-        return self.store.configure(bot, now=self.wall_clock())
+        saved = self.store.configure(bot, now=self.wall_clock())
+        if self.memory is not None and not saved.memory:
+            self.memory.switched_off(saved.id)
+        return saved
 
     def delete(self, bot_id: str) -> None:
         with self._lock:
@@ -2928,6 +2976,8 @@ class BotService:
         unless it had already started."""
         with self._lock:
             message = self.store.add_message(bot_id, content, now=self.wall_clock())
+            if self.memory is not None:
+                self.memory.heard(self.store.get(bot_id), message)
             run = next(
                 run for run in self.store.active_runs(bot_id) if run.trigger != TEAMMATE_TRIGGER
             )
@@ -2937,8 +2987,11 @@ class BotService:
     def messages(self, bot_id: str, *, limit: int = 100) -> list[BotMessage]:
         return self.store.messages(bot_id, limit=limit)
 
-    def clear_messages(self, bot_id: str) -> None:
+    def clear_messages(self, bot_id: str, *, forget: bool = False) -> None:
+        """Delete the conversation. What the bot remembers stays unless told to forget."""
         self.store.clear_messages(bot_id)
+        if self.memory is not None:
+            self.memory.conversation_cleared(bot_id, forget=forget)
 
     def events(self, *, after: int = 0, limit: int = 100) -> tuple[list[BotEvent], int]:
         return self.store.events(after=after, limit=limit)
@@ -2972,13 +3025,18 @@ class BotService:
         return self.store.approvals(pending=True)
 
     def notes(self, bot_id: str) -> list[BotNote]:
-        return self.store.notes(bot_id)
+        return self._notebook.notes(bot_id)
 
     def save_note(self, bot_id: str, content: str, *, note_id: Optional[str] = None) -> BotNote:
-        return self.store.save_note(bot_id, content, now=self.wall_clock(), note_id=note_id)
+        return self._notebook.save_note(bot_id, content, now=self.wall_clock(), note_id=note_id)
+
+    @property
+    def _notebook(self) -> BotStore | OwnerMemory:
+        """Apps from before there was Memory still ask for notes."""
+        return self.memory or self.store
 
     def delete_note(self, note_id: str) -> None:
-        if not self.store.delete_note(note_id):
+        if not self._notebook.delete_note(note_id):
             raise BotNotFound("note was not found")
 
     def update_settings(self, payload: dict[str, Any]) -> BotSettings:
@@ -3039,8 +3097,13 @@ class BotService:
             else:
                 if definitions is None:
                     try:
+                        notes = self.memory is None or self.memory.takes_notes(bot, run)
                         definitions = [
-                            *self.tools.definitions(bot, stop),
+                            *(
+                                tool
+                                for tool in self.tools.definitions(bot, stop)
+                                if notes or tool is not NOTE_TOOL
+                            ),
                             *(
                                 tool
                                 for tools in self.run_tools
@@ -3109,6 +3172,10 @@ class BotService:
             messages = [*messages, {"role": "user", "content": KEEP_PROMISE}]
         elif 0 < run.steps == budget.max_steps - 1:
             messages = [*messages, {"role": "user", "content": FINAL_STEP}]
+        if self.memory is not None and (reminder := self.memory.recall(bot, run)):
+            # Not part of the stored run, so what is forgotten is gone from it too.
+            first, *rest = messages
+            messages = [{**first, "content": f"{reminder}\n\n{first['content']}"}, *rest]
         prompt = _fit_prompt(
             CHAT_PROMPT if run.trigger == "message" else TASK_PROMPT,
             bot,
