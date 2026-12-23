@@ -120,7 +120,7 @@ class RememberingTests(MemoryTestCase):
         self.wall.advance(30 * DAY)
         self.tell(bot, "What is my dog called?")
         self.assertIn("beagle called Biscuit", self.prompt())
-        self.assertIn("instead of guessing", self.model.requests[-1]["messages"][0]["content"])
+        self.assertIn("instead of guessing", self.prompt())
         self.assertTrue(self.prompt().endswith("Your owner says:\nWhat is my dog called?"))
 
     def test_newer_facts_replace_older_ones_and_keep_the_history(self) -> None:
@@ -578,6 +578,15 @@ class OldNotesTests(MemoryTestCase):
         )
         self.tell(bots[0], "Hello there")
         self.assertNotIn("VISIT-EVIL", self.prompt())
+
+    def test_a_database_from_the_first_version_is_upgraded(self) -> None:
+        bot = self.bot()
+        self.memories.add(bot.id, "I like tea", source=TYPED, now=self.wall())
+        with closing(sqlite3.connect(self.path)) as connection, connection:
+            connection.execute("ALTER TABLE bot_memories DROP COLUMN held")
+        (memory,) = SQLiteMemoryStore(self.path).list(bot.id)
+
+        self.assertEqual((memory.content, memory.held), ("I like tea", False))
 
     def test_a_note_of_another_bot_cannot_be_edited(self) -> None:
         bot, other = self.bot(), self.bot(name="Other")
