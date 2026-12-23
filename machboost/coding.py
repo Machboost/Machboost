@@ -136,8 +136,9 @@ def coding_prompt(policy: str, instructions: str = "", *, sandboxed: bool = Fals
         "Paths are relative to the workspace: '.' is its top folder. Work with the tools until the request is complete, "
         "then answer briefly.\n"
         "- Look at the real files before you answer or edit. Never guess their contents.\n"
-        "- Keep changes focused. Change every place the request affects, documentation too, "
-        "and search for leftovers before you finish.\n"
+        "- Keep changes focused. Change every place the request affects, documentation too. "
+        "After you rename or remove something, search for what is left of it.\n"
+        "- An edit shows its result, so do not read the file again to check it.\n"
         "- After changing code, run its tests or the program, and fix what fails. "
         "Do not install packages unless the user asks for it.\n"
         "- Start servers in the background, and stop them when you are done with them.\n"
@@ -368,8 +369,12 @@ class CodingWorkspace:
                 def action(cancel, on_output, handler=handler, arguments=arguments) -> str:
                     return handler(arguments, cancel, on_output)
         except Exception as exc:
-            stuck = name == "replace_in_file" and not isinstance(exc, AlreadyEdited)
-            way_out = self._way_out(call_id, arguments) if stuck else ""
+            if isinstance(exc, AlreadyEdited):
+                # Models repeat what ends in an error, and nothing is wrong here. As it changes
+                # nothing, nobody has to approve it either.
+                done = f"No change needed: {exc}"
+                return Prepared(call_id, name, READ, title, sensitive, action=lambda *_: done)
+            way_out = self._way_out(call_id, arguments) if name == "replace_in_file" else ""
             return Prepared(
                 call_id, name, tool.effect, title, sensitive, error=f"{type(exc).__name__}: {exc}{way_out}"
             )
