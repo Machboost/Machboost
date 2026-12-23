@@ -33,6 +33,7 @@ final class UITestBotFixture: @unchecked Sendable {
     private let lock = NSLock()
     private var bots: [BotSummary]
     private var approvals: [BotApproval]
+    private var changes: [BotChange] = []
     private var messages: [BotMessage]
     private var earlierRuns: [BotRun]
     private var replies: [String: Date] = [:]
@@ -111,7 +112,8 @@ final class UITestBotFixture: @unchecked Sendable {
                 web: draft.web,
                 notify: draft.notify,
                 browser: draft.browser,
-                thinking: draft.thinking
+                thinking: draft.thinking,
+                lead: existing?.lead
             )
             if let index = bots.firstIndex(where: { $0.id == bot.id }) {
                 bots[index] = bot
@@ -120,6 +122,45 @@ final class UITestBotFixture: @unchecked Sendable {
             }
             return bot.id
         }
+    }
+
+    // MARK: Main bot and pages
+
+    static let samplePage = BotPage(
+        id: "page_1", botID: "bot_brief", runID: "run_chat", title: "Open issues this week", createdAt: 1, updatedAt: 1
+    )
+    static let pageDocument = """
+    <!doctype html><meta name="color-scheme" content="light dark">
+    <style>body{font:14px -apple-system;margin:24px}h1{font-size:22px}.b{height:22px;border-radius:6px;background:#22c55e;margin:6px 0 14px}</style>
+    <h1>Open issues this week</h1>Imports<div class="b" style="width:80%"></div>Sync<div class="b" style="width:45%"></div>
+    Notes<div class="b" style="width:20%"></div>
+    """
+
+    func madePages(botID: String?) -> [BotPage] {
+        botID == Self.botID && !isLegacy && !messages.isEmpty ? [Self.samplePage] : []
+    }
+
+    func madeChanges() -> [BotChange] { lock.withLock { changes } }
+
+    func undoChange(id: String) {
+        guard let change = lock.withLock({ changes.first { $0.id == id } }) else { return }
+        delete(id: change.botID)
+        lock.withLock { changes.removeAll { $0.id == id } }
+    }
+
+    /// The main bot, which has already made one bot so that its work can be seen.
+    func makeMainBot(model: String) throws -> String {
+        try requireConversations()
+        if let bot = lock.withLock({ bots.first { $0.lead == true } }) { return bot.id }
+        let id = "bot_main"
+        lock.withLock {
+            bots.append(BotSummary(
+                id: id, name: "MachBoost", instructions: "Run the other bots.", model: model, enabled: true,
+                schedule: BotSchedule(), grants: [], fileRoot: nil, budget: Self.budget, status: BotStatus(),
+                teammates: [], web: .off, notify: true, browser: .ask, thinking: .off, lead: true
+            ))
+        }
+        return id
     }
 
     // MARK: Conversations
@@ -177,6 +218,16 @@ final class UITestBotFixture: @unchecked Sendable {
         }
         for botID in due {
             setLastRun(botID: botID, state: .succeeded, trigger: "message")
+            if botID == "bot_main", lock.withLock({ changes.isEmpty }) {
+                let made = save(BotDraft(
+                    name: "Researcher", instructions: "Look things up.", model: "qwen2.5:3b", teammates: [], web: .off
+                ))
+                lock.withLock {
+                    changes.append(BotChange(
+                        id: "change_1", runID: "run_bot_main", botID: made, botName: "Researcher", action: "created"
+                    ))
+                }
+            }
             _ = append(
                 "Fixture reply to your message.",
                 botID: botID, role: .bot, sender: botID, runID: "run_\(botID)"
@@ -246,7 +297,8 @@ final class UITestBotFixture: @unchecked Sendable {
                 web: bot.web,
                 notify: bot.notify,
                 browser: bot.browser,
-                thinking: bot.thinking
+                thinking: bot.thinking,
+                lead: bot.lead
             )
         }
     }
@@ -703,6 +755,19 @@ extension UITestMachBoostAPI: MachBoostBotAPI {
     func botEvents(after id: Int, limit: Int) async throws -> BotEventsResponse {
         try botFixture.events(after: id)
     }
+}
+
+extension UITestMachBoostAPI: MachBoostBotCrewAPI {
+    func mainBot(model: String) async throws -> String { try botFixture.makeMainBot(model: model) }
+    func setMainBot(id: String?) async throws {}
+    func botChanges(runID: String?) async throws -> [BotChange] { botFixture.madeChanges() }
+    func undoBotChange(id: String) async throws { botFixture.undoChange(id: id) }
+    func botPages(botID: String?) async throws -> [BotPage] { botFixture.madePages(botID: botID) }
+    func botPage(id: String) async throws -> BotPageDocument {
+        BotPageDocument(page: UITestBotFixture.samplePage, document: UITestBotFixture.pageDocument)
+    }
+    func shareBotPage(id: String, shared: Bool) async throws -> BotPage { UITestBotFixture.samplePage }
+    func deleteBotPage(id: String) async throws {}
 }
 
 extension UITestMachBoostAPI: MachBoostConnectorCatalogAPI {
