@@ -37,6 +37,8 @@ struct BotFace: View {
     let name: String
     var size: CGFloat = 32
     var mood = BotMood.calm
+    /// The main bot always wears the logo's green, whatever it is called.
+    var isMain = false
 
     var body: some View {
         ZStack {
@@ -101,7 +103,7 @@ struct BotFace: View {
         let hash = name.lowercased().utf8.reduce(UInt32(2_166_136_261)) { ($0 ^ UInt32($1)) &* 16_777_619 }
         return Int((hash >> 16) ^ (hash & 0xFFFF))
     }
-    private var coat: Coat { Self.coats[seed % Self.coats.count] }
+    private var coat: Coat { isMain ? Self.coats[0] : Self.coats[1 + seed % (Self.coats.count - 1)] }
     private var isTall: Bool { (seed / 8).isMultiple(of: 2) }
     private var isWide: Bool { (seed / 16).isMultiple(of: 2) }
 
@@ -116,7 +118,10 @@ struct BotAvatar: View {
     var status: Color? = nil
 
     var body: some View {
-        BotFace(name: bot.name, size: size, mood: mood ?? BotMood(BotPresence(bot: bot, isPaused: false)))
+        BotFace(
+            name: bot.name, size: size,
+            mood: mood ?? BotMood(BotPresence(bot: bot, isPaused: false)), isMain: bot.lead == true
+        )
             .overlay(alignment: .bottomTrailing) {
                 if let status {
                     Circle()
