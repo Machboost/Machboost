@@ -94,13 +94,15 @@ final class BotsModel {
 
     /// Everything the conversation shows, including the steps of a run in progress.
     func refreshConversation(botID: String, using api: any MachBoostAPIProtocol) async throws {
-        // Runs first: a run that has just finished has already posted its reply.
-        try await refresh(botID: botID, using: api)
-        if let messages = try await loadMessages(botID: botID, limit: Self.messageLimit, using: api),
-           self.messages[botID] != messages {
-            self.messages[botID] = messages
-        }
-        for run in runs[botID] ?? []
+        // Runs first: a run that has just finished has already posted its reply. Both are
+        // shown together, or the reply would blink out between the run and the message.
+        let runs = try await service(api).botRuns(botID: botID)
+        let messages = try await loadMessages(botID: botID, limit: Self.messageLimit, using: api)
+        if self.runs[botID] != runs { self.runs[botID] = runs }
+        if let messages, self.messages[botID] != messages { self.messages[botID] = messages }
+        let notes = try await service(api).botNotes(botID: botID)
+        if self.notes[botID] != notes { self.notes[botID] = notes }
+        for run in runs
         where run.state.isActive || details[run.id]?.run.state.isActive == true {
             // The second case picks up the last steps of a run that has just ended.
             try await loadDetail(runID: run.id, using: api)
@@ -110,6 +112,16 @@ final class BotsModel {
     func loadDetail(runID: String, using api: any MachBoostAPIProtocol) async throws {
         let detail = try await service(api).botRun(id: runID)
         if details[runID] != detail { details[runID] = detail }
+    }
+
+    /// What a bot is writing, or has just written if its message is not here yet.
+    func liveText(runID: String) -> String {
+        guard let detail = details[runID] else { return "" }
+        if let partial = detail.partial, !partial.isEmpty { return partial }
+        guard let last = detail.steps.last?.message, last.role == "assistant",
+              last.toolCalls?.isEmpty != false
+        else { return "" }
+        return last.content
     }
 
     func send(_ content: String, to botID: String, using api: any MachBoostAPIProtocol) async throws {
@@ -141,6 +153,16 @@ final class BotsModel {
 
     func bot(id: String) -> BotSummary? {
         overview?.bots.first { $0.id == id }
+    }
+
+    /// Bots that wait for the owner come first, then those that spoke last.
+    var byActivity: [BotSummary] {
+        let waiting = Set(approvals.map(\.call.botID))
+        return (overview?.bots ?? []).sorted { first, second in
+            if waiting.contains(first.id) != waiting.contains(second.id) { return waiting.contains(first.id) }
+            let times = [first, second].map { latestReplies[$0.id]?.createdAt ?? 0 }
+            return times[0] == times[1] ? first.name < second.name : times[0] > times[1]
+        }
     }
 
     // MARK: Unread replies
@@ -310,16 +332,23 @@ enum BotFormat {
 
     /// One line on what a bot can reach, for the conversation.
     static func access(_ bot: BotSummary) -> String {
+        access(
+            fileRoot: bot.fileRoot, web: bot.web ?? .off,
+            tools: bot.grants.count, teammates: bot.teammates?.count ?? 0
+        )
+    }
+
+    static func access(fileRoot: String?, web: BotWebAccess, tools: Int = 0, teammates: Int = 0) -> String {
         var parts: [String] = []
-        if let root = bot.fileRoot { parts.append("Reads \(URL(fileURLWithPath: root).lastPathComponent)") }
-        switch bot.web {
+        if let fileRoot { parts.append("Reads \(URL(fileURLWithPath: fileRoot).lastPathComponent)") }
+        switch web {
         case .ask: parts.append("Web, asks first")
         case .allow: parts.append("Web")
-        case .off, nil: break
+        case .off: break
         }
-        if !bot.grants.isEmpty { parts.append(count(bot.grants.count, "tool")) }
-        if let teammates = bot.teammates, !teammates.isEmpty { parts.append(count(teammates.count, "teammate")) }
-        return parts.isEmpty ? "No access to files, tools, or the web" : parts.joined(separator: " · ")
+        if tools > 0 { parts.append(count(tools, "tool")) }
+        if teammates > 0 { parts.append(count(teammates, "teammate")) }
+        return parts.isEmpty ? "Add a folder or web access" : parts.joined(separator: " · ")
     }
 
     private static func count(_ value: Int, _ noun: String) -> String {
