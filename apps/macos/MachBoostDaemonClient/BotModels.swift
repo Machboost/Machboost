@@ -457,10 +457,13 @@ public struct BotStep: Decodable, Equatable, Identifiable, Sendable {
 public struct BotRunDetail: Decodable, Equatable, Sendable {
     public let run: BotRun
     public let steps: [BotStep]
+    /// What the model has written so far in its current step. Older servers leave it out.
+    public let partial: String?
 
-    public init(run: BotRun, steps: [BotStep]) {
+    public init(run: BotRun, steps: [BotStep], partial: String? = nil) {
         self.run = run
         self.steps = steps
+        self.partial = partial
     }
 }
 
