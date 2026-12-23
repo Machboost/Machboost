@@ -9,20 +9,20 @@
     />
     <meta name="referrer" content="strict-origin-when-cross-origin" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>MachBoost: give your Mac a job</title>
+    <title>MachBoost: run AI on your own Mac</title>
     <meta
       name="description"
-      content="A free Mac app with bots you just talk to. They read your project, use a browser beside you, and build pages, with AI models that run on your own Mac."
+      content="A native AI engine for Apple Silicon. MachBoost runs open models on your Mac with MLX, and serves them to its Mac app, your code, your coding tools, and your team. Free and open source."
     />
     <meta name="color-scheme" content="light dark" />
     <meta name="theme-color" content="#fcfdfc" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#0c1311" media="(prefers-color-scheme: dark)" />
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="MachBoost" />
-    <meta property="og:title" content="Give your Mac a job." />
+    <meta property="og:title" content="Run AI on your own Mac." />
     <meta
       property="og:description"
-      content="Bots you just talk to, with AI models that run on your own Mac. Free for Apple Silicon."
+      content="A native AI engine for Apple Silicon, with a Mac app, a command line, and an API. Free and open source."
     />
     <meta property="og:url" content="__MACHBOOST_SITE_URL__/" />
     <meta property="og:image" content="__MACHBOOST_SITE_URL__/assets/machboost-card.png" />
@@ -48,16 +48,14 @@
         <img src="assets/machboost-mark.svg" width="26" height="26" alt="" />MachBoost
       </a>
       <nav class="site-nav" id="site-nav" aria-label="Main" popover>
-        <a href="#bots">Bots</a>
-        <a href="#code">Coding</a>
-        <a href="#team">Teams</a>
-        <a href="#privacy">Privacy</a>
+        <a href="#engine">Engine</a>
+        <a href="#speed">Speed</a>
         <a href="#developers">Developers</a>
+        <a href="#team">Teams</a>
+        <a href="#code">Coding</a>
+        <a href="#bots">Bots</a>
         <a href="https://github.com/Machboost/Machboost" data-repository-path="">GitHub</a>
       </nav>
-      <button class="pause" type="button" data-pause hidden>
-        <span class="face coat-green" aria-hidden="true"></span><span data-pause-label>Pause bots</span>
-      </button>
       <a
         class="button small header-get"
         href="https://github.com/Machboost/Machboost/releases/latest"
@@ -71,10 +69,10 @@
     <main id="main">
       <section class="hero" aria-labelledby="hero-title">
         <div class="hero-words">
-          <h1 id="hero-title">Give your Mac a job.</h1>
+          <h1 id="hero-title">Run AI on your own Mac.</h1>
           <p>
-            MachBoost is a Mac app with bots you just talk to. They read your project, use a browser
-            beside you, and build pages you can click. The AI models run on your own Mac.
+            MachBoost is a native AI engine for Apple Silicon. It runs open models with MLX, right on
+            your Mac’s own chip, and hands them to everything you use.
           </p>
           <div class="hero-get">
             <a
@@ -87,394 +85,141 @@
             <span>Free community preview for Apple Silicon, macOS&nbsp;14 or newer</span>
           </div>
         </div>
-        <div class="stage">
-          <span class="face coat-green hero-face" id="hero-face" aria-hidden="true"></span>
-          <div class="talk">
-            <p class="bubble">What can I get going for you?</p>
-            <div class="talk-say" id="talk-say" role="group" aria-label="Say something to the bot" hidden></div>
-            <p class="fine">Scripted examples. The real ones run in the app.</p>
-            <div class="talk-log" id="talk-log" aria-live="polite"></div>
-          </div>
-        </div>
-      </section>
 
-      <section class="turn" id="bots" aria-labelledby="bots-title">
-        <h2 class="ask" id="bots-title">Make me a bot for that.</h2>
-        <div class="reply">
-          <span class="face coat-green" aria-hidden="true"></span>
-          <div class="say">
-            <p>
-              Say what you want done. The main bot sets up another bot for it, hands over the work,
-              and tells you how it went.
-            </p>
-            <p>
-              You can also talk to each bot yourself, put it on a schedule, and let bots ask each
-              other questions. A new bot can’t reach your files or tools until you say so. With a
-              capable model it can open web pages, and you can switch that off.
-            </p>
-          </div>
-        </div>
-
-        <div class="window crew">
-          <div class="crew-list">
-            <h3>Your bots</h3>
-            <div data-tabs="vertical" aria-label="Your bots">
-              <button type="button" id="crew-main" aria-controls="crew-main-panel">
-                <span class="face coat-green" aria-hidden="true"></span>
-                <span><b>MachBoost</b><i>Ready</i></span>
-              </button>
-              <button type="button" id="crew-brief" aria-controls="crew-brief-panel">
-                <span class="face coat-orange tall is-thinking" aria-hidden="true"></span>
-                <span><b>Morning project brief</b><i>Working</i></span>
-              </button>
-              <button type="button" id="crew-triage" aria-controls="crew-triage-panel">
-                <span class="face coat-orange is-asking" data-triage-face aria-hidden="true"></span>
-                <span><b>Issue triage</b><i class="is-amber" data-triage-status>Needs your approval</i></span>
-              </button>
-              <button type="button" id="crew-sweep" aria-controls="crew-sweep-panel">
-                <span class="face coat-yellow tall is-stuck" aria-hidden="true"></span>
-                <span><b>Weekly TODO sweep</b><i class="is-red">Last run did not finish</i></span>
-              </button>
-            </div>
-          </div>
-
-          <div class="crew-panels">
-            <div class="crew-panel" tabindex="0" id="crew-main-panel">
-              <span class="face coat-green" aria-hidden="true"></span>
-              <h3>Eyes open: ready when you are.</h3>
-              <div class="thread">
-                <p class="bubble mine">How are my bots doing?</p>
-                <p class="bubble">
-                  The brief is reading your project now. Triage is waiting for you. The weekly sweep
-                  ran out of time, so have a look at that one.
-                </p>
-              </div>
-            </div>
-            <div class="crew-panel" tabindex="0" id="crew-brief-panel">
-              <span class="face coat-orange tall is-thinking" aria-hidden="true"></span>
-              <h3>Looking around: at work.</h3>
-              <ul class="steps">
-                <li>List files</li>
-                <li>Read CHANGELOG.md</li>
-                <li class="is-now">Search files for “TODO”</li>
-              </ul>
-              <p class="note">
-                It runs weekdays at 08:30 and reads one folder. Bots work while MachBoost is open and
-                your Mac is awake.
-              </p>
-            </div>
-            <div class="crew-panel" tabindex="0" id="crew-triage-panel">
-              <span class="face coat-orange is-asking" data-triage-face aria-hidden="true"></span>
-              <h3 data-triage-title>Wide eyes: it needs you.</h3>
-              <div class="request">
-                <p><b>Issue triage wants to use list_issues</b></p>
-                <p>GitHub, repository “atlas”, open issues only</p>
-                <div class="request-buttons" data-triage-buttons hidden>
-                  <button class="button small secondary" type="button" data-triage="deny">Deny</button>
-                  <button class="button small" type="button" data-triage="approve">Approve</button>
-                </div>
-              </div>
-              <p class="note" data-triage-note role="status">
-                You see the exact call first. Approving it allows this one call and nothing else.
-              </p>
-            </div>
-            <div class="crew-panel" tabindex="0" id="crew-sweep-panel">
-              <span class="face coat-yellow tall is-stuck" aria-hidden="true"></span>
-              <h3>One eye shut: something went wrong.</h3>
-              <div class="thread">
-                <p class="bubble">
-                  I used all the time I’m allowed for one run, so I stopped before the last folder.
-                </p>
-              </div>
-              <p class="note">Every bot has limits on steps, tool calls, tokens, and time.</p>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section class="turn" id="browser" aria-labelledby="browser-title">
-        <h2 class="ask" id="browser-title">Look it up. I’ll watch.</h2>
-        <div class="reply">
-          <span class="face coat-pink wide" data-browser-face aria-hidden="true"></span>
-          <div class="say">
-            <p>
-              A bot can use a browser that sits right beside your conversation. It opens pages and
-              follows links by itself, and asks before it does anything else.
-            </p>
-            <p>
-              Take control whenever you like. When a page wants a password, a payment, or a CAPTCHA,
-              the bot asks you to step in, and carries on once you hand the page back.
-            </p>
-          </div>
-        </div>
-
-        <div class="window browser" id="browser-demo" data-holder="bot">
-          <div class="browser-chat">
-            <div class="who">
-              <span class="face coat-pink wide" data-browser-face aria-hidden="true"></span>
-              <span><b>Researcher</b><i data-browser-state>Working</i></span>
-            </div>
-            <div class="thread">
-              <p class="bubble mine">
-                Our import makes duplicate rows after a retry. How do others solve that?
-              </p>
-              <ul class="steps">
-                <li>Open https://example.com/import-retries</li>
-                <li class="is-now" data-browser-step>Look at the page</li>
-              </ul>
-              <p class="bubble" data-browser-answer hidden>
-                Give every row a key that stays the same between attempts. Then a second try updates
-                the row instead of adding one.
-              </p>
-            </div>
-            <p class="composer" aria-hidden="true">Message Researcher</p>
-          </div>
-          <div class="browser-pane">
-            <div class="address">
-              <svg viewBox="0 0 12 14" width="10" height="12" aria-hidden="true">
-                <path d="M3 6V4a3 3 0 0 1 6 0v2h.5A1.5 1.5 0 0 1 11 7.5v4A1.5 1.5 0 0 1 9.5 13h-7A1.5 1.5 0 0 1 1 11.5v-4A1.5 1.5 0 0 1 2.5 6Zm1.4 0h3.2V4a1.6 1.6 0 0 0-3.2 0Z" />
-              </svg>
-              https://example.com/import-retries
-            </div>
-            <div class="web-page">
-              <h3>Retrying an import safely</h3>
-              <p>
-                An import that stops halfway can be started again without creating duplicates, as long
-                as every row carries a key that stays the same between attempts.
-              </p>
-              <p>
-                Wait a little longer after each failure, and give up after a fixed number of attempts.
-              </p>
-            </div>
-            <div class="control">
-              <span class="face coat-pink wide" data-browser-face aria-hidden="true"></span>
-              <span data-browser-status role="status">Reading the page</span>
-              <button class="button small secondary" type="button" data-browser-control hidden>
-                Take control
-              </button>
-            </div>
-          </div>
-        </div>
-        <p class="aside">
-          A web page can try to trick a bot. MachBoost warns you when a bot could mix private files
-          with the open web.
-        </p>
-      </section>
-
-      <section class="turn" id="pages" aria-labelledby="pages-title">
-        <h2 class="ask" id="pages-title">Put that in a chart.</h2>
-        <div class="side-by-side">
-          <div class="reply">
-            <span class="face coat-orange tall" aria-hidden="true"></span>
-            <div class="say">
-              <p>
-                Ask for a dashboard, a report, or a small tool, and the bot makes a page you can
-                click. It opens beside the conversation.
-              </p>
-              <p>
-                Pages work offline and can’t load anything from the internet. Save one as a single
-                HTML file, or turn on a read-only link for people on your network.
-              </p>
-            </div>
-          </div>
-          <div class="window dashboard" id="dashboard">
-            <h3>Issues this week</h3>
-            <div class="legend" role="group" aria-label="Show in the chart" hidden>
-              <button type="button" data-series="open" aria-pressed="true">
-                <span class="key"></span>Open
-              </button>
-              <button type="button" data-series="closed" aria-pressed="true">
-                <span class="key"></span>Closed
-              </button>
-            </div>
-            <dl class="chart">
-              <div>
-                <dt>Imports</dt>
-                <dd><span data-series="open"><svg viewBox="0 0 8 1" preserveAspectRatio="none" aria-hidden="true"><rect width="8" height="1" /></svg><b>8<span class="sr-only"> open</span></b></span><span data-series="closed"><svg viewBox="0 0 8 1" preserveAspectRatio="none" aria-hidden="true"><rect width="5" height="1" /></svg><b>5<span class="sr-only"> closed</span></b></span></dd>
-              </div>
-              <div>
-                <dt>Sync</dt>
-                <dd><span data-series="open"><svg viewBox="0 0 8 1" preserveAspectRatio="none" aria-hidden="true"><rect width="4" height="1" /></svg><b>4<span class="sr-only"> open</span></b></span><span data-series="closed"><svg viewBox="0 0 8 1" preserveAspectRatio="none" aria-hidden="true"><rect width="6" height="1" /></svg><b>6<span class="sr-only"> closed</span></b></span></dd>
-              </div>
-              <div>
-                <dt>Notes</dt>
-                <dd><span data-series="open"><svg viewBox="0 0 8 1" preserveAspectRatio="none" aria-hidden="true"><rect width="2" height="1" /></svg><b>2<span class="sr-only"> open</span></b></span><span data-series="closed"><svg viewBox="0 0 8 1" preserveAspectRatio="none" aria-hidden="true"><rect width="3" height="1" /></svg><b>3<span class="sr-only"> closed</span></b></span></dd>
-              </div>
-            </dl>
-            <p class="fine">Sample data. Try the buttons.</p>
-          </div>
-        </div>
-      </section>
-
-      <section class="turn" id="code" aria-labelledby="code-title">
-        <h2 class="ask" id="code-title">Now fix the bug.</h2>
-        <div class="reply">
-          <span class="face coat-green" aria-hidden="true"></span>
-          <div class="say">
-            <p>
-              Open a chat in Dev mode and pick a repository. A model that supports tools can then find
-              and read code, edit it, run your tests, keep a server running, and show you the Git
-              diff. A bot can do it too, once you let it edit a folder. You see every change it
-              wants to make and can undo its edits.
-            </p>
-          </div>
-        </div>
-        <div class="code-layout">
-          <div class="window code">
-            <p class="bubble mine">Retrying an import adds duplicate rows. Can you fix it?</p>
-            <ul class="steps">
-              <li>Search files for “insert(row”</li>
-              <li>Read sync.py</li>
+        <div class="engine-map">
+          <div class="map-models">
+            <h2>Open models go in</h2>
+            <ul>
+              <li><b>Gemma 4 26B</b><i>Chat, pictures, tools</i></li>
+              <li><b>Muse Glimmer 30B</b><i>Reasoning, pictures, tools</i></li>
+              <li><b>Qwen3 4B</b><i>Small and quick</i></li>
+              <li><b>Your pick</b><i>From Hugging Face</i></li>
             </ul>
-            <figure class="diff">
-              <figcaption>sync.py</figcaption>
-              <pre tabindex="0"><code><span>  for row in rows:</span>
-<del>-     table.insert(row)  # TODO: retry?</del>
-<ins>+     table.upsert(row, key=row.import_id)</ins></code></pre>
-            </figure>
-            <ul class="steps">
-              <li>Run python -m unittest tests.test_sync</li>
-            </ul>
-            <p class="bubble">
-              Fixed. A repeated import now updates the row it wrote before, and the sync tests pass.
-            </p>
-            <p class="fine">Sample conversation</p>
           </div>
-          <div class="modes">
-            <h3>You decide how much it may do</h3>
-            <dl>
-              <div>
-                <dt>Plan</dt>
-                <dd>Reads and thinks. Changes nothing.</dd>
-              </div>
-              <div>
-                <dt>Manual</dt>
-                <dd>Asks before every edit and command, and shows the full change.</dd>
-              </div>
-              <div>
-                <dt>Accept edits</dt>
-                <dd>Edits files by itself. Asks before commands.</dd>
-              </div>
-              <div>
-                <dt>Bypass permissions</dt>
-                <dd>Works without asking, inside the folder you picked.</dd>
-              </div>
-            </dl>
-            <p>
-              Commands run in a sandbox unless you switch it off, so they can’t change files outside
-              your project. They can still change anything inside it, so keep your work in Git.
-            </p>
+          <div class="map-core">
+            <img src="assets/machboost-mark.svg" alt="" width="150" height="150" />
+            <p><b>One engine</b><i>On your Mac’s GPU, with MLX</i></p>
+          </div>
+          <div class="map-uses">
+            <h2>Everything runs on it</h2>
+            <div data-tabs="vertical" aria-label="What can use the engine">
+              <button type="button" id="use-app" aria-controls="use-app-panel">The Mac app</button>
+              <button type="button" id="use-terminal" aria-controls="use-terminal-panel">Your terminal</button>
+              <button type="button" id="use-code" aria-controls="use-code-panel">Your own code</button>
+              <button type="button" id="use-tools" aria-controls="use-tools-panel">Codex and Claude</button>
+              <button type="button" id="use-team" aria-controls="use-team-panel">Your team</button>
+              <button type="button" id="use-bots" aria-controls="use-bots-panel">Bots</button>
+            </div>
+          </div>
+          <div class="map-panel" id="use-app-panel">
+            <p>Pick a model, press download, and chat. The app brings everything it needs, so there is no Python to install.</p>
+          </div>
+          <div class="map-panel" id="use-terminal-panel">
+            <pre tabindex="0"><code>machboost pull qwen3:4b
+machboost run qwen3:4b</code></pre>
+            <p>Download a model, then start talking to it. The engine starts by itself.</p>
+          </div>
+          <div class="map-panel" id="use-code-panel">
+            <pre tabindex="0"><code>OpenAI(base_url="http://127.0.0.1:11435/v1", api_key=key)</code></pre>
+            <p>Point an app you already have at your Mac. It speaks the OpenAI, Anthropic, and Ollama APIs.</p>
+          </div>
+          <div class="map-panel" id="use-tools-panel">
+            <pre tabindex="0"><code>machboost launch codex
+machboost launch claude-desktop</code></pre>
+            <p>Use a coding tool you know with a model that runs on your Mac.</p>
+          </div>
+          <div class="map-panel" id="use-team-panel">
+            <p>Share one powerful Mac. Everyone gets their own key, and the engine answers many people at once.</p>
+          </div>
+          <div class="map-panel" id="use-bots-panel">
+            <p>Give a bot a job and it works on the same engine, with the access you allow.</p>
           </div>
         </div>
       </section>
 
-      <section class="turn" id="tools" aria-labelledby="tools-title">
-        <h2 class="ask" id="tools-title">Use my GitHub too.</h2>
+      <section class="turn" id="engine" aria-labelledby="engine-title">
+        <h2 class="ask" id="engine-title">What’s under the hood?</h2>
         <div class="reply">
-          <span class="face coat-orange is-asking" aria-hidden="true"></span>
           <div class="say">
             <p>
-              Connect the services you already use through MCP. Start with one of these, or add any
-              other local or remote server.
+              An inference engine built for the Mac, not a window onto someone else’s cloud. It loads
+              the model, keeps it ready, and decides how to answer everyone who is waiting.
             </p>
           </div>
         </div>
-        <ul class="names" aria-label="Connectors in the catalog">
-          <li>Brave Search</li>
-          <li>Context7</li>
-          <li>Exa</li>
-          <li>GitHub</li>
-          <li>Hugging Face</li>
-          <li>Linear</li>
-          <li>Microsoft Learn</li>
-          <li>Playwright</li>
-          <li>Stripe</li>
-          <li>Tavily</li>
+        <ul class="parts">
+          <li>
+            <h3>Made for Apple’s chips</h3>
+            <p>Models run natively with MLX. On an M5 with macOS 26.2 or later, it also uses the Neural Accelerators in the GPU.</p>
+          </li>
+          <li>
+            <h3>Reads once</h3>
+            <p>Text it has already read, such as your repository, is kept on disk. The next question can skip that part, even after a restart.</p>
+          </li>
+          <li>
+            <h3>Answers many at once</h3>
+            <p>Requests share the model and join while others are being answered, instead of standing in line.</p>
+          </li>
+          <li>
+            <h3>Guesses ahead</h3>
+            <p>With an optional helper for Gemma 4 26B, a small model suggests the next words and the big one checks each of them.</p>
+          </li>
+          <li>
+            <h3>More than text</h3>
+            <p>Vision models can look at pictures. Speech and picture making run on your Mac too.</p>
+          </li>
+          <li>
+            <h3>No surprises</h3>
+            <p>Before anything downloads, you see how large a model is and what it can do.</p>
+          </li>
         </ul>
-        <p class="aside">
-          Bots get connector tools one at a time, and you choose whether each one asks first. Your
-          keys stay on your Mac, but a connector sends its service whatever the tool needs. Some need
-          their own account or key.
-        </p>
+        <ul class="names" aria-label="Some model families that work">
+          <li>Gemma 4</li>
+          <li>Muse Glimmer</li>
+          <li>Qwen3</li>
+          <li>Qwen3.5</li>
+          <li>Qwen3-VL</li>
+          <li>Qwen2.5 Coder</li>
+          <li>Llama 3.2</li>
+        </ul>
       </section>
 
-      <!-- Filled from features.js. Stays hidden until at least one feature there is switched on. -->
-      <section class="turn" id="more" aria-labelledby="more-title" hidden>
-        <h2 class="ask" id="more-title">What else can you do?</h2>
-        <ul class="more" id="feature-list"></ul>
-      </section>
-
-      <section class="turn" id="team" aria-labelledby="team-title">
-        <h2 class="ask" id="team-title">Can my team use it too?</h2>
+      <section class="turn" id="speed" aria-labelledby="speed-title">
+        <h2 class="ask" id="speed-title">So is it always faster?</h2>
         <div class="reply">
-          <span class="face coat-green" aria-hidden="true"></span>
           <div class="say">
             <p>
-              Yes. One powerful Mac can answer for everyone. Teammates connect with their own key,
-              from MachBoost or from a coding tool they already use.
-            </p>
-            <p>
-              Sharing is off until you turn it on. The Macs don’t pool their memory: each answer
-              comes from one machine.
-            </p>
-            <p>
-              <a
-                href="https://github.com/Machboost/Machboost/blob/main/docs/TEAM_GATEWAY.md"
-                data-repository-path="/blob/main/docs/TEAM_GATEWAY.md"
-                >Set up a shared Mac</a
-              >
+              No. It helps with long prompts on an M5, and when MachBoost has already read the same
+              thing, such as the repository you keep asking about. A short first question runs at about
+              the model’s normal speed, and the server can add a little.
             </p>
           </div>
         </div>
-        <figure class="result" id="serving">
+        <figure class="result">
           <figcaption>
-            <h3>Sixteen people at once</h3>
-            <p>Total tokens per second at 16 users on Llama 3.2 3B. Higher is better.</p>
+            <h3>Long prompts on an M5</h3>
+            <p>Seconds until the first word of the answer to a 9,483-token prompt. Lower is better.</p>
           </figcaption>
           <dl class="bars">
             <div class="is-best">
               <dt>This version</dt>
-              <dd><svg viewBox="0 0 309 1" preserveAspectRatio="none" aria-hidden="true"><rect width="309" height="1" /></svg><b>309</b></dd>
+              <dd><svg viewBox="0 0 12.9 1" preserveAspectRatio="none" aria-hidden="true"><rect width="4.8" height="1" /></svg><b>4.8 s</b></dd>
             </div>
             <div>
               <dt>MachBoost 0.17.0</dt>
-              <dd><svg viewBox="0 0 309 1" preserveAspectRatio="none" aria-hidden="true"><rect width="117" height="1" /></svg><b>117</b></dd>
+              <dd><svg viewBox="0 0 12.9 1" preserveAspectRatio="none" aria-hidden="true"><rect width="12.9" height="1" /></svg><b>12.9 s</b></dd>
             </div>
           </dl>
-          <!-- PLACEHOLDER serving-large-model: Gemma 4 26B at 8 users is in docs/serving-benchmark-20261222.md; add it here after the release build is measured again. -->
           <p class="caveat">
-            This is level with the mlx-lm server, and one user sees no speedup. It works for MLX text
-            models and text turns on supported vision models.
+            Gemma 4 26B, 4-bit, on an M5 Pro with 48 GB. Needs an M5 and macOS 26.2 or later. Once it is
+            writing, this model runs at about 78 tokens per second in both versions.
             <a
-              href="https://github.com/Machboost/Machboost/blob/main/docs/serving-benchmark-20261222.md"
-              data-repository-path="/blob/main/docs/serving-benchmark-20261222.md"
+              href="https://github.com/Machboost/Machboost/blob/main/docs/single-user-speed.md"
+              data-repository-path="/blob/main/docs/single-user-speed.md"
               >Method and limits</a
             >
           </p>
         </figure>
-      </section>
-
-      <section class="turn" id="benchmarks" aria-labelledby="benchmarks-title">
-        <h2 class="ask" id="benchmarks-title">So is it always faster?</h2>
-        <div class="reply">
-          <span class="face coat-green" aria-hidden="true"></span>
-          <div class="say">
-            <p>
-              No. It helps when MachBoost has already read the same thing, such as the repository you
-              keep asking about. A first question runs at about the model’s normal speed, and the
-              server can add a little.
-            </p>
-            <p>
-              Long questions got quicker on M5 Macs with macOS 26.2 or later. With Gemma 4 26B and a
-              prompt of 9,483 tokens, the first word came after 4.8 seconds instead of 12.9.
-              <a
-                href="https://github.com/Machboost/Machboost/blob/main/docs/single-user-speed.md"
-                data-repository-path="/blob/main/docs/single-user-speed.md"
-                >How we measured it</a
-              >
-            </p>
-          </div>
-        </div>
         <figure class="result">
           <figcaption>
             <h3><strong>2.89×</strong> median paired speedup</h3>
@@ -524,50 +269,10 @@
         </figure>
       </section>
 
-      <section class="turn" id="privacy" aria-labelledby="privacy-title">
-        <h2 class="ask" id="privacy-title">Where does my stuff go?</h2>
-        <div class="home">
-          <div class="home-in">
-            <span class="face coat-green" aria-hidden="true"></span>
-            <h3>With a local model, it stays on your Mac.</h3>
-            <p>
-              Your chats, the files you attach, your bots’ notes and pages, and the answers. There is
-              no account, and MachBoost does not upload telemetry.
-            </p>
-          </div>
-          <div class="home-out">
-            <h3>These do send something, when you use them</h3>
-            <dl>
-              <div>
-                <dt>Downloading a model or an update</dt>
-                <dd>Contacts the site it comes from.</dd>
-              </div>
-              <div>
-                <dt>Letting a bot use the web</dt>
-                <dd>Contacts the sites it opens, with whatever it types there.</dd>
-              </div>
-              <div>
-                <dt>Turning on a connector</dt>
-                <dd>Sends that service what each tool call contains.</dd>
-              </div>
-              <div>
-                <dt>Using an online model or a shared Mac</dt>
-                <dd>Sends it the messages and context for every answer it gives.</dd>
-              </div>
-              <div>
-                <dt>Sharing a page</dt>
-                <dd>Shows it to anyone with the link who can reach your Mac.</dd>
-              </div>
-            </dl>
-          </div>
-        </div>
-      </section>
-
       <section class="turn" id="developers" aria-labelledby="developers-title">
         <h2 class="ask" id="developers-title">I live in the terminal.</h2>
         <div class="side-by-side is-wide-right">
           <div class="reply">
-            <span class="face coat-grey" aria-hidden="true"></span>
             <div class="say">
               <p>
                 Then use the same server from there. It speaks the OpenAI Chat Completions and
@@ -655,6 +360,287 @@ machboost launch claude-desktop --restore</code></pre>
                 compatibility preview.
               </p>
             </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="turn" id="team" aria-labelledby="team-title">
+        <h2 class="ask" id="team-title">Can my team use it too?</h2>
+        <div class="reply">
+          <div class="say">
+            <p>
+              Yes. One powerful Mac can answer for everyone. Teammates connect with their own key,
+              from MachBoost or from a coding tool they already use.
+            </p>
+            <p>
+              Sharing is off until you turn it on. The Macs don’t pool their memory: each answer
+              comes from one machine.
+            </p>
+            <p>
+              <a
+                href="https://github.com/Machboost/Machboost/blob/main/docs/TEAM_GATEWAY.md"
+                data-repository-path="/blob/main/docs/TEAM_GATEWAY.md"
+                >Set up a shared Mac</a
+              >
+            </p>
+          </div>
+        </div>
+        <figure class="result" id="serving">
+          <figcaption>
+            <h3>Sixteen people at once</h3>
+            <p>Total tokens per second at 16 users on Llama 3.2 3B. Higher is better.</p>
+          </figcaption>
+          <dl class="bars">
+            <div class="is-best">
+              <dt>This version</dt>
+              <dd><svg viewBox="0 0 309 1" preserveAspectRatio="none" aria-hidden="true"><rect width="309" height="1" /></svg><b>309</b></dd>
+            </div>
+            <div>
+              <dt>MachBoost 0.17.0</dt>
+              <dd><svg viewBox="0 0 309 1" preserveAspectRatio="none" aria-hidden="true"><rect width="117" height="1" /></svg><b>117</b></dd>
+            </div>
+          </dl>
+          <!-- PLACEHOLDER serving-large-model: Gemma 4 26B at 8 users is in docs/serving-benchmark-20261222.md; add it here after the release build is measured again. -->
+          <p class="caveat">
+            This is level with the mlx-lm server, and one user sees no speedup. It works for MLX text
+            models and text turns on supported vision models.
+            <a
+              href="https://github.com/Machboost/Machboost/blob/main/docs/serving-benchmark-20261222.md"
+              data-repository-path="/blob/main/docs/serving-benchmark-20261222.md"
+              >Method and limits</a
+            >
+          </p>
+        </figure>
+      </section>
+
+      <section class="turn" id="code" aria-labelledby="code-title">
+        <h2 class="ask" id="code-title">Now fix the bug.</h2>
+        <div class="reply">
+          <div class="say">
+            <p>
+              Open a chat in Dev mode and pick a repository. A model that supports tools can then find
+              and read code, edit it, run your tests, keep a server running, and show you the Git
+              diff. A bot can do it too, once you let it edit a folder. You see every change it
+              wants to make and can undo its edits.
+            </p>
+          </div>
+        </div>
+        <div class="code-layout">
+          <div class="window code">
+            <p class="bubble mine">Retrying an import adds duplicate rows. Can you fix it?</p>
+            <ul class="steps">
+              <li>Search files for “insert(row”</li>
+              <li>Read sync.py</li>
+            </ul>
+            <figure class="diff">
+              <figcaption>sync.py</figcaption>
+              <pre tabindex="0"><code><span>  for row in rows:</span>
+<del>-     table.insert(row)  # TODO: retry?</del>
+<ins>+     table.upsert(row, key=row.import_id)</ins></code></pre>
+            </figure>
+            <ul class="steps">
+              <li>Run python -m unittest tests.test_sync</li>
+            </ul>
+            <p class="bubble">
+              Fixed. A repeated import now updates the row it wrote before, and the sync tests pass.
+            </p>
+            <p class="fine">Sample conversation</p>
+          </div>
+          <div class="modes">
+            <h3>You decide how much it may do</h3>
+            <dl>
+              <div>
+                <dt>Plan</dt>
+                <dd>Reads and thinks. Changes nothing.</dd>
+              </div>
+              <div>
+                <dt>Manual</dt>
+                <dd>Asks before every edit and command, and shows the full change.</dd>
+              </div>
+              <div>
+                <dt>Accept edits</dt>
+                <dd>Edits files by itself. Asks before commands.</dd>
+              </div>
+              <div>
+                <dt>Bypass permissions</dt>
+                <dd>Works without asking, inside the folder you picked.</dd>
+              </div>
+            </dl>
+            <p>
+              Commands run in a sandbox unless you switch it off, so they can’t change files outside
+              your project. They can still change anything inside it, so keep your work in Git.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <section class="turn" id="bots" aria-labelledby="bots-title">
+        <h2 class="ask" id="bots-title">Make me a bot for that.</h2>
+        <div class="reply">
+          <span class="face coat-green" aria-hidden="true"></span>
+          <div class="say">
+            <p>
+              Say what you want done. The main bot sets up another bot for it, hands over the work,
+              and tells you how it went.
+            </p>
+            <p>
+              Bots can work on a schedule, use a browser beside you, make pages you can click, and ask
+              each other questions. A new bot can’t reach your files or tools until you say so.
+            </p>
+          </div>
+        </div>
+
+        <div class="window crew">
+          <div class="crew-list">
+            <h3>Your bots</h3>
+            <div data-tabs="vertical" aria-label="Your bots">
+              <button type="button" id="crew-main" aria-controls="crew-main-panel">
+                <span class="face coat-green" aria-hidden="true"></span>
+                <span><b>MachBoost</b><i>Ready</i></span>
+              </button>
+              <button type="button" id="crew-brief" aria-controls="crew-brief-panel">
+                <span class="face coat-orange tall is-thinking" aria-hidden="true"></span>
+                <span><b>Morning project brief</b><i>Working</i></span>
+              </button>
+              <button type="button" id="crew-triage" aria-controls="crew-triage-panel">
+                <span class="face coat-orange is-asking" data-triage-face aria-hidden="true"></span>
+                <span><b>Issue triage</b><i class="is-amber" data-triage-status>Needs your approval</i></span>
+              </button>
+              <button type="button" id="crew-sweep" aria-controls="crew-sweep-panel">
+                <span class="face coat-yellow tall is-stuck" aria-hidden="true"></span>
+                <span><b>Weekly TODO sweep</b><i class="is-red">Last run did not finish</i></span>
+              </button>
+            </div>
+          </div>
+
+          <div class="crew-panels">
+            <div class="crew-panel" tabindex="0" id="crew-main-panel">
+              <span class="face coat-green" aria-hidden="true"></span>
+              <h3>Eyes open: ready when you are.</h3>
+              <div class="thread">
+                <p class="bubble mine">How are my bots doing?</p>
+                <p class="bubble">
+                  The brief is reading your project now. Triage is waiting for you. The weekly sweep
+                  ran out of time, so have a look at that one.
+                </p>
+              </div>
+            </div>
+            <div class="crew-panel" tabindex="0" id="crew-brief-panel">
+              <span class="face coat-orange tall is-thinking" aria-hidden="true"></span>
+              <h3>Looking around: at work.</h3>
+              <ul class="steps">
+                <li>List files</li>
+                <li>Read CHANGELOG.md</li>
+                <li class="is-now">Search files for “TODO”</li>
+              </ul>
+              <p class="note">
+                It runs weekdays at 08:30 and reads one folder. Bots work while MachBoost is open and
+                your Mac is awake.
+              </p>
+            </div>
+            <div class="crew-panel" tabindex="0" id="crew-triage-panel">
+              <span class="face coat-orange is-asking" data-triage-face aria-hidden="true"></span>
+              <h3 data-triage-title>Wide eyes: it needs you.</h3>
+              <div class="request">
+                <p><b>Issue triage wants to use list_issues</b></p>
+                <p>GitHub, repository “atlas”, open issues only</p>
+                <div class="request-buttons" data-triage-buttons hidden>
+                  <button class="button small secondary" type="button" data-triage="deny">Deny</button>
+                  <button class="button small" type="button" data-triage="approve">Approve</button>
+                </div>
+              </div>
+              <p class="note" data-triage-note role="status">
+                You see the exact call first. Approving it allows this one call and nothing else.
+              </p>
+            </div>
+            <div class="crew-panel" tabindex="0" id="crew-sweep-panel">
+              <span class="face coat-yellow tall is-stuck" aria-hidden="true"></span>
+              <h3>One eye shut: something went wrong.</h3>
+              <div class="thread">
+                <p class="bubble">
+                  I used all the time I’m allowed for one run, so I stopped before the last folder.
+                </p>
+              </div>
+              <p class="note">Every bot has limits on steps, tool calls, tokens, and time.</p>
+            </div>
+          </div>
+        </div>
+        <p class="crew-pause">
+          <button class="pause" type="button" data-pause hidden>
+            <span data-pause-label>Pause bots</span>
+          </button>
+        </p>
+      </section>
+
+      <section class="turn" id="tools" aria-labelledby="tools-title">
+        <h2 class="ask" id="tools-title">Use my GitHub too.</h2>
+        <div class="reply">
+          <div class="say">
+            <p>
+              Connect the services you already use through MCP. Start with one of these, or add any
+              other local or remote server.
+            </p>
+          </div>
+        </div>
+        <ul class="names" aria-label="Connectors in the catalog">
+          <li>Brave Search</li>
+          <li>Context7</li>
+          <li>Exa</li>
+          <li>GitHub</li>
+          <li>Hugging Face</li>
+          <li>Linear</li>
+          <li>Microsoft Learn</li>
+          <li>Playwright</li>
+          <li>Stripe</li>
+          <li>Tavily</li>
+        </ul>
+        <p class="aside">
+          Bots get connector tools one at a time, and you choose whether each one asks first. Your
+          keys stay on your Mac, but a connector sends its service whatever the tool needs. Some need
+          their own account or key.
+        </p>
+      </section>
+
+      <!-- Filled from features.js. Stays hidden until at least one feature there is switched on. -->
+      <section class="turn" id="more" aria-labelledby="more-title" hidden>
+        <h2 class="ask" id="more-title">What else can you do?</h2>
+        <ul class="more" id="feature-list"></ul>
+      </section>
+
+      <section class="turn" id="privacy" aria-labelledby="privacy-title">
+        <h2 class="ask" id="privacy-title">Where does my stuff go?</h2>
+        <div class="home">
+          <div class="home-in">
+            <h3>With a local model, it stays on your Mac.</h3>
+            <p>
+              Your chats, the files you attach, your bots’ notes and pages, and the answers. There is
+              no account, and MachBoost does not upload telemetry.
+            </p>
+          </div>
+          <div class="home-out">
+            <h3>These do send something, when you use them</h3>
+            <dl>
+              <div>
+                <dt>Downloading a model or an update</dt>
+                <dd>Contacts the site it comes from.</dd>
+              </div>
+              <div>
+                <dt>Letting a bot use the web</dt>
+                <dd>Contacts the sites it opens, with whatever it types there.</dd>
+              </div>
+              <div>
+                <dt>Turning on a connector</dt>
+                <dd>Sends that service what each tool call contains.</dd>
+              </div>
+              <div>
+                <dt>Using an online model or a shared Mac</dt>
+                <dd>Sends it the messages and context for every answer it gives.</dd>
+              </div>
+              <div>
+                <dt>Sharing a page</dt>
+                <dd>Shows it to anyone with the link who can reach your Mac.</dd>
+              </div>
+            </dl>
           </div>
         </div>
       </section>
@@ -782,13 +768,6 @@ machboost launch claude-desktop --restore</code></pre>
           An independent project, not affiliated with Apple, Anthropic, OpenAI, or Ollama. This page
           sets no cookies and has no trackers.
         </p>
-      </div>
-      <div class="crew-asleep" aria-hidden="true">
-        <span class="face coat-orange tall is-asleep"></span>
-        <span class="face coat-pink wide is-asleep"></span>
-        <span class="face coat-green is-asleep"></span>
-        <span class="face coat-yellow tall is-asleep"></span>
-        <span class="face coat-grey is-asleep"></span>
       </div>
     </footer>
     <p class="sr-only" id="announce" role="status"></p>
