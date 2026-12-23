@@ -23,6 +23,7 @@ from .bot_pages import PageStore, SHOW_DASHBOARD, SHOW_PAGE, objects
 from .bots import (
     ASK_TEAMMATE,
     DAY_SECONDS,
+    FILE_MODES,
     NOTE_TOOL,
     TEAMMATE_TRIGGER,
     BotConfig,
@@ -58,6 +59,9 @@ RECENT_RUNS = 4
 RECENT_MESSAGES = 6
 EXCERPT_CHARS = 500
 
+FILE_LABELS = {
+    "read": "read files", "edit": "read and edit files", "run": "read and edit files and run commands",
+}
 LEAD_NAME = "MachBoost"
 LEAD_INSTRUCTIONS = """\
 You are your owner's main helper in MachBoost, and you run their other bots for them.
@@ -264,12 +268,14 @@ DEFINITIONS = (
     ),
     _tool(
         REQUEST_ACCESS,
-        "Ask your owner to let a bot read a folder, read web pages, or use connector tools. "
+        "Ask your owner to let a bot use a folder, read web pages, or use connector tools. "
         "Only when your owner asks for it, or after the bot answered that something is "
         "missing. Your owner sees the request and decides.",
         ("name", "reason"),
         name=_TEXT,
-        folder={"type": "string", "description": "Full path of the folder it may read."},
+        folder={"type": "string", "description": "Full path of the folder it may use."},
+        files={"type": "string", "enum": list(FILE_MODES), "description": "What it may do in its "
+               "folder: read (default), edit files, or run commands and edit."},
         web={"type": "boolean", "description": "true to read public web pages."},
         tools={"type": "array", "items": _TEXT, "description": "Connector tool names."},
         reason=_TEXT,
@@ -490,6 +496,18 @@ class CrewTools:
         if folder := text(arguments, "folder"):
             wanted["file_root"] = validated_file_root(folder)
             shown["folder it can read"] = {"from": bot.file_root, "to": wanted["file_root"]}
+        files = text(arguments, "files").lower()
+        if files or wanted.get("file_root") not in (None, bot.file_root):
+            if files and files not in FILE_MODES:
+                raise ValueError(f"files must be one of {', '.join(FILE_MODES)}")
+            if not folder and bot.file_root is None:
+                raise ValueError(f"say which folder {bot.name} needs")
+            # Never more than asking each time; only the owner can loosen that.
+            wanted.update(files=files or "read", files_ask=True)
+            if wanted["files"] != "read":
+                shown["in its folder, asking you every time"] = {
+                    "from": FILE_LABELS[bot.files], "to": FILE_LABELS[wanted["files"]],
+                }
         for name, label in (("web", "web pages"), ("browser", "browser")):
             if name not in {item.name for item in fields(BotConfig)}:
                 continue
@@ -764,7 +782,7 @@ def has_access(bot: BotConfig) -> bool:
 def access_text(bot: BotConfig) -> str:
     parts = []
     if bot.file_root:
-        parts.append(f"can read files in {bot.file_root}")
+        parts.append(f"can {FILE_LABELS[bot.files]} in {bot.file_root}")
     if bot.web != "off":
         parts.append("can read web pages" + (" after asking" if bot.web == "ask" else ""))
     if getattr(bot, "browser", "off") != "off":
