@@ -64,6 +64,29 @@ class ToolTests(PageTestCase):
         offered = {tool["function"]["name"] for tool in self.model.requests[-1]["tools"]}
         self.assertIn(OPEN_PAGE, offered)
 
+    def test_a_page_with_the_same_name_is_a_new_version(self) -> None:
+        bot = self.bot()
+        self.run_calls(
+            bot,
+            tool_reply(SHOW_DASHBOARD, {"title": "Sales", "charts": [CHART]}),
+            tool_reply(SHOW_DASHBOARD, {"title": "sales  dashboard", "charts": [CHART]}),
+        )
+        (page,) = self.pages.list(bot.id)
+        self.assertEqual((page.version, page.title), (2, "sales dashboard"))
+        self.run_calls(self.bot(name="B"), tool_reply(SHOW_PAGE, {"title": "Sales", "html": HTML}))
+        self.assertEqual(len(self.pages.list()), 2)
+
+    def test_a_missing_title_is_taken_from_the_page(self) -> None:
+        for name, arguments, title in (
+            (SHOW_DASHBOARD, {"charts": [CHART]}, "Sales"),
+            (SHOW_PAGE, {"html": "<title>Tip &amp; <b>split</b></title><p>x"}, "Tip & split"),
+            (SHOW_PAGE, {"html": "<p>x"}, "Page"),
+        ):
+            with self.subTest(title=title):
+                bot = self.bot(name=title)
+                self.run_calls(bot, tool_reply(name, arguments))
+                self.assertEqual([page.title for page in self.pages.list(bot.id)], [title])
+
     def test_an_answer_written_with_the_page_is_kept(self) -> None:
         call = tool_reply(SHOW_DASHBOARD, {"title": "Week", "charts": [CHART]})
         self.model.replies = [base.replace(call, content="Sales are up."), BotReply("")]
@@ -90,7 +113,6 @@ class ToolTests(PageTestCase):
     def test_mistakes_are_explained(self) -> None:
         cases = (
             (SHOW_PAGE, {"title": "x", "html": "hello"}, "complete HTML"),
-            (SHOW_PAGE, {"html": HTML}, "needs a title"),
             (SHOW_PAGE, {"title": "x", "html": "<b>" + "a" * 6_000}, "cannot exceed"),
             (SHOW_PAGE, {"title": "x", "html": '<script src="https://cdn.x/c.js"></script>'}, "offline"),
             (SHOW_PAGE, {"title": "x", "html": "<link href='https://x/a.css'>"}, "offline"),
