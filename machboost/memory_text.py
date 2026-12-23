@@ -144,7 +144,8 @@ _SECRET_WORDS = re.compile(
     r"wachtwoord|lösenord|пароль|密码|密碼|パスワード|비밀번호",
     re.IGNORECASE,
 )
-_DIGITS = r"\d(?:[ .-]?\d){2,}"
+# Bounded, or a message full of digits would take seconds.
+_DIGITS = r"\d(?:[ .-]?\d){2,18}"
 _NUMBER_WORDS = re.compile(
     rf"\b(?:pin|código|codice|combination|passport|acct|account|key ?fob)\b.{{0,30}}?{_DIGITS}|"
     rf"\b(?:(?:the|my|your|a|this|text|sms) code|code(?: is|['’]s| for|:)).{{0,30}}?{_DIGITS}|"
