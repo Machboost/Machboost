@@ -468,6 +468,8 @@ struct AppSegmentedPicker<Value: Hashable>: View {
         let value: Value
         let title: String
         var symbol: String? = nil
+        /// Marks a segment that has something new.
+        var badge: String? = nil
         var id: String { title }
     }
 
@@ -511,6 +513,9 @@ struct AppSegmentedPicker<Value: Hashable>: View {
                 }
                 Text(option.title)
                     .lineLimit(1)
+                if option.badge != nil {
+                    Circle().fill(AppStyle.coral).frame(width: 6, height: 6)
+                }
             }
             .font(.system(size: controlSize == .small ? 11 : 12, weight: .medium))
             .padding(.horizontal, 12)
@@ -528,6 +533,8 @@ struct AppSegmentedPicker<Value: Hashable>: View {
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(option.title)
+        .accessibilityValue(option.badge ?? "")
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
