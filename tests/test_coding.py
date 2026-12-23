@@ -701,13 +701,15 @@ class CodingWorkspaceTests(unittest.TestCase):
         edit = {"path": "src/app.py", "old_text": "return 'hello'", "new_text": "return 'hi'"}
 
         first = workspace.execute(call("replace_in_file", edit, "call_1"))
-        again = [workspace.execute(call("replace_in_file", edit, f"call_{n}")).content for n in (2, 3)]
+        workspace.permission_mode = "manual"
+        again = [workspace.execute(call("replace_in_file", edit, f"call_{n}")) for n in (2, 3)]
 
         self.assertIn("     2      return 'hi'", first.content)
         self.assertNotIn("def greet", first.content)
-        for content in again:
-            self.assertIn("new_text already is, at line 2", content)
-            self.assertNotIn("write_file", content)
+        for result in again:
+            # An error would only make a model try once more.
+            self.assertEqual((result.status, result.changes), ("done", ()))
+            self.assertIn("new_text already is, at line 2", result.content)
 
     def test_repeated_failed_edits_lead_to_replacing_the_file(self):
         workspace = CodingWorkspace(self.root, permission_mode="bypass")
