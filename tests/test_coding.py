@@ -311,7 +311,7 @@ class CodingWorkspaceTests(unittest.TestCase):
         (self.root / "CLAUDE.md").symlink_to("AGENTS.md")
         text, names = project_instructions(self.root)
         self.assertEqual(names, ["AGENTS.md"])
-        self.assertIn("Use tabs.", coding_system_prompt(self.root, "manual", text))
+        self.assertIn("Use tabs.", coding_system_prompt("manual", text))
 
         (self.root / "CLAUDE.md").unlink()
         with tempfile.NamedTemporaryFile("w", suffix=".md") as outside:
@@ -429,7 +429,7 @@ class CodingWorkspaceTests(unittest.TestCase):
         result = self.workspace().execute(call("read_file", {"path": "app.py"}))
         self.assertIn("Did you mean src/app.py?", result.content)
         # The workspace taken for the root of the disk.
-        for path in ("/src/app.py", f"/privat/mistyped/{self.root.name}/src/app.py", f"{self.root}/src/app.py"):
+        for path in ("/src/app.py", f"/privat/mistyped/{self.root.name}/src/app.py", f"{self.root.name}/src/app.py", f"{self.root}/src/app.py"):
             with self.subTest(path=path):
                 self.assertEqual(self.workspace().execute(call("read_file", {"path": path})).status, "done")
         listed = self.workspace().execute(call("list_files", {"path": f"/mistyped/{self.root.name}"}))
@@ -618,11 +618,9 @@ class CodingWorkspaceTests(unittest.TestCase):
         self.assertEqual(result.status, "done")
         self.assertEqual(result.content, "File is empty.")
 
-    def test_system_prompt_names_real_workspace_and_permission_mode(self):
-        prompt = coding_system_prompt(self.root, "plan")
+    def test_system_prompt_names_the_permission_mode(self):
+        prompt = coding_system_prompt("plan")
 
-        self.assertIn(repr(self.root.name), prompt)
-        self.assertNotIn(str(self.root), prompt)
         self.assertIn("'plan' permissions", prompt)
         self.assertIn("Never claim a file changed", prompt)
         self.assertIn("Installed: ", prompt)
