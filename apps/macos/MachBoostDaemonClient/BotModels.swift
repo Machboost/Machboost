@@ -104,7 +104,7 @@ public enum BotThinking: String, Codable, CaseIterable, Sendable {
 }
 
 /// What the editor sends. A missing budget leaves the server's limits alone.
-/// Teammates, web, notify, browser, and thinking stay nil for servers that would reject them.
+/// Teammates, web, notify, browser, files, and thinking stay nil for servers that would reject them.
 public struct BotDraft: Encodable, Equatable, Sendable {
     public var id: String?
     public var name: String
@@ -114,6 +114,9 @@ public struct BotDraft: Encodable, Equatable, Sendable {
     public var schedule: BotSchedule
     public var grants: [BotToolGrant]
     public var fileRoot: String?
+    /// Left out along with a new folder, which starts read only on the server.
+    public var files: BotFileAccess?
+    public var filesAsk: Bool?
     public var budget: BotBudget?
     public var teammates: [String]?
     public var web: BotWebAccess?
@@ -130,6 +133,8 @@ public struct BotDraft: Encodable, Equatable, Sendable {
         schedule: BotSchedule = BotSchedule(),
         grants: [BotToolGrant] = [],
         fileRoot: String? = nil,
+        files: BotFileAccess? = nil,
+        filesAsk: Bool? = nil,
         budget: BotBudget? = nil,
         teammates: [String]? = nil,
         web: BotWebAccess? = nil,
@@ -145,6 +150,8 @@ public struct BotDraft: Encodable, Equatable, Sendable {
         self.schedule = schedule
         self.grants = grants
         self.fileRoot = fileRoot
+        self.files = files
+        self.filesAsk = filesAsk
         self.budget = budget
         self.teammates = teammates
         self.web = web
@@ -155,8 +162,9 @@ public struct BotDraft: Encodable, Equatable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case id, name, instructions, model, enabled, schedule, grants, budget
-        case teammates, web, notify, browser, thinking
+        case teammates, web, notify, browser, files, thinking
         case fileRoot = "file_root"
+        case filesAsk = "files_ask"
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -170,6 +178,8 @@ public struct BotDraft: Encodable, Equatable, Sendable {
         try container.encode(grants, forKey: .grants)
         // An omitted key would keep the bot's access to its previous folder.
         try container.encode(fileRoot, forKey: .fileRoot)
+        try container.encodeIfPresent(files, forKey: .files)
+        try container.encodeIfPresent(filesAsk, forKey: .filesAsk)
         try container.encodeIfPresent(budget, forKey: .budget)
         try container.encodeIfPresent(teammates, forKey: .teammates)
         try container.encodeIfPresent(web, forKey: .web)
@@ -280,6 +290,9 @@ public struct BotSummary: Decodable, Equatable, Identifiable, Sendable {
     public let schedule: BotSchedule
     public let grants: [BotToolGrant]
     public let fileRoot: String?
+    /// These two are nil when the server's bots can only read.
+    public let files: BotFileAccess?
+    public let filesAsk: Bool?
     public let budget: BotBudget
     public let status: BotStatus
     /// The next five are nil when the server predates them.
@@ -302,6 +315,8 @@ public struct BotSummary: Decodable, Equatable, Identifiable, Sendable {
         schedule: BotSchedule,
         grants: [BotToolGrant],
         fileRoot: String?,
+        files: BotFileAccess? = nil,
+        filesAsk: Bool? = nil,
         budget: BotBudget,
         status: BotStatus,
         teammates: [String]? = nil,
@@ -320,6 +335,8 @@ public struct BotSummary: Decodable, Equatable, Identifiable, Sendable {
         self.schedule = schedule
         self.grants = grants
         self.fileRoot = fileRoot
+        self.files = files
+        self.filesAsk = filesAsk
         self.budget = budget
         self.status = status
         self.teammates = teammates
@@ -341,6 +358,8 @@ public struct BotSummary: Decodable, Equatable, Identifiable, Sendable {
             schedule: schedule,
             grants: grants,
             fileRoot: fileRoot,
+            files: files,
+            filesAsk: filesAsk,
             budget: budget,
             teammates: teammates,
             web: web,
@@ -352,8 +371,9 @@ public struct BotSummary: Decodable, Equatable, Identifiable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case id, name, instructions, model, enabled, schedule, grants, budget, status
-        case teammates, web, notify, browser, thinking, warnings, lead
+        case teammates, web, notify, browser, files, thinking, warnings, lead
         case fileRoot = "file_root"
+        case filesAsk = "files_ask"
     }
 }
 
