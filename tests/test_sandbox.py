@@ -406,6 +406,25 @@ class ProgramTests(Sandboxed):
         )
         self.assertEqual(self.run_it(f'/usr/bin/python3 -c "{look}"').output, "[]\n")
 
+    def test_ordinary_programs_end_with_an_answer_or_an_error_and_never_crash(self):
+        reports = Path.home() / "Library/Logs/DiagnosticReports"
+        before = set(os.listdir(reports)) if reports.is_dir() else set()
+        for command in (
+            "df", "df -h .", "du -sh .", "ps", "top -l 1 -n 1", "defaults read x", "security list-keychains",
+            "launchctl list", "open -a Calculator", "osascript -e 1", "pbpaste", "uptime", "vm_stat", "netstat -an",
+            "ifconfig", "diskutil list", "codesign -dv /bin/ls", "ioreg -l", "system_profiler SPSoftwareDataType",
+            "mdfind x", "screencapture -x s.png", "killall Finder", "pgrep Finder", "sw_vers", "id",
+        ):
+            with self.subTest(command=command):
+                result = self.run_it(command)
+                self.assertIsNotNone(result.exit_code, command)
+                # A program ended by a signal has a negative code, or one above 128 from its shell.
+                self.assertTrue(0 <= result.exit_code <= 128, f"{command}: {result.exit_code}")
+        time.sleep(2)
+        after = set(os.listdir(reports)) if reports.is_dir() else set()
+        own = {name.rpartition("-")[0] or name for name in after - before}
+        self.assertFalse([name for name in own if name.startswith(("df", "du", "ps", "top", "defaults", "security"))])
+
     def test_variables_of_the_account_are_kept_back_and_named(self):
         with mock.patch("machboost.sandbox_seatbelt.login_environment") as login:
             login.return_value = {"PATH": "/usr/bin:/bin", "SOME_TOKEN": SECRET, "SSH_AUTH_SOCK": "/x"}
