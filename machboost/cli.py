@@ -35,6 +35,7 @@ from .client import (
     ensure_server,
     machboost_app_api_token,
 )
+from .coding_turns import MAX_NUDGES, NUDGE, announces_work
 from .coding import (
     PERMISSION_MODES,
     CodingWorkspace,
@@ -2327,6 +2328,8 @@ def _run_chat_session(
         empty_agent_retries = 0
         overflow_retries = 0
         loops = 0
+        nudges = 0
+        acted = False
         wrapping_up = False
 
         def stop_turn(reason: str) -> None:
@@ -2541,6 +2544,19 @@ def _run_chat_session(
                     )
                     empty_agent_retries += 1
                     continue
+                if (
+                    coding is not None
+                    and not tool_calls
+                    and not wrapping_up
+                    # A plan is meant to say what would be done.
+                    and coding.permission_mode != "plan"
+                    and nudges < MAX_NUDGES
+                    and announces_work(response, acted=acted)
+                ):
+                    nudges += 1
+                    turns.append({"role": "assistant", "content": response})
+                    turns.append({"role": "user", "content": NUDGE})
+                    continue
                 if tool_calls:
                     print_tool_call_summary(tool_calls, stream=output_stream, console=console)
                 if response:
@@ -2591,6 +2607,11 @@ def _run_chat_session(
                         file=output_stream,
                     )
                 turns.append(execution.message())
+                if execution.status == "done" and (
+                    execution.changes or execution.name == "run_command"
+                ):
+                    acted = True
+            nudges = 0
             tool_round += 1
             if stopped:
                 stop_turn("The user stopped this work.")
