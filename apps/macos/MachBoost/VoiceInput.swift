@@ -93,7 +93,8 @@ final class VoiceInput {
 
     var isActive: Bool { phase != .idle }
 
-    func start(_ onUpdate: @escaping (Update) -> Void) {
+    /// `correct` hears everything again once the person is done, if there is a better model.
+    func start(correct: VoiceCorrection.Transcribe? = nil, _ onUpdate: @escaping (Update) -> Void) {
         guard phase == .idle else { return }
         session += 1
         let current = session
@@ -101,7 +102,7 @@ final class VoiceInput {
         problem = nil
         words = ""
         self.onUpdate = onUpdate
-        tasks = [Task { await run(current) }]
+        tasks = [Task { await run(current, correct: correct) }]
     }
 
     /// Stop listening and settle what was heard.
@@ -128,10 +129,11 @@ final class VoiceInput {
         end(.cancelled)
     }
 
-    private func run(_ current: Int) async {
+    private func run(_ current: Int, correct: VoiceCorrection.Transcribe?) async {
         guard await input.isAllowed() else { return fail(.microphoneDenied, in: current) }
         guard isCurrent(current) else { return }
-        let recognizer = makeRecognizer()
+        let live = makeRecognizer()
+        let recognizer = correct.map { CorrectedSpeechRecognizer(live: live, transcribe: $0) } ?? live
         do {
             let results = try await recognizer.start()
             guard isCurrent(current) else { return recognizer.cancel() }
