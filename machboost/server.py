@@ -1063,7 +1063,9 @@ class RuntimeManager:
         ) as lease:
             check_cancelled(cancel_event)
             accelerator = lease.resource
-            batch_options = batch_request_options(accelerator, options, cancel_event)
+            batch_options = batch_request_options(
+                accelerator, options, cancel_event, messages=messages
+            )
             if not batch_options:
                 configure_native_prompt_cache(accelerator, options)
             runtime_messages = structured_tool_arguments(messages)
@@ -6485,15 +6487,32 @@ def supports_batching(accelerator: Any) -> bool:
     return callable(getattr(accelerator, "batch_info", None))
 
 
+def token_count(accelerator: Any, text: str) -> int:
+    """Count tokens with a text or a vision model, or at least never too few."""
+    processor = getattr(accelerator, "processor", None)
+    for source in (getattr(accelerator, "service", None), getattr(processor, "tokenizer", processor)):
+        if callable(encode := getattr(source, "encode", None)):
+            return len(encode(text))
+    return len(text.encode("utf-8"))
+
+
 def batch_request_options(
     accelerator: Any,
     options: dict[str, Any],
     cancel_event: Optional[threading.Event],
+    *,
+    messages: Sequence[dict[str, Any]] = (),
 ) -> dict[str, Any]:
     if not supports_batching(accelerator):
         return {}
+    settings = prompt_cache_settings(options)
+    if options.get("temporary_last_message") and messages:
+        # The next request repeats everything before this message, but not the message.
+        text = str(messages[-1].get("content") or "")
+        tail = settings.tail_tokens + token_count(accelerator, text)
+        settings = replace(settings, tail_tokens=tail)
     return {
-        "prompt_cache": prompt_cache_settings(options),
+        "prompt_cache": settings,
         "cancel_event": cancel_event,
     }
 
@@ -6505,7 +6524,10 @@ def configure_native_prompt_cache(
     service = getattr(accelerator, "service", None)
     configure = getattr(service, "configure_native_prompt_cache", None)
     if callable(configure):
-        configure(**asdict(prompt_cache_settings(options)))
+        settings = asdict(prompt_cache_settings(options))
+        # Only batches save a prompt before its end.
+        settings.pop("tail_tokens")
+        configure(**settings)
 
 
 def prompt_cache_settings(options: dict[str, Any]) -> PromptCacheSettings:

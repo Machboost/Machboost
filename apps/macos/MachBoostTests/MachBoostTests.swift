@@ -1422,6 +1422,10 @@ final class MachBoostTests: XCTestCase {
         AttachmentStore.remove(first)
         XCTAssertTrue(FileManager.default.fileExists(atPath: second.importedPath))
         AttachmentStore.remove(second)
+        for attachment in [first, second] {
+            let folder = URL(fileURLWithPath: attachment.importedPath).deletingLastPathComponent()
+            XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+        }
     }
 
     func testServerConfigurationUsesLoopbackUntilLANIsEnabled() {

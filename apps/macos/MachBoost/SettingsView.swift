@@ -24,6 +24,7 @@ struct SettingsView: View {
                 }
 
                 settingsSection("Voice", symbol: "waveform") { VoiceSettings() }
+                settingsSection("Memory", symbol: "brain") { ChatMemorySettings() }
 
                 settingsSection("Updates", symbol: "arrow.down.circle") {
                     HStack(alignment: .top, spacing: 12) {

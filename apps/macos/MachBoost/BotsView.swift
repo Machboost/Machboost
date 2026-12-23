@@ -214,7 +214,7 @@ struct BotSheets: ViewModifier {
                     }
                 }
             } message: { _ in
-                Text("Its conversation, run history, and notes are deleted too. This cannot be undone.")
+                Text("Its conversation, run history, and memory are deleted too. This cannot be undone.")
             }
     }
 

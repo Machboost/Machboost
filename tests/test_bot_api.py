@@ -118,6 +118,73 @@ class BotAPITests(BotAPITestCase):
         self.assertEqual(self.request("POST", "/api/bots/pause", {"paused": True})[0], 200)
         self.assertTrue(self.request("GET", "/api/bots")[1]["paused"])
 
+    def test_memories_can_be_seen_changed_and_forgotten(self) -> None:
+        bot = self.create()
+        path, mine = "/api/bots/memory", {"bot_id": bot["id"]}
+        status, body = self.request("POST", path, {**mine, "content": "My sister is Ana"})
+        memory = body["memory"]
+        self.assertEqual((status, memory["source"], memory["shared"]), (201, "typed", False))
+        self.assertNotIn("vector", memory)
+
+        _, body = self.request("POST", path, {
+            "memory_id": memory["id"], "content": "My sister is Eva", "shared": True,
+        })
+        self.assertEqual((body["memory"]["content"], body["memory"]["shared"]),
+                         ("My sister is Eva", True))
+        _, body = self.request("POST", path, {"memory_id": memory["id"], "current": False})
+        self.assertFalse(body["memory"]["current"])
+        _, body = self.request("GET", f"{path}?bot_id={bot['id']}")
+        self.assertEqual((len(body["memories"]), body["waiting"]), (1, 0))
+
+        for payload, expected in (
+            ({**mine, "content": "my password is sunflower"}, 400),
+            ({**mine, "content": "x" * 1_001}, 400),
+            ({**mine, "content": " "}, 400),
+            ({**mine, "content": "x", "shared": "yes"}, 400),
+            ({"memory_id": memory["id"], "content": None}, 400),
+            ({"memory_id": "memory_missing", "content": "x"}, 404),
+            ({"bot_id": "bot_missing", "content": "x"}, 404),
+        ):
+            with self.subTest(payload=payload):
+                self.assertEqual(self.request("POST", path, payload)[0], expected)
+
+        self.assertEqual(
+            self.request("POST", f"{path}/delete", {"memory_id": memory["id"]})[0], 200
+        )
+        self.assertEqual(
+            self.request("POST", f"{path}/delete", {"memory_id": memory["id"]})[0], 404
+        )
+        self.request("POST", path, {**mine, "content": "My sister is Ana"})
+        self.request("POST", "/api/bots/messages/clear", mine)
+        _, body = self.request("POST", f"{path}/forget", mine)
+        self.assertEqual(body["forgotten"], 1)
+        self.request("POST", path, {**mine, "content": "My sister is Ana"})
+        self.request("POST", "/api/bots/messages/clear", {**mine, "forget": True})
+        self.assertEqual(self.request("GET", f"{path}?bot_id={bot['id']}")[1]["memories"], [])
+
+    def test_chats_share_a_memory_of_their_own(self) -> None:
+        bot = self.create()
+        path = "/api/bots/memory"
+        _, body = self.request("POST", f"{path}/heard", {
+            "content": "Remember that I park on level three", "model": "m",
+        })
+        self.assertTrue(body["heard"])
+        for text in ("my password is sunflower", "word " * 3_000):
+            _, body = self.request("POST", f"{path}/heard", {"content": text, "model": "m"})
+            self.assertFalse(body["heard"])
+        self.request("POST", path, {"bot_id": "chats", "content": "My sister is Ana"})
+        self.request("POST", path, {"bot_id": bot["id"], "content": "My brother is Rui"})
+
+        _, body = self.request("POST", f"{path}/recall", {"content": "Who is my sister?"})
+        self.assertIn("My sister is Ana", body["reminder"])
+        self.assertNotIn("Rui", body["reminder"])
+        _, body = self.request("GET", f"{path}?bot_id=chats")
+        self.assertEqual((len(body["memories"]), body["waiting"], body["enabled"]), (1, 1, True))
+        self.request("POST", f"{path}/forget", {"bot_id": "chats"})
+        _, body = self.request("GET", f"{path}?bot_id=chats")
+        self.assertEqual((body["memories"], body["waiting"]), ([], 0))
+        self.assertEqual(self.request("GET", f"{path}/recall?content=x")[0], 404)
+
     def test_conversation(self) -> None:
         bot = self.create()
         status, body = self.request(
@@ -211,7 +278,8 @@ class BotAPITests(BotAPITestCase):
 
     def test_get_never_changes_state(self) -> None:
         bot = self.create()
-        for action in ("delete", "run", "cancel", "pause", "approvals/resolve", "settings", "tools"):
+        for action in ("delete", "run", "cancel", "pause", "approvals/resolve", "settings", "tools",
+                       "memory/delete", "memory/forget", "messages/clear"):
             with self.subTest(action=action):
                 path = f"/api/bots/{action}?bot_id={bot['id']}&paused=true"
                 self.assertEqual(self.request("GET", path)[0], 404)
