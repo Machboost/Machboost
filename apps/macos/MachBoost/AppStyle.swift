@@ -4,34 +4,39 @@ import SwiftUI
 // Design tokens for the whole app. Views read colors, radii, and type from
 // here so a palette change never needs a sweep through individual screens.
 enum AppStyle {
-    // Ink and neutrals: warm paper in light mode, soft graphite in dark mode.
-    static let ink = adaptive(light: 0x18181B, dark: 0xF2F1EC)
-    static let inkMuted = adaptive(light: 0x6B6B70, dark: 0x9C9CA3)
-    static let inkFaint = adaptive(light: 0xA3A3A8, dark: 0x5E5E66)
-    static let canvas = adaptive(light: 0xF4F4F1, dark: 0x0F0F11)
-    static let sidebar = adaptive(light: 0xFFFFFF, dark: 0x17171A)
-    static let surface = adaptive(light: 0xFFFFFF, dark: 0x1B1B1E)
-    static let inset = adaptive(light: 0xF1F0EC, dark: 0x232327)
-    static let line = adaptive(light: 0xE6E5E0, dark: 0x2D2D32)
-    static let hover = adaptive(light: 0xEDECE7, dark: 0x2A2A2F)
+    // Neutrals carry a little of the logo's green, so surfaces read as one material.
+    // Depth comes from tone; lines are only for edges that tone cannot show.
+    static let ink = adaptive(light: 0x10201A, dark: 0xE9F1ED)
+    static let inkMuted = adaptive(light: 0x55675E, dark: 0x98AAA1)
+    static let inkFaint = adaptive(light: 0x8A9A92, dark: 0x66796F)
+    static let canvas = adaptive(light: 0xFCFDFC, dark: 0x0C1311)
+    static let sidebar = adaptive(light: 0xF2F6F3, dark: 0x080D0B)
+    static let surface = adaptive(light: 0xFFFFFF, dark: 0x141D1A)
+    static let inset = adaptive(light: 0xEDF2EE, dark: 0x1A2521)
+    static let line = adaptive(light: 0xE0E7E2, dark: 0x22302B)
+    static let hover = adaptive(light: 0xE5ECE7, dark: 0x202D28)
+    /// The selected part of a segmented control.
+    static let thumb = adaptive(light: 0xFFFFFF, dark: 0x2C3D36)
 
-    // Primary controls invert with the appearance: graphite on paper, paper on graphite.
-    static let graphite = adaptive(light: 0x1C1C1F, dark: 0xF2F1EC)
-    static let onGraphite = adaptive(light: 0xFFFFFF, dark: 0x141416)
+    // Primary controls invert with the appearance.
+    static let graphite = adaptive(light: 0x14261E, dark: 0xE4F2EA)
+    static let onGraphite = adaptive(light: 0xFFFFFF, dark: 0x0A1511)
 
-    // Brand accents.
-    static let coral = adaptive(light: 0xEE7B4C, dark: 0xFF8F62)
-    static let onCoral = adaptive(light: 0x231109, dark: 0x1D0D06)
-    static let accent = adaptive(light: 0xD4602D, dark: 0xFF9A70)
-    static let lavender = adaptive(light: 0xCBC4F2, dark: 0x3B3663)
-    static let foam = adaptive(light: 0xD6E9E4, dark: 0x203E39)
+    // Brand: the green of the logo, and a tone of it that is legible as text.
+    static let brand = adaptive(light: 0x22C55E, dark: 0x3DDC84)
+    static let onBrand = adaptive(light: 0x04140C, dark: 0x04140C)
+    static let accent = adaptive(light: 0x15803D, dark: 0x4ADE80)
+    /// What the owner says, in every conversation.
+    static let ownBubble = adaptive(light: 0x1B4332, dark: 0x1E5A41)
+    static let onOwnBubble = adaptive(light: 0xFFFFFF, dark: 0xF2FBF6)
 
     // Status.
-    static let green = adaptive(light: 0x2E9E62, dark: 0x4ADE80)
-    static let amber = adaptive(light: 0xC97A12, dark: 0xF5B041)
-    static let red = adaptive(light: 0xD33F37, dark: 0xFF6B61)
+    static let green = adaptive(light: 0x1FA35B, dark: 0x3DDC84)
+    static let amber = adaptive(light: 0xB86A0B, dark: 0xF2B34C)
+    static let red = adaptive(light: 0xCF3B34, dark: 0xFF7468)
 
     static let prose = Font.system(size: 15)
+    static let bubble = Font.system(size: 14)
     static let cardRadius: CGFloat = 14
     static let controlRadius: CGFloat = 9
 
@@ -39,7 +44,11 @@ enum AppStyle {
         .system(size: size, weight: .regular)
     }
 
-    private static func adaptive(light: UInt32, dark: UInt32) -> Color {
+    /// Names from before the green palette, for views that still use them.
+    static let coral = brand
+    static let onCoral = onBrand
+
+    static func adaptive(light: UInt32, dark: UInt32) -> Color {
         Color(nsColor: NSColor(name: nil) { appearance in
             let value = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
                 ? dark : light
@@ -250,7 +259,7 @@ struct AppButtonStyle: ButtonStyle {
         private var foreground: Color {
             switch kind {
             case .primary: AppStyle.onGraphite
-            case .accent: AppStyle.onCoral
+            case .accent: AppStyle.onBrand
             case .destructive: AppStyle.red
             case .secondary, .ghost: AppStyle.ink
             }
@@ -260,7 +269,7 @@ struct AppButtonStyle: ButtonStyle {
             let hovering = isHovered && isEnabled
             switch kind {
             case .primary: return AppStyle.graphite.opacity(hovering ? 0.86 : 1)
-            case .accent: return AppStyle.coral.opacity(hovering ? 0.88 : 1)
+            case .accent: return AppStyle.brand.opacity(hovering ? 0.88 : 1)
             case .secondary: return hovering ? AppStyle.hover : AppStyle.surface
             case .ghost: return hovering ? AppStyle.hover : .clear
             case .destructive: return AppStyle.red.opacity(hovering ? 0.16 : 0.1)
@@ -453,7 +462,7 @@ private struct AppFieldChrome: ViewModifier {
             .background(AppStyle.surface, in: RoundedRectangle(cornerRadius: AppStyle.controlRadius, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: AppStyle.controlRadius, style: .continuous)
-                    .strokeBorder(focused ? AppStyle.coral : AppStyle.line, lineWidth: focused ? 1.5 : 1)
+                    .strokeBorder(focused ? AppStyle.brand : AppStyle.line, lineWidth: focused ? 1.5 : 1)
             }
             .animation(.easeOut(duration: 0.12), value: focused)
     }
@@ -494,7 +503,6 @@ struct AppSegmentedPicker<Value: Hashable>: View {
         }
         .padding(3)
         .background(AppStyle.inset, in: Capsule())
-        .overlay(Capsule().strokeBorder(AppStyle.line, lineWidth: 1))
         .opacity(isEnabled ? 1 : 0.45)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(label)
@@ -514,19 +522,19 @@ struct AppSegmentedPicker<Value: Hashable>: View {
                 Text(option.title)
                     .lineLimit(1)
                 if option.badge != nil {
-                    Circle().fill(AppStyle.coral).frame(width: 6, height: 6)
+                    Circle().fill(AppStyle.brand).frame(width: 6, height: 6)
                 }
             }
             .font(.system(size: controlSize == .small ? 11 : 12, weight: .medium))
             .padding(.horizontal, 12)
             .frame(maxWidth: .infinity)
             .frame(height: controlSize == .small ? 22 : 26)
-            .foregroundStyle(selected ? AppStyle.onGraphite : AppStyle.inkMuted)
+            .foregroundStyle(selected ? AppStyle.ink : AppStyle.inkMuted)
             .background {
                 if selected {
                     Capsule()
-                        .fill(AppStyle.graphite)
-                        .shadow(color: .black.opacity(0.15), radius: 2, y: 1)
+                        .fill(AppStyle.thumb)
+                        .shadow(color: .black.opacity(0.12), radius: 2, y: 1)
                         .matchedGeometryEffect(id: "thumb", in: thumb)
                 }
             }

@@ -28,6 +28,27 @@ final class BotConversationTests: XCTestCase {
         ])
     }
 
+    func testMessagesInARowReadAsOneBlockWithinADay() {
+        let messages = [
+            message(1, .bot, at: 0), message(2, .bot, at: 60), message(3, .user, at: 90),
+            message(4, .user, at: 1_000), message(5, .user, at: 200_000),
+        ]
+        let entries = BotTimelineEntry.entries(messages.map(BotTimelineItem.message))
+
+        XCTAssertEqual(entries.map(\.joinsAbove), [false, true, false, false, false])
+        XCTAssertEqual(entries.map(\.joinsBelow), [true, false, false, false, false])
+        XCTAssertEqual(entries.map { $0.opensDay != nil }, [true, false, false, false, true])
+    }
+
+    func testADayOpensAboveTheStepsOfItsFirstReply() {
+        let reply = message(1, .bot, run: "r", at: 100)
+        let steps = run("r", .succeeded, finishedAt: 99, toolCalls: 2)
+
+        let entries = BotTimelineEntry.entries([.activity(steps), .message(reply)])
+
+        XCTAssertEqual(entries.map { $0.opensDay != nil }, [true, false])
+    }
+
     func testTeammateRunsAreNotReportedTwice() {
         let failed = BotRun(id: "t", botID: "bot", trigger: "teammate", state: .failed, queuedAt: 5)
         let answer = message(1, .peer, run: "t", at: 1)

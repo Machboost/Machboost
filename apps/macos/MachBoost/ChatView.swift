@@ -1067,9 +1067,9 @@ struct ChatView: View {
             TextField("Message MachBoost", text: $draft, axis: .vertical)
                     .focused($composerIsFocused)
                     .textFieldStyle(.plain)
-                    .font(AppStyle.prose)
-                    .lineLimit(2...8)
-                    .padding(.horizontal, 16)
+                    .font(.system(size: 14.5))
+                    .lineLimit(1...10)
+                    .padding(.horizontal, 18)
                     .padding(.top, 16)
                     .padding(.bottom, 12)
                     .onSubmit {
@@ -1133,9 +1133,9 @@ struct ChatView: View {
                         } label: {
                             Image(systemName: "arrow.up")
                                 .font(.system(size: 13, weight: .bold))
-                                .foregroundStyle(AppStyle.onGraphite)
+                                .foregroundStyle(AppStyle.onBrand)
                                 .frame(width: 32, height: 32)
-                                .background(AppStyle.graphite, in: Circle())
+                                .background(AppStyle.brand, in: Circle())
                                 .contentShape(Circle())
                         }
                         .buttonStyle(.plain)
@@ -1153,18 +1153,16 @@ struct ChatView: View {
             .padding(.horizontal, 10)
             .padding(.bottom, 10)
         }
-        .background(AppStyle.surface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .background(AppStyle.surface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .strokeBorder(composerIsFocused ? AppStyle.inkFaint : AppStyle.line, lineWidth: 1)
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .strokeBorder(composerIsFocused ? AppStyle.brand.opacity(0.4) : AppStyle.line, lineWidth: 1)
         }
-        .shadow(color: .black.opacity(0.06), radius: 18, x: 0, y: 6)
+        .shadow(color: .black.opacity(0.07), radius: 20, x: 0, y: 8)
         .animation(.easeOut(duration: 0.15), value: composerIsFocused)
-        .padding(.horizontal, 22)
-        .padding(.top, 10)
-        .padding(.bottom, 18)
-        .frame(maxWidth: 900)
-        .frame(maxWidth: .infinity)
+        .modifier(BotColumn())
+        .padding(.top, 8)
+        .padding(.bottom, 16)
         .background(AppStyle.canvas)
     }
 
@@ -2847,69 +2845,39 @@ private struct MessageRow: View {
     @Bindable var message: ChatMessage
     @State private var showsCodeChanges = false
     @State private var expandedToolIDs: Set<String> = []
+    @State private var isHovered = false
     let showsReasoning: Bool
     let isStreaming: Bool
     let workspaceRoot: String?
     let onEdit: () -> Void
     let onRegenerate: (() -> Void)?
 
+    /// What the owner said is a bubble; an answer is a page to read.
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            Image(systemName: message.role == .user ? "person.fill" : "bolt.fill")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(message.role == .user ? AppStyle.inkMuted : AppStyle.onCoral)
-                .frame(width: 28, height: 28)
-                .background(
-                    message.role == .user ? AppStyle.inset : AppStyle.coral,
-                    in: Circle()
-                )
-                .accessibilityHidden(true)
-
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Text(message.role == .user ? "You" : "MachBoost")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(AppStyle.ink)
-                    Spacer()
-                    messageActions
+        Group {
+            if message.role == .user {
+                HStack(alignment: .bottom, spacing: 6) {
+                    Spacer(minLength: 60)
+                    messageActions.modifier(ShownOnHover(isHovered: isHovered))
+                    MessageBubble(side: .owner) { messageBody }
                 }
-                if hasNoVisibleOutput {
-                    if isStreaming {
-                        ProgressView()
-                            .controlSize(.small)
-                    } else {
-                        Text("No visible response was generated. Try regenerating the response.")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                    }
-                } else {
-                    if timeline.isEmpty {
-                        legacyMessageBody
-                    } else {
-                        timelineBody
-                    }
-                }
-                if message.role == .assistant, hasStats {
-                    stats
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(message.role == .user ? 14 : 0)
-            .background {
-                if message.role == .user {
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(AppStyle.surface)
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                .strokeBorder(AppStyle.line, lineWidth: 1)
+            } else {
+                VStack(alignment: .leading, spacing: 10) {
+                    messageBody
+                    HStack(spacing: 12) {
+                        if hasStats { stats.fixedSize() }
+                        Spacer(minLength: 0)
+                        if !isStreaming {
+                            messageActions.modifier(ShownOnHover(isHovered: isHovered || onRegenerate != nil))
                         }
+                    }
                 }
             }
         }
-        .padding(.horizontal, 24)
-        .padding(.vertical, message.role == .user ? 10 : 16)
-        .frame(maxWidth: 900, alignment: .leading)
-        .frame(maxWidth: .infinity)
+        .padding(.top, message.role == .user ? 22 : 12)
+        .modifier(BotColumn(isTrailing: message.role == .user))
+        .contentShape(Rectangle())
+        .onHover { isHovered = $0 }
         .contextMenu {
             Button("Copy") { copyMessage() }
             if message.role == .user {
@@ -2921,8 +2889,26 @@ private struct MessageRow: View {
         }
     }
 
+    @ViewBuilder
+    private var messageBody: some View {
+        if hasNoVisibleOutput {
+            if isStreaming {
+                ProgressView()
+                    .controlSize(.small)
+            } else {
+                Text("No visible response was generated. Try regenerating the response.")
+                    .font(.callout)
+                    .foregroundStyle(AppStyle.inkMuted)
+            }
+        } else if timeline.isEmpty {
+            legacyMessageBody
+        } else {
+            VStack(alignment: .leading, spacing: 8) { timelineBody }
+        }
+    }
+
     private var messageActions: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 2) {
             Button(action: copyMessage) {
                 Image(systemName: "doc.on.doc")
                     .frame(width: 28, height: 28)
