@@ -1037,9 +1037,9 @@ class CLITests(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertEqual(created.read_text(encoding="utf-8"), "print('hello')\n")
             self.assertEqual(len(client.chat_calls), 2)
-            self.assertIn("create_file", [tool["function"]["name"] for tool in client.tools[0]])
+            self.assertIn("write_file", [tool["function"]["name"] for tool in client.tools[0]])
             self.assertEqual(client.chat_calls[1][1][-1]["role"], "tool")
-            self.assertIn("tool> create_file [done]", output.getvalue())
+            self.assertIn("tool> write_file [done]", output.getvalue())
             self.assertIn("Created and checked hello.py.", output.getvalue())
 
     def test_code_command_retries_one_empty_post_tool_turn(self):
