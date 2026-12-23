@@ -353,9 +353,9 @@ class ImageTools:
             on_step=lambda: first_step or first_step.append(self.clock()),
         )
         return ToolResult(
-            f"The picture ({made.id}) is in the conversation now, and your owner can see it. You "
-            "cannot. Say so in one short sentence. Do not describe details, repeat the "
-            "description, or invent a link.",
+            f"Picture {made.id} is on screen now. Say in one short sentence what you made, "
+            "speaking to your owner as “you”. Do not mention its id, describe details, or "
+            "invent a link.",
             # Waiting for the model or for another picture is not the bot's doing.
             waited=max(0.0, first_step[0] - started) if first_step else 0.0,
         )
