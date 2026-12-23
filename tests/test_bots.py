@@ -504,7 +504,8 @@ class RunTests(BotTestCase):
         look = tool_reply("list_files", {"path": "."})
         cases = (
             ([replace(note, content="Two items are left."), BotReply("")], "succeeded"),
-            ([replace(look, content="Let me look."), BotReply("")], "failed"),
+            # Asked once more, it still says nothing. A plan is not an answer.
+            ([replace(look, content="Let me look."), BotReply(""), BotReply("")], "failed"),
         )
         for index, (replies, state) in enumerate(cases):
             with self.subTest(state=state), self.quiet():
