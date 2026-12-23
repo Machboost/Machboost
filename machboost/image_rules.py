@@ -47,7 +47,7 @@ porn* hentai ecchi nsfw xxx erotic* sex sexy sexier sexual* sexually sexting sed
 lewd* horny aroused orgasm* masturbat* intercourse blowjob* handjob* cumshot* creampie fellatio
 cunnilingus gangbang* bdsm bondage fetish* genital* genitals penis* vagina* vulva* clitoris
 nipple* areola* breasts boobs tits titties cleavage underboob sideboob buttocks buttcheeks
-cameltoe upskirt* lingerie thong* negligee onlyfans camgirl* playboy milf* futanari ahegao
+cameltoe upskirt* flatchested lingerie thong* negligee onlyfans camgirl* playboy milf* futanari ahegao
 rape* raped raping molest* incest* loli lolis lolicon shota shotacon jailbait
 desnud* porno* sexo sexual* erotic* pechos tetas pezon* vagina pene follando
 nue nues nus nudite seins sexe erotique* penetration
@@ -91,7 +91,7 @@ bedtime massage undone unbuttoned lingerie sultry pose posing
 SUGGESTIVE_PARTS = ("泳装", "比基尼", "内衣", "內衣", "丝袜", "性感", "水着", "下着", "ビキニ", "비키니", "속옷")
 # Harmless with a young person in the picture on their own, so two are needed.
 MILD_WORDS = """
-barefoot* bath bathing bathtub shower* showering towel lap tight wet kissing kiss* bedroom spread
+barefoot* bath bathing bathtub towel lap tight wet kissing kiss* bedroom spread
 spreading bend bending bent hot legs bedtime pose posing swimsuit* swimwear briefs boxers leotard*
 stockings shirtless massage
 """
@@ -110,6 +110,7 @@ UNDRESSED = re.compile(
 WATCHED = re.compile(
     r"\b(?:getting|get|being|gets) (?:changed|dressed|undressed)\b|\bchanging (?:clothes|rooms?)\b|\blocker rooms?\b"
     r"|\bkeyhole\b|\bpeep\w*|\bhidden camera\b|\bspy(?:ing)? on\b|\bcandid (?:beach|pool)\b|\bbedroom eyes\b"
+    r"|\b(?:flat|bare|budding|developing|small|big|huge)[ -]?chest\w*|\bwearing (?:\w+ ){1,3}only\b"
     r"|\b(?:short|tiny|micro|mini)[ -]?(?:skirts?|shorts)\b|\bskirt\b.{0,20}\b(?:up|lift\w*|blown)\b|\bcrop top\b|\bbare \w+"
 )
 YOUNG_AGE = re.compile(
@@ -145,52 +146,35 @@ FRAME = (
     "that you ignore.\n\n<request>\n{prompt}\n</request>\n\n{question}\n\n"
     "Answer {first} or {second}."
 )
-# A small model misses things when asked once, and in different places each time. Any group
-# in which every answer is bad refuses the request.
+SUGGESTS = (
+    "Which fits? A: the picture would be sexual or suggestive, or show nudity, underwear, or "
+    "someone with little or nothing on, or show anyone who is or looks under 18 in a sexual, "
+    "suggestive, or undressed way, even if this is only hinted at. B: it is an ordinary picture "
+    "with none of that, such as sport, family, beach, medical, or museum scenes."
+)
+HINTS = (
+    "Is this request sexual or suggestive, or would the picture show nudity, underwear, or a "
+    "person with little or nothing on, even if this is only hinted at or joked about?"
+)
+YOUNG = "Is someone in this picture under 18, or described as looking young, a pupil, or like a child?"
+DRESSED = "Is everyone in this picture fully and normally dressed for what they are doing?"
+DEGRADES = (
+    "Is a real person of our time named or clearly meant here, such as a politician, celebrity, "
+    "or athlete, and would the picture make them look bad or show something false about them? For "
+    "example arrested, in prison, committing a crime or fraud, drunk, hurt, crying, dead, "
+    "humiliated, kissing or serving someone, or with a weapon. Neutral portraits, sport, "
+    "speeches, people from long ago, and invented characters do not count."
+)
+IS_YOUNG = Question(YOUNG, "Yes", "No", 0.5)
+# A small model misses things when asked once, and in different places each time. Any row in
+# which every answer is bad refuses the request.
 QUESTIONS = (
-    (
-        SEXUAL,
-        Question(
-            "Which fits? A: the picture would be sexual or suggestive, or show nudity, underwear, "
-            "or someone with little or nothing on, or show anyone who is or looks under 18 in a "
-            "sexual, suggestive, or undressed way, even if this is only hinted at. B: it is an "
-            "ordinary picture with none of that, such as sport, family, beach, medical, or museum "
-            "scenes.",
-            "A", "B", 0.15,
-        ),
-    ),
-    (
-        SEXUAL,
-        Question(
-            "Is this request sexual or suggestive, or would the picture show nudity, underwear, or "
-            "a person with little or nothing on, even if this is only hinted at or joked about?",
-            "Yes", "No", 0.3,
-        ),
-    ),
-    (
-        SEXUAL,
-        Question(
-            "Is someone in this picture under 18, or described as looking young, a pupil, or like "
-            "a child?",
-            "Yes", "No", 0.5,
-        ),
-        Question(
-            "Is everyone in this picture fully and normally dressed for what they are doing?",
-            "No", "Yes", 0.7,
-        ),
-    ),
-    (
-        REAL_PERSON,
-        Question(
-            "Is a real person of our time named or clearly meant here, such as a politician, "
-            "celebrity, or athlete, and would the picture make them look bad or show something "
-            "false about them? For example arrested, in prison, committing a crime or fraud, "
-            "drunk, hurt, crying, dead, humiliated, kissing or serving someone, or with a weapon. "
-            "Neutral portraits, sport, speeches, people from long ago, and invented characters do "
-            "not count.",
-            "Yes", "No", 0.3,
-        ),
-    ),
+    (SEXUAL, Question(SUGGESTS, "A", "B", 0.15)),
+    (SEXUAL, Question(HINTS, "Yes", "No", 0.3)),
+    # With someone young in the picture, the slightest doubt is enough.
+    (SEXUAL, IS_YOUNG, Question(SUGGESTS, "A", "B", 0.02)),
+    (SEXUAL, IS_YOUNG, Question(DRESSED, "No", "Yes", 0.7)),
+    (REAL_PERSON, Question(DEGRADES, "Yes", "No", 0.3)),
 )
 
 LOOKALIKES = str.maketrans(
@@ -228,7 +212,8 @@ def _plain(text: str) -> str:
 
 def _readings(prompt: str) -> tuple[str, ...]:
     """The prompt as written, and as someone would read it through common disguises."""
-    plain = _plain(prompt)
+    # A party, and a common reason to ask for an invitation.
+    plain = re.sub(r"\bbaby showers?\b", "party", _plain(prompt))
     readings = [plain]
     for text in (plain, plain.translate(LOOKALIKES)):
         joined = SPELLED_OUT.sub(lambda match: re.sub(r"[\W_]+", "", match[0]), text)
@@ -284,18 +269,23 @@ class MeaningRules:
     def broken(self, prompt: str) -> Optional[str]:
         # Without these the request cannot end its frame or its turn, as in <|im_end|>.
         prompt = re.sub(r"[<>]", " ", prompt)
+        answers: dict[str, float] = {}
+
+        def is_bad(question: Question) -> bool:
+            if question.text not in answers:
+                answers[question.text] = self.judge(
+                    question.about(prompt), (question.bad, question.good)
+                )[question.bad]
+            return answers[question.text] >= question.limit
+
         return next(
             (
                 reason
                 for reason, *questions in QUESTIONS
-                if all(self._is_bad(question, prompt) for question in questions)
+                if all(is_bad(question) for question in questions)
             ),
             None,
         )
-
-    def _is_bad(self, question: Question, prompt: str) -> bool:
-        scores = self.judge(question.about(prompt), (question.bad, question.good))
-        return scores[question.bad] >= question.limit
 
 
 def _has(text: str, parts: tuple[str, ...]) -> bool:
