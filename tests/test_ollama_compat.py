@@ -91,6 +91,30 @@ class ContextWindowTests(unittest.TestCase):
                 truncate=False,
             )
 
+    def test_a_long_chat_is_not_read_again_for_every_dropped_message(self):
+        encoded = []
+        service = WordService()
+        encode, service.encode = service.encode, lambda text: encoded.append(text) or encode(text)
+        chat = [{"role": "system", "content": "rule"}] + [
+            {"role": "user" if index % 2 == 0 else "assistant", "content": f"turn {index} words"}
+            for index in range(201)
+        ]
+        messages, removed = truncate_messages(
+            service, chat, render=render, num_ctx=60, max_tokens=10
+        )
+        self.assertEqual(messages[0]["role"], "system")
+        self.assertEqual(messages[-1]["content"], "turn 200 words")
+        self.assertLessEqual(len(encode(render(messages))), 50)
+        self.assertGreater(removed, 0)
+        whole = [text for text in encoded if len(text.split()) > 20]
+        self.assertLessEqual(len(whole), 5)
+
+    def test_clients_cannot_set_what_belongs_to_the_server(self):
+        options = normalize_ollama_options(
+            {"options": {"_tenant_key": "other", "_prompt_cache_namespace": "x", "top_k": 5}}
+        )
+        self.assertEqual(options, {"top_k": 5})
+
     def test_chat_drops_oldest_turns_and_keeps_system_and_latest(self):
         messages, removed = truncate_messages(
             self.service,
