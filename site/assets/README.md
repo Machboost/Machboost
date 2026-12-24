@@ -2,9 +2,8 @@
 
 - `machboost-mark.svg` and `machboost-icon.png`: MachBoost identity assets.
 - `tunnel-*.webp` and `testcell-*.webp`: the two photographs of the page, a Mac in a wind
-  tunnel and a Mac on an engine test stand. Both were made with an image model for this
-  site, and the footer says so. Keep any new picture in the same place: a test hall at
-  night, lit only by the green of the logo.
+  tunnel and a Mac on an engine test stand. Keep any new picture in the same place: a test
+  hall at night, lit only by the green of the logo.
 - `tunnel-base-*.webp` and `tunnel-lid.webp`: the same wind tunnel with only the Mac's base,
   and its lid alone. Scrolling the first screen swings the lid up from its hinge. The base
   must sit where it does in the closed picture, and `app.js` holds where the hinge is.
