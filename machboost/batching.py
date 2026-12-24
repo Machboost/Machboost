@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections import deque
 from concurrent.futures import Future
 from dataclasses import dataclass, field
+import math
 import os
 import queue
 import threading
@@ -27,7 +28,7 @@ from machboost.drafting import (
 from machboost.lanes import PaddingBudget, laned_generator
 
 
-DEFAULT_MAX_BATCH = 16
+DEFAULT_MAX_BATCH = 32
 MAX_BATCH_LIMIT = 64
 MAX_BATCH_ENV = "MACHBOOST_MAX_BATCH"
 MEMORY_FRACTION_ENV = "MACHBOOST_BATCH_MEMORY_FRACTION"
@@ -35,6 +36,11 @@ DEFAULT_MEMORY_FRACTION = 0.85
 CANCEL_POLL_SECONDS = 0.1
 PREFILL_SLICE_ENV = "MACHBOOST_PREFILL_SLICE_SECONDS"
 DEFAULT_PREFILL_SLICE_SECONDS = 0.25
+# Finished conversations kept so that their next turn starts at once: how many, and the
+# share of the GPU's memory they may take.
+PROMPT_CACHE_ENTRIES = 32
+PROMPT_CACHE_SHARE = 1 / 8
+PROMPT_CACHE_MIN_BYTES = 2 * 1024 * 1024 * 1024
 # Prompts read side by side. More only when all are short, since shorter ones are padded.
 PROMPT_ROWS = 8
 SHORT_PROMPT_TOKENS = 512
@@ -225,6 +231,8 @@ class BatchEngine:
         self._waiting: deque[_Submission] = deque()
         self._active: dict[int, _Submission] = {}
         self._closed = False
+        # Why the engine can no longer serve anyone, if that ever happens.
+        self._broken: Optional[Exception] = None
         self._worked = False
         self._lock = threading.Lock()
         self._steps = 0
@@ -328,7 +336,10 @@ class BatchEngine:
             self._admit()
             if self._active:
                 self._step()
-        error = RuntimeError("accelerator worker is closed")
+            if self._broken is not None:
+                break
+        error = self._broken or RuntimeError("accelerator worker is closed")
+        self._close_inbox(error)
         self._fail_all(error)
         if self.backend is not None:
             self.backend.close()
@@ -398,8 +409,27 @@ class BatchEngine:
             active, self._active = list(self._active.values()), {}
             for submission in active:
                 submission.events.put(exc)
-            self.backend.reset()
+            try:
+                self.backend.reset()
+            except Exception as failure:
+                # Without a batch nothing can be served. Say so to everyone, rather than
+                # leave them waiting for a thread that is gone.
+                self._broken = failure
             return None
+
+    def _close_inbox(self, error: BaseException) -> None:
+        """Refuse new work, and answer what arrived before the refusal."""
+        with self._lock:
+            self._closed = True
+        while True:
+            try:
+                item = self._inbox.get_nowait()
+            except queue.Empty:
+                return
+            if isinstance(item, _Submission):
+                item.events.put(error)
+            elif item is not None:
+                item[0].set_exception(error)
 
     def _fail_all(self, error: BaseException) -> None:
         for submission in (*self._active.values(), *self._waiting):
@@ -425,13 +455,13 @@ class MLXBatchBackend:
         self.max_batch = max_batch
         self._stream = mx.new_thread_local_stream(mx.default_device())
         self._prompt_caches: Any = None
-        self._cache_limits: tuple[int, int] = (0, 0)
         self._requests: dict[int, tuple[BatchRequest, int]] = {}
         self._pacer = PrefillPacer()
         self._reported: set[int] = set()
         fraction = float(os.environ.get(MEMORY_FRACTION_ENV, DEFAULT_MEMORY_FRACTION))
         limit = mx.device_info().get("max_recommended_working_set_size", 0)
         self._memory_limit = int(limit * fraction)
+        self._cache_bytes = max(PROMPT_CACHE_MIN_BYTES, int(limit * PROMPT_CACHE_SHARE))
         weights = sum(array.nbytes for _, array in tree_flatten(service.model.parameters()))
         self._reply_policy = PaddingBudget(
             min(int(weights * LANE_PADDING_SHARE), LANE_PADDING_BYTES)
@@ -696,6 +726,15 @@ class MLXBatchBackend:
             self._forget(uid)
 
     def has_room(self) -> bool:
+        if self._fits():
+            return True
+        # Kept prompts only save time, so they go before a request has to wait.
+        if self._prompt_caches is not None and len(self._prompt_caches):
+            self._prompt_caches.trim_to(n_sequences=0, n_bytes=0)
+            self._mx.clear_cache()
+        return self._fits()
+
+    def _fits(self) -> bool:
         return not self._memory_limit or self._mx.get_active_memory() < self._memory_limit
 
     def reset(self) -> None:
@@ -725,15 +764,11 @@ class MLXBatchBackend:
     def _store(self, settings: PromptCacheSettings) -> Any:
         if not settings.enabled or settings.max_size <= 0 or settings.max_bytes <= 0:
             return None
-        limits = (settings.max_size, settings.max_bytes)
+        # Everyone shares the store, so its size is the engine's and not a request's.
         if self._prompt_caches is None:
             self._prompt_caches = self._cache_module.LRUPromptCache(
-                max_size=limits[0], max_bytes=limits[1]
+                max_size=PROMPT_CACHE_ENTRIES, max_bytes=self._cache_bytes
             )
-        elif limits != self._cache_limits:
-            self._prompt_caches.max_size, self._prompt_caches.max_bytes = limits
-            self._prompt_caches.trim_to(n_sequences=limits[0], n_bytes=limits[1])
-        self._cache_limits = limits
         return self._prompt_caches
 
     def _remember(self, uid: int, tokens: Sequence[int], cache: Any) -> None:
@@ -746,12 +781,7 @@ class MLXBatchBackend:
 
     def _sampler(self, request: BatchRequest, prompt_length: int) -> tuple[Any, list[Any]]:
         options = request.generation_options
-        sampler = self._sampling.make_sampler(
-            temp=float(options.get("temperature") or 0.0),
-            top_p=float(options.get("top_p") or 0.0),
-            min_p=float(options.get("min_p") or 0.0),
-            top_k=int(options.get("top_k") or 0),
-        )
+        sampler = self._sampling.make_sampler(**self._sampler_options(options))
         window = int(options.get("repeat_last_n", 64))
         if window < 0:
             window = prompt_length + request.max_tokens
@@ -766,6 +796,29 @@ class MLXBatchBackend:
         if request.thinking_budget is not None:
             processors = [*processors, self._budget_processor(request, prompt_length)]
         return sampler, processors
+
+    def _sampler_options(self, options: dict[str, Any]) -> dict[str, Any]:
+        """Check the values here: a sampler that raises would end every reply in the batch."""
+        checked = {
+            name: float(options.get(option) or 0.0)
+            for name, option in (("temp", "temperature"), ("top_p", "top_p"), ("min_p", "min_p"))
+        }
+        for name, value in checked.items():
+            if not math.isfinite(value) or value < 0 or (name != "temp" and value > 1):
+                raise ValueError(f"{name} is out of range: {value}")
+        top_k = int(options.get("top_k") or 0)
+        # Keeping the best of more tokens than exist keeps them all.
+        checked["top_k"] = top_k if 0 < top_k < self._vocabulary_size() else 0
+        return checked
+
+    def _vocabulary_size(self) -> int:
+        """Tokens the model scores, or 0 when it does not say."""
+        arguments = getattr(self.service.model, "args", None)
+        for source in (arguments, getattr(arguments, "text_config", None)):
+            size = source.get("vocab_size") if isinstance(source, dict) else getattr(source, "vocab_size", None)
+            if size:
+                return int(size)
+        return len(getattr(self.service.tokenizer, "vocab", ()) or ())
 
     def _budget_processor(self, request: BatchRequest, prompt_length: int) -> Any:
         # Stays lazy: reading tokens back would stall every row in the batch.
@@ -914,6 +967,11 @@ class BatchedAccelerator:
         except BaseException:
             self.engine.close()
             raise
+        try:
+            # Built here once, so that the first reply does not wait for it.
+            new_detokenizer(self.service.tokenizer)
+        except AttributeError:
+            pass
 
     @property
     def service(self) -> Any:
