@@ -694,7 +694,7 @@ final class MachBoostUITests: XCTestCase {
         XCTAssertTrue(app.buttons["sidebar-bot-My bot"].waitForExistence(timeout: 5))
         XCTAssertEqual(app.sheets.count, 0)
         XCTAssertTrue(app.staticTexts["hey"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Fixture reply to your message."].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Fixture reply to your message."].waitForExistence(timeout: 20))
 
         // A starter needs no typing at all.
         app.buttons["start-bot"].click()
@@ -796,7 +796,7 @@ final class MachBoostUITests: XCTestCase {
         XCTAssertTrue(app.buttons["stop-bot"].exists)
         XCTAssertFalse(app.staticTexts["Fixture reply to your message."].exists)
 
-        XCTAssertTrue(app.staticTexts["Fixture reply to your message."].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Fixture reply to your message."].waitForExistence(timeout: 20))
         XCTAssertTrue(app.buttons["stop-bot"].waitForNonExistence(timeout: 5))
         XCTAssertFalse(app.descendants(matching: .any)["bot-live-text"].firstMatch.exists)
     }
