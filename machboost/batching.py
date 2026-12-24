@@ -477,7 +477,6 @@ class MLXBatchBackend:
 
     def __init__(self, service: Any, *, max_batch: int) -> None:
         import mlx.core as mx
-        from mlx.utils import tree_flatten
         from mlx_lm import generate as _  # noqa: F401 - verifies the runtime
         import importlib
 
@@ -497,10 +496,7 @@ class MLXBatchBackend:
         self._memory_limit = int(limit * fraction)
         self._cache_bytes = max(PROMPT_CACHE_MIN_BYTES, int(limit * PROMPT_CACHE_SHARE))
         self._vocabulary: Optional[int] = None
-        weights = sum(array.nbytes for _, array in tree_flatten(service.model.parameters()))
-        self._reply_policy = PaddingBudget(
-            min(int(weights * LANE_PADDING_SHARE), LANE_PADDING_BYTES)
-        )
+        self._reply_policy = PaddingBudget(self._reply_padding(service.model))
         self._prompt_policy = PaddingBudget(PROMPT_LANE_PADDING_BYTES)
         probe = self._cache_module.make_prompt_cache(service.model)
         for layer in probe:
@@ -515,6 +511,16 @@ class MLXBatchBackend:
         self._drafting_off: Optional[tuple[str, Optional[str]]] = None
         self._batch = self._new_batch()
         self._self_check()
+
+    @staticmethod
+    def _reply_padding(model: Any) -> int:
+        """Bytes of padding that cost less than reading the weights once more."""
+        from mlx.utils import tree_flatten
+
+        if not hasattr(model, "parameters"):
+            return LANE_PADDING_BYTES
+        weights = sum(array.nbytes for _, array in tree_flatten(model.parameters()))
+        return min(int(weights * LANE_PADDING_SHARE), LANE_PADDING_BYTES)
 
     def _self_check(self) -> None:
         """Refuse to batch when rows of different lengths change the output."""
