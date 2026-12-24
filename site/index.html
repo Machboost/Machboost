@@ -237,11 +237,11 @@ machboost launch claude-desktop</code></pre>
            In each chart, max is the largest result. -->
       <section class="part" id="speed" aria-labelledby="speed-title">
         <div class="lead">
-          <h2 id="speed-title">Measured against plain MLX and Ollama, on the same Mac.</h2>
+          <h2 id="speed-title">Measured against vLLM, Ollama and plain MLX, on the same Mac.</h2>
           <p>
-            MachBoost runs on MLX, so for one person it writes about as fast as MLX does alone.
-            What it adds shows when the Mac is busy: short chats stay quick, and no request is
-            turned away. Ollama was faster than both with sixteen people at once.
+            Ask something while the Mac is busy, and MachBoost answers first. With sixteen people at
+            once it writes about twice as much as Ollama. vLLM writes 8% more than MachBoost then,
+            and one person alone gets about the speed of plain MLX.
           </p>
         </div>
         <div class="charts">
@@ -249,20 +249,22 @@ machboost launch claude-desktop</code></pre>
             <figcaption>
               <h3>Saying hello to a busy Mac</h3>
               <p>
-                Six replies are streaming and an 11,000-token prompt is being read. Then someone
+                Six replies are streaming and a 9,700-token prompt is being read. Then someone
                 starts a short chat. The bars grow in real time, up to its first word.
               </p>
               <button class="button light small" type="button" data-replay hidden>Run it again</button>
             </figcaption>
             <dl>
-              <div class="is-ours"><dt>MachBoost 0.18.2</dt><dd><progress max="3.3" value="0.6" aria-hidden="true"></progress><b>0.6 s</b></dd></div>
-              <div><dt>mlx-lm server</dt><dd><progress max="3.3" value="3.3" aria-hidden="true"></progress><b>3.3 s</b></dd></div>
-              <div><dt>Ollama</dt><dd><progress max="3.3" value="0.4" aria-hidden="true"></progress><b>0.4 s</b></dd></div>
+              <div class="is-ours"><dt>MachBoost 0.19</dt><dd><progress max="3.5" value="0.2" aria-hidden="true"></progress><b>0.2 s</b></dd></div>
+              <div><dt>Ollama</dt><dd><progress max="3.5" value="0.4" aria-hidden="true"></progress><b>0.4 s</b></dd></div>
+              <div><dt>vLLM</dt><dd><progress max="3.5" value="2.5" aria-hidden="true"></progress><b>2.5 s</b></dd></div>
+              <div><dt>mlx-lm server</dt><dd><progress max="3.5" value="3.5" aria-hidden="true"></progress><b>3.5 s</b></dd></div>
             </dl>
             <p class="caveat">
-              The price: MachBoost made the long prompt wait 8.8 s for its own first word, against
-              4.3 s on the mlx-lm server and 4.9 s on Ollama. Llama 3.2 3B, the average of two runs.
-              <a href="https://github.com/Machboost/Machboost/blob/main/docs/serving-benchmark-20261224.md" data-repository-path="/blob/main/docs/serving-benchmark-20261224.md">Method and limits</a>
+              The price: the long prompt waited 4.4 s for its own first word, against 2.9 s on
+              vLLM, 4.2 s on the mlx-lm server and 5.1 s on Ollama. Llama 3.2 3B, the average of two
+              runs.
+              <a href="https://github.com/Machboost/Machboost/blob/main/docs/serving-benchmark-0.19.0.md" data-repository-path="/blob/main/docs/serving-benchmark-0.19.0.md">Method and limits</a>
             </p>
           </figure>
           <figure class="panel plain chart">
@@ -271,11 +273,12 @@ machboost launch claude-desktop</code></pre>
               <p>Total tokens per second on Llama 3.2 3B. Higher is better.</p>
             </figcaption>
             <dl>
-              <div class="is-ours"><dt>MachBoost 0.18.2</dt><dd><progress max="624" value="339" aria-hidden="true"></progress><b>339</b></dd></div>
-              <div><dt>mlx-lm server</dt><dd><progress max="624" value="350" aria-hidden="true"></progress><b>350</b></dd></div>
-              <div><dt>Ollama</dt><dd><progress max="624" value="624" aria-hidden="true"></progress><b>624</b></dd></div>
+              <div class="is-ours"><dt>MachBoost 0.19</dt><dd><progress max="1377" value="1278" aria-hidden="true"></progress><b>1,278</b></dd></div>
+              <div><dt>vLLM</dt><dd><progress max="1377" value="1377" aria-hidden="true"></progress><b>1,377</b></dd></div>
+              <div><dt>mlx-lm server</dt><dd><progress max="1377" value="708" aria-hidden="true"></progress><b>708</b></dd></div>
+              <div><dt>Ollama</dt><dd><progress max="1377" value="607" aria-hidden="true"></progress><b>607</b></dd></div>
             </dl>
-            <p class="caveat">The mlx-lm server refused 15 of 64 requests. MachBoost and Ollama answered all 64. Ollama ran its own build of the model, set to take sixteen at once. <a href="https://github.com/Machboost/Machboost/blob/main/docs/serving-benchmark-20261224.md" data-repository-path="/blob/main/docs/serving-benchmark-20261224.md">Method and limits</a></p>
+            <p class="caveat">The mlx-lm server refused 4 of 64 requests. The others answered all 64. vLLM ran with its Apple plugin. Ollama ran its own build of the model, set to take sixteen at once. <a href="https://github.com/Machboost/Machboost/blob/main/docs/serving-benchmark-0.19.0.md" data-repository-path="/blob/main/docs/serving-benchmark-0.19.0.md">Method and limits</a></p>
           </figure>
           <figure class="panel plain chart">
             <figcaption>
@@ -283,10 +286,10 @@ machboost launch claude-desktop</code></pre>
               <p>Tokens per second on Gemma 4 26B. Higher is better.</p>
             </figcaption>
             <dl>
-              <div class="is-ours"><dt>MachBoost 0.18.2</dt><dd><progress max="82" value="82" aria-hidden="true"></progress><b>82</b></dd></div>
+              <div class="is-ours"><dt>MachBoost 0.19</dt><dd><progress max="82" value="82" aria-hidden="true"></progress><b>82</b></dd></div>
               <div><dt>mlx-lm server</dt><dd><progress max="82" value="74" aria-hidden="true"></progress><b>74</b></dd></div>
             </dl>
-            <p class="caveat">On Llama 3.2 3B all three were level, at 112 to 115. After a 14,000-token prompt, MachBoost and the mlx-lm server both needed about 7 s to start. <a href="https://github.com/Machboost/Machboost/blob/main/docs/serving-benchmark-20261224.md" data-repository-path="/blob/main/docs/serving-benchmark-20261224.md">Method and limits</a></p>
+            <p class="caveat">On Llama 3.2 3B, MachBoost wrote 128 tokens a second, vLLM 120, Ollama 112 and the mlx-lm server 110. After a 14,000-token prompt, MachBoost and the mlx-lm server both needed 6.4 s to start. <a href="https://github.com/Machboost/Machboost/blob/main/docs/serving-benchmark-0.19.0.md" data-repository-path="/blob/main/docs/serving-benchmark-0.19.0.md">Method and limits</a></p>
           </figure>
         </div>
       </section>
