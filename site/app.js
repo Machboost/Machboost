@@ -1,10 +1,21 @@
 const DEFAULT_REPOSITORY = "Machboost/Machboost";
 const RELEASE_TIMEOUT_MS = 4000;
 const COPIED_MS = 1800;
-// Where in the scroll the app starts to open, and how much of it that takes.
-const OPEN_FROM = 0.1;
-const OPEN_SPAN = 0.7;
 const SCENE_WIDTH = "(min-width: 900px)";
+// The parts of the opening scene, as shares of its scroll: when each starts and how long it takes.
+const SCENE = {
+  intro: { from: 0, span: 0.06 },
+  open: { from: 0.05, span: 0.17 },
+  push: { from: 0.25, span: 0.25 },
+  chat: { from: 0.66, span: 0.14 },
+};
+// The photograph's shape, and where the laptop's screen is in it, as shares of its size.
+const PHOTO_RATIO = 16 / 9;
+const SCREEN = { x: 0.2844, y: 0.2124, w: 0.4314, h: 0.5088 };
+const MAX_SCREEN_WIDTH = 1180;
+// Room kept above and below the full-size screen, and how far it sits below the middle.
+const SCREEN_MARGIN = 170;
+const SCREEN_DROP = 14;
 
 const root = document.documentElement;
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
@@ -76,28 +87,59 @@ function initializeCopyButtons() {
   });
 }
 
-// The first screen. Scrolling moves the camera towards the Mac, and the app opens out of it.
+// The first screen. Scrolling opens the Mac, moves the camera into its screen, and then changes
+// what the screen shows.
 function initializeScene() {
   const hero = find("#hero");
   const copy = find(".hero-copy", hero);
+  const stage = find(".stage", hero);
   const wide = matchMedia(SCENE_WIDTH);
   let frame;
 
+  const eased = (value) => (value < 0.5 ? 4 * value ** 3 : 1 - (-2 * value + 2) ** 3 / 2);
   const update = () => {
     frame = undefined;
     if (!hero.classList.contains("is-scene")) return;
     const box = hero.getBoundingClientRect();
     const progress = clamp(-box.top / (box.height - innerHeight));
-    const opening = clamp((progress - OPEN_FROM) / OPEN_SPAN);
-    const eased = opening < 0.5 ? 4 * opening ** 3 : 1 - (-2 * opening + 2) ** 3 / 2;
-    hero.style.setProperty("--p", progress.toFixed(4));
-    hero.style.setProperty("--e", eased.toFixed(4));
+    const part = ({ from, span }) => eased(clamp((progress - from) / span));
+    const push = part(SCENE.push);
+
+    // The photograph covers the view. From that follows where its screen is.
+    const width = Math.max(innerWidth, innerHeight * PHOTO_RATIO);
+    const height = width / PHOTO_RATIO;
+    const left = (innerWidth - width) / 2;
+    const top = (innerHeight - height) / 2;
+    const screen = { x: SCREEN.x * width, y: SCREEN.y * height, w: SCREEN.w * width, h: SCREEN.h * height };
+    // Where the screen ends up: as large as the view allows, with room for the header and the note.
+    const finalWidth = Math.min(MAX_SCREEN_WIDTH, innerWidth * 0.92, (innerHeight - SCREEN_MARGIN) * (screen.w / screen.h));
+    const finalLeft = (innerWidth - finalWidth) / 2;
+    const finalTop = (innerHeight - finalWidth * (screen.h / screen.w)) / 2 + SCREEN_DROP;
+    const scale = 1 + (finalWidth / screen.w - 1) * push;
+    const x = left + screen.x + (finalLeft - left - screen.x) * push;
+    const y = top + screen.y + (finalTop - top - screen.y) * push;
+
+    Object.assign(stage.style, {
+      left: `${left}px`,
+      top: `${top}px`,
+      width: `${width}px`,
+      height: `${height}px`,
+      transform: `translate(${x - left - screen.x * scale}px, ${y - top - screen.y * scale}px) scale(${scale})`,
+    });
+    hero.style.setProperty("--intro", part(SCENE.intro).toFixed(4));
+    hero.style.setProperty("--open", part(SCENE.open).toFixed(4));
+    hero.style.setProperty("--push", push.toFixed(4));
+    hero.style.setProperty("--chat", part(SCENE.chat).toFixed(4));
     // Faded out, so it must not take clicks or the Tab key either.
-    copy.inert = progress > 0.2;
+    copy.inert = progress > SCENE.intro.from + SCENE.intro.span;
   };
   const choose = () => {
-    hero.classList.toggle("is-scene", wide.matches && !reducedMotion.matches);
+    const isScene = wide.matches && !reducedMotion.matches;
+    hero.classList.toggle("is-scene", isScene);
     copy.inert = false;
+    if (!isScene) stage.removeAttribute("style");
+    // These wait until the scene needs them, so a phone never fetches them.
+    if (isScene) findAll("[loading=lazy]", stage).forEach((image) => (image.loading = "eager"));
     update();
   };
 
