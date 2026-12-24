@@ -63,6 +63,7 @@ from .models import (
 )
 from .ollama_compat import (
     apply_generate_template,
+    client_options,
     normalize_openai_format,
     JSONFenceFilter,
     normalize_ollama_options,
@@ -171,6 +172,9 @@ DEFAULT_REPLICAS = 1
 ANTHROPIC_TOOL_LIMIT_ENV = "MACHBOOST_ANTHROPIC_TOOL_LIMIT"
 COMPACT_AGENT_PROMPTS_ENV = "MACHBOOST_COMPACT_AGENT_PROMPTS"
 DEFAULT_PROMPT_CACHE_SIZE = 32
+# Requests the owner may have open. The queue and the connection limit are what bound
+# them, so this must not turn requests away before the queue is full.
+LOCAL_CONCURRENCY = HTTPLimits.max_connections
 LISTEN_BACKLOG = 512
 SHUTDOWN_TIMEOUT_ENV = "MACHBOOST_SHUTDOWN_TIMEOUT"
 DEFAULT_SHUTDOWN_TIMEOUT = 10.0
@@ -3793,7 +3797,7 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
             if path == "/v1/messages/count_tokens":
                 payload["model"] = resolve_claude_desktop_model(
                     required_string(payload, "model"),
-                    self.claude_gateway_model_names(),
+                    self.claude_gateway_model_names,
                 )
                 self.send_json(
                     {"input_tokens": estimate_anthropic_input_tokens(payload)}
@@ -3802,7 +3806,7 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
             if path == "/v1/messages":
                 payload["model"] = resolve_claude_desktop_model(
                     required_string(payload, "model"),
-                    self.claude_gateway_model_names(),
+                    self.claude_gateway_model_names,
                 )
                 self.handle_anthropic_message(payload)
                 return
@@ -5915,7 +5919,7 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
                 name="Administrator",
                 scopes=("*",),
                 allowed_models=(),
-                max_concurrent=64,
+                max_concurrent=LOCAL_CONCURRENCY,
                 requests_per_minute=10_000,
                 kind="admin",
             )
@@ -5945,7 +5949,7 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
                 name="Local user",
                 scopes=("*",),
                 allowed_models=(),
-                max_concurrent=64,
+                max_concurrent=LOCAL_CONCURRENCY,
                 requests_per_minute=10_000,
                 kind="admin",
             )
@@ -6713,7 +6717,7 @@ def include_stream_usage(payload: dict[str, Any]) -> bool:
 
 
 def openai_options(payload: dict[str, Any]) -> dict[str, Any]:
-    options = dict(payload.get("machboost_options") or {})
+    options = client_options(payload.get("machboost_options"))
     response_format = normalize_openai_format(payload)
     if response_format is not None:
         options["_format"] = response_format
