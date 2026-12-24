@@ -29,10 +29,22 @@ OLLAMA_OPTION_KEYS = {
 }
 
 
+# Set by the server for each request. A client that chose them could read whether another
+# team member's prompt is cached, from how fast its own answer starts.
+SERVER_OPTIONS = frozenset({"_tenant_key", "_prompt_cache_namespace", "_cache_namespace"})
+
+
+def client_options(options: Any) -> dict[str, Any]:
+    """The options a client sent, without those that only the server may set."""
+    return {
+        key: value for key, value in dict(options or {}).items() if key not in SERVER_OPTIONS
+    }
+
+
 def normalize_ollama_options(payload: dict[str, Any]) -> dict[str, Any]:
     options = {
         key: value
-        for key, value in dict(payload.get("options") or {}).items()
+        for key, value in client_options(payload.get("options")).items()
         if value is not None
     }
     for key in OLLAMA_OPTION_KEYS:
@@ -85,6 +97,32 @@ def truncate_prompt(
     return str(service.decode(selected, skip_special_tokens=False)), len(tokens) - len(selected)
 
 
+def _drop_oldest(service: Any, messages: list[dict[str, Any]], excess: int) -> int:
+    """Remove the oldest turns until about this many tokens are gone, and at least one.
+
+    Returns how many messages went. System messages and the latest message stay.
+    """
+    removed = freed = 0
+    while freed < excess or not removed:
+        oldest = next(
+            (
+                index
+                for index, message in enumerate(messages[:-1])
+                if str(message.get("role") or "") != "system"
+            ),
+            None,
+        )
+        if oldest is None:
+            break
+        dropped = [messages.pop(oldest)]
+        # A tool result is meaningless without the call it answers.
+        while oldest < len(messages) - 1 and messages[oldest].get("role") == "tool":
+            dropped.append(messages.pop(oldest))
+        removed += len(dropped)
+        freed += sum(len(service.encode(str(item.get("content") or ""))) for item in dropped)
+    return removed
+
+
 def truncate_messages(
     service: Any,
     messages: Sequence[dict[str, Any]],
@@ -112,22 +150,10 @@ def truncate_messages(
             f"prompt is too long: {initial} tokens > {budget} maximum. "
             f"num_ctx is {num_ctx}; raise it or shorten the chat."
         )
-    while token_count() > budget:
-        removable = next(
-            (
-                index
-                for index, message in enumerate(result[:-1])
-                if str(message.get("role") or "") != "system"
-            ),
-            None,
-        )
-        if removable is None:
-            break
-        result.pop(removable)
-        # A tool result is meaningless without the call it answers.
-        while removable < len(result) - 1 and result[removable].get("role") == "tool":
-            result.pop(removable)
-    current = token_count()
+    current = initial
+    while current > budget and _drop_oldest(service, result, current - budget):
+        # The sizes are estimates, so the rest is counted again as one text.
+        current = token_count()
     if current > budget and result:
         target = next(
             (
