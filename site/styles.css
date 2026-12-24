@@ -841,12 +841,13 @@ h2 {
   box-shadow: 0 0 14px oklch(0.74 0.19 150 / 0.55);
 }
 
-/* Lengths are shares of the slower time. */
-.lane .run { width: 100%; }
-.lane.is-ours .run { width: 37.2%; }
+/* Lengths are shares of the largest value in the same chart. */
 .share-100 { width: 100%; }
-.share-38 { width: 37.9%; }
-.share-34 { width: 33.9%; }
+.share-90 { width: 90.4%; }
+.share-56 { width: 56.1%; }
+.share-54 { width: 54.3%; }
+.share-18 { width: 18.2%; }
+.share-12 { width: 12.1%; }
 
 .lane b,
 .bars b {
