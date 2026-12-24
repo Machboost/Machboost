@@ -18,6 +18,8 @@ from typing import Any, Iterator, Optional, Protocol
 ENVIRONMENT_PREFIX = "MACHBOOST_HTTP_"
 # Files, databases, and model shards need descriptors beside client sockets.
 RESERVED_FILES = 128
+# A client slower than this has stopped reading, for all practical purposes.
+MIN_READ_BYTES_PER_SECOND = 16 * 1024
 BUSY_BODY = b'{"error":"too many connections","code":"connection_limit"}'
 BUSY_RESPONSE = (
     b"HTTP/1.1 503 Service Unavailable\r\n"
@@ -105,9 +107,14 @@ class ResponseWriter(io.BufferedIOBase):
         view = memoryview(data).cast("B")
         sent = 0
         try:
-            self._connection.settimeout(self._stall)
-            # send() per chunk, unlike sendall(), restarts the timeout on progress.
+            # Large responses get longer, but reading a byte now and then does not: the
+            # request keeps its place at the model until this is written.
+            deadline = time.monotonic() + self._stall + len(view) / MIN_READ_BYTES_PER_SECOND
             while sent < len(view):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError
+                self._connection.settimeout(min(self._stall, remaining))
                 sent += self._connection.send(view[sent:])
         except TimeoutError as exc:
             self._broken = True
