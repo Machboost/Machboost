@@ -416,7 +416,7 @@ class PoolGateway:
         payload = dict(payload)
         if path == "/v1/messages":
             payload["model"] = resolve_claude_desktop_model(
-                str(payload["model"]), handler.claude_gateway_model_names()
+                str(payload["model"]), handler.claude_gateway_model_names
             )
         request = _route_request(payload)
         lease = self.router.select(request)
