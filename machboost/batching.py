@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 import math
 import os
 import queue
+import sys
 import threading
 import time
 from typing import Any, Callable, Iterable, Optional, Protocol, Sequence
@@ -264,6 +265,8 @@ class BatchEngine:
         except (AttributeError, ImportError, RuntimeError, TypeError, ValueError) as exc:
             self.max_batch = 1
             self.disabled_reason = str(exc)
+            # Everything still works, but only one request at a time, so do not hide it.
+            print(f"Requests to this model will not share it: {exc}", file=sys.stderr)
             return False
 
     def stream(
@@ -462,6 +465,7 @@ class MLXBatchBackend:
         limit = mx.device_info().get("max_recommended_working_set_size", 0)
         self._memory_limit = int(limit * fraction)
         self._cache_bytes = max(PROMPT_CACHE_MIN_BYTES, int(limit * PROMPT_CACHE_SHARE))
+        self._vocabulary: Optional[int] = None
         weights = sum(array.nbytes for _, array in tree_flatten(service.model.parameters()))
         self._reply_policy = PaddingBudget(
             min(int(weights * LANE_PADDING_SHARE), LANE_PADDING_BYTES)
@@ -808,11 +812,16 @@ class MLXBatchBackend:
                 raise ValueError(f"{name} is out of range: {value}")
         top_k = int(options.get("top_k") or 0)
         # Keeping the best of more tokens than exist keeps them all.
-        checked["top_k"] = top_k if 0 < top_k < self._vocabulary_size() else 0
+        checked["top_k"] = top_k if top_k > 0 and top_k < self._vocabulary_size() else 0
         return checked
 
     def _vocabulary_size(self) -> int:
         """Tokens the model scores, or 0 when it does not say."""
+        if self._vocabulary is None:
+            self._vocabulary = self._find_vocabulary_size()
+        return self._vocabulary
+
+    def _find_vocabulary_size(self) -> int:
         arguments = getattr(self.service.model, "args", None)
         for source in (arguments, getattr(arguments, "text_config", None)):
             size = source.get("vocab_size") if isinstance(source, dict) else getattr(source, "vocab_size", None)
