@@ -37,8 +37,8 @@
     <link rel="apple-touch-icon" href="assets/machboost-icon.png" />
     <link rel="preload" href="assets/archivo-latin.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="preload" as="image" type="image/webp" imagesrcset="assets/tunnel-1600.webp 1600w, assets/tunnel-2880.webp 2880w" imagesizes="100vw" />
-    <link rel="stylesheet" href="styles.css?v=20261225a" />
-    <script type="module" src="app.js?v=20261225a"></script>
+    <link rel="stylesheet" href="styles.css?v=20261225b" />
+    <script type="module" src="app.js?v=20261225b"></script>
   </head>
   <body>
     <a class="skip-link" href="#main">Skip to content</a>
@@ -98,7 +98,7 @@
                   <button class="copy" type="button" data-copy='pip install "machboost[mlx]"' hidden>Copy</button>
                 </div>
               </div>
-              <p class="fine">Free and open source under the MIT license. Apple Silicon, macOS 14 or later.</p>
+              <p class="fine">Free and open source under the MIT license. For Macs with Apple Silicon.</p>
             </div>
             <figure class="float float-model">
               <img src="assets/hero-model.webp" width="711" height="205" alt="A row from the app's model list: Qwen2.5 3B, loaded, 1.90 GB on disk, 8 GB of memory." />
@@ -109,8 +109,8 @@
               <figcaption>Your bots work with it</figcaption>
             </figure>
             <dl class="readings" aria-label="The engine and the bots in numbers">
-              <div><dt>Gemma 4 26B, one chat, M5 Pro</dt><dd>78 <span>tokens/s</span></dd></div>
-              <div><dt>First word, 9,483-token prompt</dt><dd>4.8 <span>s</span></dd></div>
+              <div><dt>Gemma 4 26B, one chat</dt><dd>82 <span>tokens/s</span></dd></div>
+              <div><dt>A short chat's first word on a busy Mac</dt><dd>0.6 <span>s</span></dd></div>
               <div><dt>Bots on one job at once</dt><dd>4 <span>bots</span></dd></div>
               <div><dt>What a bot may use, each with a switch</dt><dd>6 <span>kinds of access</span></dd></div>
             </dl>
@@ -244,35 +244,43 @@ machboost launch claude-desktop</code></pre>
 
       <section class="part" id="speed" aria-labelledby="speed-title">
         <div class="lead">
-          <h2 id="speed-title">Measured on one Mac, with the limits written down.</h2>
+          <h2 id="speed-title">Measured against plain MLX and Ollama, on the same Mac.</h2>
           <p>
-            It is not always faster. A short first question runs at about the model's normal speed.
-            The gains are in long prompts on an M5, in text MachBoost has already read, and when
-            several people share one Mac.
+            MachBoost runs on MLX, so for one person it writes about as fast as MLX does alone.
+            What it adds shows when the Mac is busy: short chats stay quick, and no request is
+            turned away. Ollama was faster than both with sixteen people at once.
           </p>
         </div>
 
         <figure class="race" id="race">
           <figcaption>
             <div>
-              <h3>The wait before the first word</h3>
-              <p>A 9,483-token prompt to Gemma 4 26B on an M5 Pro. Both lines move in real time.</p>
+              <h3>Saying hello to a busy Mac</h3>
+              <p>
+                Six replies are streaming and an 11,000-token prompt is being read. Then someone
+                starts a short chat. The lines move in real time, up to its first word.
+              </p>
             </div>
             <button class="replay" type="button" hidden>Run it again</button>
           </figcaption>
           <dl>
-            <div class="lane is-ours" data-seconds="4.8">
-              <dt>MachBoost 0.18</dt>
-              <dd><span class="track"><span class="run"></span></span><b>4.8 s</b></dd>
+            <div class="lane is-ours" data-seconds="0.6">
+              <dt>MachBoost 0.18.2</dt>
+              <dd><span class="track"><span class="run share-18"></span></span><b>0.6 s</b></dd>
             </div>
-            <div class="lane" data-seconds="12.9">
-              <dt>MachBoost 0.17</dt>
-              <dd><span class="track"><span class="run"></span></span><b>12.9 s</b></dd>
+            <div class="lane" data-seconds="3.3">
+              <dt>mlx-lm server</dt>
+              <dd><span class="track"><span class="run share-100"></span></span><b>3.3 s</b></dd>
+            </div>
+            <div class="lane" data-seconds="0.4">
+              <dt>Ollama</dt>
+              <dd><span class="track"><span class="run share-12"></span></span><b>0.4 s</b></dd>
             </div>
           </dl>
           <p class="caveat">
-            Needs an M5 and macOS 26.2 or later. Once it is writing, this model runs at about 78
-            tokens a second in both versions. <a href="https://github.com/Machboost/Machboost/blob/main/docs/single-user-speed.md" data-repository-path="/blob/main/docs/single-user-speed.md">Method and limits</a>
+            The price: MachBoost made the long prompt wait 8.8 s for its own first word, against
+            4.3 s on the mlx-lm server and 4.9 s on Ollama. Llama 3.2 3B, the average of two runs.
+            <a href="https://github.com/Machboost/Machboost/blob/main/docs/serving-benchmark-20261224.md" data-repository-path="/blob/main/docs/serving-benchmark-20261224.md">Method and limits</a>
           </p>
         </figure>
 
@@ -280,18 +288,19 @@ machboost launch claude-desktop</code></pre>
           <figure>
             <figcaption><h3>Sixteen people at once</h3><p>Total tokens per second on Llama 3.2 3B. Higher is better.</p></figcaption>
             <dl class="bars">
-              <div class="is-ours"><dt>MachBoost 0.18</dt><dd><span class="track"><span class="share-100"></span></span><b>309</b></dd></div>
-              <div><dt>MachBoost 0.17</dt><dd><span class="track"><span class="share-38"></span></span><b>117</b></dd></div>
+              <div class="is-ours"><dt>MachBoost 0.18.2</dt><dd><span class="track"><span class="share-54"></span></span><b>339</b></dd></div>
+              <div><dt>mlx-lm server</dt><dd><span class="track"><span class="share-56"></span></span><b>350</b></dd></div>
+              <div><dt>Ollama</dt><dd><span class="track"><span class="share-100"></span></span><b>624</b></dd></div>
             </dl>
-            <p class="caveat">Level with the mlx-lm server. One person alone sees no speedup from this. <a href="https://github.com/Machboost/Machboost/blob/main/docs/serving-benchmark-20261222.md" data-repository-path="/blob/main/docs/serving-benchmark-20261222.md">Method and limits</a></p>
+            <p class="caveat">The mlx-lm server refused 15 of 64 requests. MachBoost and Ollama answered all 64. Ollama ran its own build of the model, set to take sixteen at once. <a href="https://github.com/Machboost/Machboost/blob/main/docs/serving-benchmark-20261224.md" data-repository-path="/blob/main/docs/serving-benchmark-20261224.md">Method and limits</a></p>
           </figure>
           <figure>
-            <figcaption><h3>Asking again about the same repository</h3><p>Median seconds per answer on Qwen2.5 3B. Lower is better.</p></figcaption>
+            <figcaption><h3>One person, one chat</h3><p>Tokens per second on Gemma 4 26B. Higher is better.</p></figcaption>
             <dl class="bars">
-              <div class="is-ours"><dt>With prefix reuse</dt><dd><span class="track"><span class="share-34"></span></span><b>1.19 s</b></dd></div>
-              <div><dt>Native MLX, cache off</dt><dd><span class="track"><span class="share-100"></span></span><b>3.50 s</b></dd></div>
+              <div class="is-ours"><dt>MachBoost 0.18.2</dt><dd><span class="track"><span class="share-100"></span></span><b>82</b></dd></div>
+              <div><dt>mlx-lm server</dt><dd><span class="track"><span class="share-90"></span></span><b>74</b></dd></div>
             </dl>
-            <p class="caveat">From August 2026 on MachBoost 0.11, with 10 of 10 answers token-identical. A later audit found differences on cached follow-ups with Gemma and Muse, so this depends on the model. <a href="https://github.com/Machboost/Machboost/blob/main/docs/latency-audit-20260921.md" data-repository-path="/blob/main/docs/latency-audit-20260921.md">Latency audit</a></p>
+            <p class="caveat">On Llama 3.2 3B all three were level, at 112 to 115. After a 14,000-token prompt, MachBoost and the mlx-lm server both needed about 7 s to start. <a href="https://github.com/Machboost/Machboost/blob/main/docs/serving-benchmark-20261224.md" data-repository-path="/blob/main/docs/serving-benchmark-20261224.md">Method and limits</a></p>
           </figure>
         </div>
       </section>
@@ -413,9 +422,8 @@ machboost launch claude-desktop</code></pre>
         <a href="https://github.com/Machboost/Machboost/blob/main/LICENSE" data-repository-path="/blob/main/LICENSE">MIT license</a>
       </nav>
       <p>
-        An independent project, not affiliated with Apple, Anthropic, OpenAI or Ollama. The two
-        photographs on this page were made with an image model. This page sets no cookies and has no
-        trackers.
+        An independent project, not affiliated with Apple, Anthropic, OpenAI or Ollama. This page
+        sets no cookies and has no trackers.
       </p>
       <p class="wordmark" aria-hidden="true">MachBoost</p>
     </footer>
