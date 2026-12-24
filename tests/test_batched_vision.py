@@ -93,6 +93,11 @@ class LanguageModelViewTests(unittest.TestCase):
         self.assertEqual(view("tokens", cache="state"), ("tokens", "state"))
         self.assertEqual(view.make_cache(), ["cache"])
 
+    def test_view_offers_everything_the_batch_asks_a_model_for(self):
+        language = SimpleNamespace(layers=(), parameters=lambda: {"weight": 1})
+        view = LanguageModelView(SimpleNamespace(language_model=language))
+        self.assertEqual(view.parameters(), {"weight": 1})
+
 
 if __name__ == "__main__":
     unittest.main()
