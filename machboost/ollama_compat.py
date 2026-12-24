@@ -65,7 +65,7 @@ def normalize_ollama_options(payload: dict[str, Any]) -> dict[str, Any]:
         options["_system"] = str(payload["system"])
     if "template" in payload:
         options["_template"] = str(payload["template"])
-    _validate_options(options)
+    validate_options(options)
     return options
 
 
@@ -357,7 +357,8 @@ def normalize_openai_format(payload: dict[str, Any]) -> Any:
     return normalize_format(schema)
 
 
-def _validate_options(options: dict[str, Any]) -> None:
+def validate_options(options: dict[str, Any]) -> None:
+    """Refuse values that no sampler can use, before the request reaches the model."""
     integer_minimums = {
         "num_ctx": 1,
         "num_predict": -2,
