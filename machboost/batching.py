@@ -8,6 +8,7 @@ one another. Work that cannot be batched runs on the same thread between steps.
 from __future__ import annotations
 
 from collections import deque
+import copy
 from concurrent.futures import Future
 from dataclasses import dataclass, field
 import math
@@ -491,6 +492,8 @@ class MLXBatchBackend:
         self._requests: dict[int, tuple[BatchRequest, int]] = {}
         self._pacer = PrefillPacer()
         self._reported: set[int] = set()
+        self._checkpoints: set[int] = set()
+        self._finished: list[tuple[BatchRequest, Sequence[int], FinishedRow]] = []
         fraction = float(os.environ.get(MEMORY_FRACTION_ENV, DEFAULT_MEMORY_FRACTION))
         limit = mx.device_info().get("max_recommended_working_set_size", 0)
         self._memory_limit = int(limit * fraction)
@@ -616,6 +619,8 @@ class MLXBatchBackend:
         return batch
 
     def insert(self, request: BatchRequest) -> int:
+        # A next turn that is already here must find the previous one.
+        self._file_finished()
         if self._drafting is not None:
             with self._mx.stream(self._stream):
                 self._drafting.rejoin()
@@ -640,6 +645,7 @@ class MLXBatchBackend:
             and len(rest) > max(CHECKPOINT_MIN_TOKENS, tail)
         ):
             segments = [rest[:-tail], rest[-tail:]]
+        checkpointed = len(segments) > 1
         sampler, processors = self._sampler(request, len(prompt))
         machine = self._generate.SequenceStateMachine(
             {"normal": [((token,), None) for token in request.stop_tokens]}
@@ -657,19 +663,24 @@ class MLXBatchBackend:
             state_machines=[machine],
         )
         self._requests[uid] = (request, cached)
+        if checkpointed:
+            self._checkpoints.add(uid)
         return uid
 
     def step(self) -> list[tuple[int, BatchToken]]:
+        self._file_finished()
         drafted = self._drafted_step()
         if drafted is not None:
             return drafted
         prompt_responses, responses = self._paced_next()
+        # Only prompts that were split for it, and only at the split.
         checkpoints = [
             response.uid
             for response in prompt_responses
-            if response.end_of_segment and not response.end_of_prompt
+            if response.end_of_segment and response.uid in self._checkpoints
         ]
         if checkpoints:
+            self._checkpoints.difference_update(checkpoints)
             for uid, (cache, tokens) in self._batch.extract_cache(checkpoints).items():
                 self._remember(uid, tokens, cache)
         results = []
@@ -683,9 +694,19 @@ class MLXBatchBackend:
                 (uid, BatchToken(int(response.token), response.finish_reason, cached))
             )
             if response.finish_reason is not None:
-                self._remember(uid, response.all_tokens, response.prompt_cache)
+                self._finished.append(
+                    (self._requests[uid][0], response.all_tokens, response.prompt_cache)
+                )
                 self._forget(uid)
         return results
+
+    def _file_finished(self) -> None:
+        """Keep finished conversations, once their last words are on the way."""
+        finished, self._finished = self._finished, []
+        for request, tokens, row in finished:
+            if self._store(request.prompt_cache) is not None:
+                with self._mx.stream(self._stream):
+                    self._keep(request, tokens, row.extract())
 
     def _drafted_step(self) -> Optional[list[tuple[int, BatchToken]]]:
         # Only a reply that is already streaming, with nobody else to serve.
@@ -770,10 +791,13 @@ class MLXBatchBackend:
         self._batch.close()
         self._requests.clear()
         self._reported.clear()
+        self._checkpoints.clear()
+        self._finished.clear()
         self._batch = self._new_batch()
 
     def idle(self) -> None:
         """Return buffers freed by finished requests to the system."""
+        self._file_finished()
         self._mx.clear_cache()
 
     def close(self) -> None:
@@ -782,6 +806,7 @@ class MLXBatchBackend:
         self._prompt_caches = None
 
     def _forget(self, uid: int) -> None:
+        self._checkpoints.discard(uid)
         self._requests.pop(uid, None)
         self._reported.discard(uid)
 
@@ -799,7 +824,9 @@ class MLXBatchBackend:
         return self._prompt_caches
 
     def _remember(self, uid: int, tokens: Sequence[int], cache: Any) -> None:
-        request, _ = self._requests[uid]
+        self._keep(self._requests[uid][0], tokens, cache)
+
+    def _keep(self, request: BatchRequest, tokens: Sequence[int], cache: Any) -> None:
         store = self._store(request.prompt_cache)
         if store is not None and cache is not None:
             # A lazy extract would keep the whole batch it came from in memory.
@@ -868,8 +895,71 @@ class MLXBatchBackend:
         return force_end
 
 
+class FinishedRow:
+    """One finished request in a batch's memory, cut out when there is time for it."""
+
+    def __init__(
+        self,
+        layers: Sequence[Any],
+        index: int,
+        *,
+        evaluate: Callable[[Sequence[Any]], None],
+        plain_layer: type,
+    ) -> None:
+        # Shallow copies: the batch replaces its arrays when it drops a finished row, so
+        # these keep the ones that still hold it.
+        self._layers = [copy.copy(layer) for layer in layers]
+        self._index = index
+        self._evaluate = evaluate
+        self._plain_layer = plain_layer
+
+    def extract(self) -> list[Any]:
+        """Cut the row out of every layer.
+
+        A plain layer looks up the row's padding as a single number, and waits for the
+        GPU to get it. Fetching the numbers of all of them turns that into one wait.
+        """
+        padded = [layer for layer in self._layers if type(layer) is self._plain_layer]
+        self._evaluate([layer.left_padding for layer in padded])
+        for layer in padded:
+            layer.left_padding = _HostNumbers(layer.left_padding.tolist())
+        return [layer.extract(self._index) for layer in self._layers]
+
+
+class _HostNumbers:
+    """Numbers already in the program's memory, read the way MLX arrays are."""
+
+    def __init__(self, values: Sequence[int]) -> None:
+        self._values = values
+
+    def __getitem__(self, index: int) -> "_HostNumber":
+        return _HostNumber(self._values[index])
+
+
+class _HostNumber(int):
+    def item(self) -> int:
+        return int(self)
+
+
 def _aligned_generation_batch(generate: Any) -> Any:
     class AlignedGenerationBatch(generate.GenerationBatch):
+        def next(self) -> list[Any]:
+            self._finishing = True
+            try:
+                return super().next()
+            finally:
+                self._finishing = False
+
+        def extract_cache(self, index: int) -> Any:
+            if getattr(self, "_finishing", False):
+                return FinishedRow(
+                    self.prompt_cache,
+                    index,
+                    evaluate=generate.mx.eval,
+                    plain_layer=generate.BatchKVCache,
+                )
+            return super().extract_cache(index)
+
         def filter(self, keep: list[int]) -> None:
             super().filter(keep)
             # mlx-lm keeps the empty entries of finished requests, which shifts
