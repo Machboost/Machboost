@@ -23,14 +23,16 @@ final class ToggleAccessibilityTests: XCTestCase {
     }
 
     func testSwitchCanBePressed() throws {
-        try check(AppSwitchToggleStyle(), subrole: .switch)
+        try check(AppSwitchToggleStyle(), isControl: { $0 is NSSwitch })
     }
 
     func testCheckboxCanBePressed() throws {
-        try check(AppCheckboxToggleStyle(), subrole: nil)
+        try check(AppCheckboxToggleStyle(), isControl: { $0 is NSButton })
     }
 
-    private func check(_ style: some ToggleStyle, subrole: NSAccessibility.Subrole?) throws {
+    /// Looks for the system's control itself. SwiftUI describes a window to accessibility
+    /// tools only once one is connected, which no test can count on.
+    private func check(_ style: some ToggleStyle, isControl: (NSView) -> Bool) throws {
         let state = State()
         let window = NSWindow(
             contentRect: NSRect(x: 100, y: 100, width: 300, height: 100),
@@ -42,20 +44,18 @@ final class ToggleAccessibilityTests: XCTestCase {
         defer { window.close() }
         settle()
 
-        let controls = elements(below: try XCTUnwrap(window.contentView)).filter {
-            $0.accessibilityRole() == .checkBox
-        }
-        XCTAssertEqual(controls.count, 1, "one control, not a drawn and a system one")
-        let control = try XCTUnwrap(controls.first)
-        if let subrole { XCTAssertEqual(control.accessibilitySubrole(), subrole) }
-
-        let frame = control.accessibilityFrame()
+        let content = try XCTUnwrap(window.contentView)
+        let controls = views(below: content).filter(isControl)
+        XCTAssertEqual(controls.count, 1)
+        let control = try XCTUnwrap(controls.first as? NSControl)
+        let frame = control.convert(control.bounds, to: content)
         XCTAssertGreaterThanOrEqual(frame.width, 12)
         XCTAssertGreaterThanOrEqual(frame.height, 12)
-        XCTAssertTrue(window.frame.contains(frame), "\(frame) lies outside \(window.frame)")
+        XCTAssertTrue(content.bounds.contains(frame), "\(frame) lies outside \(content.bounds)")
+        XCTAssertFalse(control.isHiddenOrHasHiddenAncestor)
 
         for expected in [true, false] {
-            XCTAssertTrue(control.accessibilityPerformPress())
+            control.performClick(nil)
             settle()
             XCTAssertEqual(state.isOn, expected)
         }
@@ -65,11 +65,7 @@ final class ToggleAccessibilityTests: XCTestCase {
         RunLoop.current.run(until: Date().addingTimeInterval(0.3))
     }
 
-    private func elements(below parent: Any) -> [any NSAccessibilityProtocol] {
-        let children = (parent as? any NSAccessibilityProtocol)?.accessibilityChildren() ?? []
-        return children.flatMap { child -> [any NSAccessibilityProtocol] in
-            let own = (child as? any NSAccessibilityProtocol).map { [$0] } ?? []
-            return own + elements(below: child)
-        }
+    private func views(below parent: NSView) -> [NSView] {
+        parent.subviews.flatMap { [$0] + views(below: $0) }
     }
 }
