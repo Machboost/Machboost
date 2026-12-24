@@ -7,7 +7,7 @@ import subprocess
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable, Optional
+from typing import Any, Callable, Iterable, Optional
 from urllib.parse import urlparse
 
 from .relay import relay_state_path, relay_status, stop_claude_gateway_relay
@@ -129,14 +129,18 @@ def claude_desktop_models(
 
 def resolve_claude_desktop_model(
     requested_model: str,
-    available_models: Iterable[str],
+    available_models: Callable[[], Iterable[str]],
     *,
     configured: Optional[dict[str, str]] = None,
 ) -> str:
+    """Turn a Claude Desktop route into a model name; other names stay as they are.
+
+    Listing the models reads every model folder, so it happens only for a route.
+    """
     requested_model = str(requested_model).strip()
     if requested_model not in CLAUDE_DESKTOP_ROUTE_IDS:
         return requested_model
-    for model in claude_desktop_models(available_models, configured=configured):
+    for model in claude_desktop_models(available_models(), configured=configured):
         if model["id"] == requested_model:
             return str(model["display_name"])
     raise ValueError(f"Claude Desktop route {requested_model!r} has no available MachBoost model")
