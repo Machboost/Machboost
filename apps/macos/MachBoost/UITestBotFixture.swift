@@ -24,7 +24,8 @@ final class UITestBotFixture: @unchecked Sendable {
     /// Adds an event after launch and acts as if its notification was clicked.
     fileprivate static let clicksNotification = environment("MACHBOOST_UI_TEST_NOTIFICATION_CLICK") == "1"
     fileprivate static let blocksNotifications = environment("MACHBOOST_UI_TEST_NOTIFICATIONS") == "blocked"
-    private static let replyDelay: TimeInterval = 2
+    /// Long enough for a slow Mac to look at the reply while it is written.
+    private static let replyDelay: TimeInterval = 6
     /// Long enough for a test to close the window first.
     private static let eventDelay: TimeInterval = 6
 
