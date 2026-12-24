@@ -1,0 +1,424 @@
+{
+ "schema": "machboost.serving_benchmark.v1",
+ "date": "2026-12-24",
+ "machine": "Apple M5 Pro, 48 GB, macOS 27.3",
+ "software": {
+  "machboost": "0.18.2 (PyPI)",
+  "mlx": "0.32.2 (macOS 26 wheel)",
+  "mlx-lm": "0.31.3",
+  "ollama": "0.40.25"
+ },
+ "script": "scripts/benchmark_serving.py",
+ "rows": [
+  {
+   "engine": "machboost 0.18.2",
+   "model": "mlx-community/Llama-3.2-3B-Instruct-4bit",
+   "run": 1,
+   "test": "burst",
+   "users": 1,
+   "requests": 2,
+   "failed": 0,
+   "tokens_per_second": 115.4,
+   "first_token_p50": 0.125,
+   "first_token_max": 0.125
+  },
+  {
+   "engine": "machboost 0.18.2",
+   "model": "mlx-community/Llama-3.2-3B-Instruct-4bit",
+   "run": 1,
+   "test": "burst",
+   "users": 4,
+   "requests": 8,
+   "failed": 0,
+   "tokens_per_second": 305.6,
+   "first_token_p50": 0.431,
+   "first_token_max": 0.438
+  },
+  {
+   "engine": "machboost 0.18.2",
+   "model": "mlx-community/Llama-3.2-3B-Instruct-4bit",
+   "run": 1,
+   "test": "burst",
+   "users": 16,
+   "requests": 32,
+   "failed": 0,
+   "tokens_per_second": 335.5,
+   "first_token_p50": 1.55,
+   "first_token_max": 1.858
+  },
+  {
+   "engine": "machboost 0.18.2",
+   "model": "mlx-community/Llama-3.2-3B-Instruct-4bit",
+   "run": 1,
+   "test": "mixed",
+   "short_chat_first_token": 0.603,
+   "long_prompt_first_token": 9.329,
+   "longest_stream_pause": 0.723
+  },
+  {
+   "engine": "machboost 0.18.2",
+   "model": "mlx-community/Llama-3.2-3B-Instruct-4bit",
+   "run": 1,
+   "test": "followup",
+   "first_turn_first_token": 1.513,
+   "second_turn_first_token": 0.184,
+   "answers": [
+    "15",
+    "300"
+   ]
+  },
+  {
+   "engine": "machboost 0.18.2",
+   "model": "lmstudio-community/gemma-4-26B-A4B-it-QAT-MLX-4bit",
+   "run": 1,
+   "test": "burst",
+   "users": 1,
+   "requests": 2,
+   "failed": 0,
+   "tokens_per_second": 81.1,
+   "first_token_p50": 0.159,
+   "first_token_max": 0.16
+  },
+  {
+   "engine": "machboost 0.18.2",
+   "model": "lmstudio-community/gemma-4-26B-A4B-it-QAT-MLX-4bit",
+   "run": 1,
+   "test": "burst",
+   "users": 8,
+   "requests": 16,
+   "failed": 0,
+   "tokens_per_second": 207.2,
+   "first_token_p50": 0.473,
+   "first_token_max": 0.514
+  },
+  {
+   "engine": "machboost 0.18.2",
+   "model": "lmstudio-community/gemma-4-26B-A4B-it-QAT-MLX-4bit",
+   "run": 1,
+   "test": "followup",
+   "first_turn_first_token": 3.924,
+   "second_turn_first_token": 0.247,
+   "answers": [
+    "15",
+    "1500"
+   ]
+  },
+  {
+   "engine": "mlx-lm 0.31.3 server",
+   "model": "mlx-community/Llama-3.2-3B-Instruct-4bit",
+   "run": 1,
+   "test": "burst",
+   "users": 1,
+   "requests": 2,
+   "failed": 0,
+   "tokens_per_second": 112.1,
+   "first_token_p50": 0.102,
+   "first_token_max": 0.102
+  },
+  {
+   "engine": "mlx-lm 0.31.3 server",
+   "model": "mlx-community/Llama-3.2-3B-Instruct-4bit",
+   "run": 1,
+   "test": "burst",
+   "users": 4,
+   "requests": 8,
+   "failed": 0,
+   "tokens_per_second": 318.8,
+   "first_token_p50": 0.249,
+   "first_token_max": 0.25
+  },
+  {
+   "engine": "mlx-lm 0.31.3 server",
+   "model": "mlx-community/Llama-3.2-3B-Instruct-4bit",
+   "run": 1,
+   "test": "burst",
+   "users": 16,
+   "requests": 32,
+   "failed": 6,
+   "tokens_per_second": 355.1,
+   "first_token_p50": 0.786,
+   "first_token_max": 0.866
+  },
+  {
+   "engine": "mlx-lm 0.31.3 server",
+   "model": "mlx-community/Llama-3.2-3B-Instruct-4bit",
+   "run": 1,
+   "test": "mixed",
+   "short_chat_first_token": 3.547,
+   "long_prompt_first_token": 4.257,
+   "longest_stream_pause": 1.3
+  },
+  {
+   "engine": "mlx-lm 0.31.3 server",
+   "model": "mlx-community/Llama-3.2-3B-Instruct-4bit",
+   "run": 1,
+   "test": "followup",
+   "first_turn_first_token": 1.563,
+   "second_turn_first_token": 0.15,
+   "answers": [
+    "15",
+    "300"
+   ]
+  },
+  {
+   "engine": "ollama",
+   "model": "llama3.2:3b",
+   "run": 1,
+   "test": "burst",
+   "users": 1,
+   "requests": 2,
+   "failed": 0,
+   "tokens_per_second": 112.6,
+   "first_token_p50": 0.043,
+   "first_token_max": 0.044
+  },
+  {
+   "engine": "ollama",
+   "model": "llama3.2:3b",
+   "run": 1,
+   "test": "burst",
+   "users": 4,
+   "requests": 8,
+   "failed": 0,
+   "tokens_per_second": 324.5,
+   "first_token_p50": 0.084,
+   "first_token_max": 0.093
+  },
+  {
+   "engine": "ollama",
+   "model": "llama3.2:3b",
+   "run": 1,
+   "test": "burst",
+   "users": 16,
+   "requests": 32,
+   "failed": 0,
+   "tokens_per_second": 620.3,
+   "first_token_p50": 0.262,
+   "first_token_max": 0.407
+  },
+  {
+   "engine": "ollama",
+   "model": "llama3.2:3b",
+   "run": 1,
+   "test": "mixed",
+   "short_chat_first_token": 0.434,
+   "long_prompt_first_token": 4.938,
+   "longest_stream_pause": 0.327
+  },
+  {
+   "engine": "ollama",
+   "model": "llama3.2:3b",
+   "run": 1,
+   "test": "followup",
+   "first_turn_first_token": 1.915,
+   "second_turn_first_token": 0.063,
+   "answers": [
+    "15",
+    "300"
+   ]
+  },
+  {
+   "engine": "machboost 0.18.2",
+   "model": "mlx-community/Llama-3.2-3B-Instruct-4bit",
+   "run": 2,
+   "test": "burst",
+   "users": 1,
+   "requests": 2,
+   "failed": 0,
+   "tokens_per_second": 114.4,
+   "first_token_p50": 0.139,
+   "first_token_max": 0.139
+  },
+  {
+   "engine": "machboost 0.18.2",
+   "model": "mlx-community/Llama-3.2-3B-Instruct-4bit",
+   "run": 2,
+   "test": "burst",
+   "users": 4,
+   "requests": 8,
+   "failed": 0,
+   "tokens_per_second": 305.1,
+   "first_token_p50": 0.445,
+   "first_token_max": 0.479
+  },
+  {
+   "engine": "machboost 0.18.2",
+   "model": "mlx-community/Llama-3.2-3B-Instruct-4bit",
+   "run": 2,
+   "test": "burst",
+   "users": 16,
+   "requests": 32,
+   "failed": 0,
+   "tokens_per_second": 342.8,
+   "first_token_p50": 1.54,
+   "first_token_max": 1.796
+  },
+  {
+   "engine": "machboost 0.18.2",
+   "model": "mlx-community/Llama-3.2-3B-Instruct-4bit",
+   "run": 2,
+   "test": "mixed",
+   "short_chat_first_token": 0.635,
+   "long_prompt_first_token": 8.314,
+   "longest_stream_pause": 0.203
+  },
+  {
+   "engine": "machboost 0.18.2",
+   "model": "mlx-community/Llama-3.2-3B-Instruct-4bit",
+   "run": 2,
+   "test": "followup",
+   "first_turn_first_token": 1.608,
+   "second_turn_first_token": 0.184,
+   "answers": [
+    "15",
+    "300"
+   ]
+  },
+  {
+   "engine": "mlx-lm 0.31.3 server",
+   "model": "mlx-community/Llama-3.2-3B-Instruct-4bit",
+   "run": 2,
+   "test": "burst",
+   "users": 1,
+   "requests": 2,
+   "failed": 0,
+   "tokens_per_second": 112.7,
+   "first_token_p50": 0.102,
+   "first_token_max": 0.102
+  },
+  {
+   "engine": "mlx-lm 0.31.3 server",
+   "model": "mlx-community/Llama-3.2-3B-Instruct-4bit",
+   "run": 2,
+   "test": "burst",
+   "users": 4,
+   "requests": 8,
+   "failed": 0,
+   "tokens_per_second": 288.2,
+   "first_token_p50": 0.252,
+   "first_token_max": 0.254
+  },
+  {
+   "engine": "mlx-lm 0.31.3 server",
+   "model": "mlx-community/Llama-3.2-3B-Instruct-4bit",
+   "run": 2,
+   "test": "burst",
+   "users": 16,
+   "requests": 32,
+   "failed": 9,
+   "tokens_per_second": 345.4,
+   "first_token_p50": 0.727,
+   "first_token_max": 0.801
+  },
+  {
+   "engine": "mlx-lm 0.31.3 server",
+   "model": "mlx-community/Llama-3.2-3B-Instruct-4bit",
+   "run": 2,
+   "test": "mixed",
+   "short_chat_first_token": 3.068,
+   "long_prompt_first_token": 4.358,
+   "longest_stream_pause": 1.917
+  },
+  {
+   "engine": "mlx-lm 0.31.3 server",
+   "model": "mlx-community/Llama-3.2-3B-Instruct-4bit",
+   "run": 2,
+   "test": "followup",
+   "first_turn_first_token": 1.671,
+   "second_turn_first_token": 0.153,
+   "answers": [
+    "15",
+    "300"
+   ]
+  },
+  {
+   "engine": "ollama",
+   "model": "llama3.2:3b",
+   "run": 2,
+   "test": "burst",
+   "users": 1,
+   "requests": 2,
+   "failed": 0,
+   "tokens_per_second": 113.4,
+   "first_token_p50": 0.043,
+   "first_token_max": 0.044
+  },
+  {
+   "engine": "ollama",
+   "model": "llama3.2:3b",
+   "run": 2,
+   "test": "burst",
+   "users": 4,
+   "requests": 8,
+   "failed": 0,
+   "tokens_per_second": 327.5,
+   "first_token_p50": 0.085,
+   "first_token_max": 0.093
+  },
+  {
+   "engine": "ollama",
+   "model": "llama3.2:3b",
+   "run": 2,
+   "test": "burst",
+   "users": 16,
+   "requests": 32,
+   "failed": 0,
+   "tokens_per_second": 628.4,
+   "first_token_p50": 0.254,
+   "first_token_max": 0.346
+  },
+  {
+   "engine": "ollama",
+   "model": "llama3.2:3b",
+   "run": 2,
+   "test": "mixed",
+   "short_chat_first_token": 0.349,
+   "long_prompt_first_token": 4.909,
+   "longest_stream_pause": 0.329
+  },
+  {
+   "engine": "ollama",
+   "model": "llama3.2:3b",
+   "run": 2,
+   "test": "followup",
+   "first_turn_first_token": 2.072,
+   "second_turn_first_token": 0.065,
+   "answers": [
+    "15",
+    "300"
+   ]
+  },
+  {
+   "engine": "machboost 0.18.2",
+   "model": "lmstudio-community/gemma-4-26B-A4B-it-QAT-MLX-4bit",
+   "test": "alone",
+   "decode_tokens_per_second": [
+    82.5,
+    82.1,
+    81.1
+   ],
+   "long_prompt_tokens": 13961,
+   "long_prompt_first_token": [
+    6.76,
+    6.88
+   ],
+   "wrote": "content"
+  },
+  {
+   "engine": "mlx-lm 0.31.3 server",
+   "model": "lmstudio-community/gemma-4-26B-A4B-it-QAT-MLX-4bit",
+   "test": "alone",
+   "decode_tokens_per_second": [
+    74.2,
+    74.3,
+    73.7
+   ],
+   "long_prompt_tokens": 13964,
+   "long_prompt_first_token": [
+    6.81,
+    7.03
+   ],
+   "wrote": "reasoning"
+  }
+ ]
+}
