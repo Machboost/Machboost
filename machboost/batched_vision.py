@@ -20,6 +20,7 @@ from machboost.batching import (
     PromptCacheSettings,
     ThinkingBudget,
 )
+from machboost.detokenizers import new_detokenizer
 
 
 GEMMA_TYPES = frozenset({"gemma3", "gemma3n", "gemma4"})
@@ -57,6 +58,9 @@ class LanguageModelView:
 
     def make_cache(self) -> list[Any]:
         return self._language_model.make_cache()
+
+    def parameters(self) -> Any:
+        return self._language_model.parameters()
 
 
 def vision_batch_backend(model: Any, processor: Any, *, max_batch: int) -> MLXBatchBackend:
@@ -110,7 +114,7 @@ def stream_text_rows(
     if detokenizer is None:
         from mlx_vlm.tokenizer_utils import make_streaming_detokenizer
 
-        detokenizer = make_streaming_detokenizer(processor)
+        detokenizer = new_detokenizer(processor, make_streaming_detokenizer)
     started = clock()
     first_at = started
     cached = count = guessed = 0
