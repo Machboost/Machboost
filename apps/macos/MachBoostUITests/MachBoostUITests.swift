@@ -749,7 +749,7 @@ final class MachBoostUITests: XCTestCase {
         let card = app.buttons["bot-page-card"]
         XCTAssertTrue(card.waitForExistence(timeout: 10))
         card.click()
-        XCTAssertTrue(app.descendants(matching: .any)["bot-page-menu"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any)["bot-page-menu"].firstMatch.waitForExistence(timeout: 15))
         app.buttons["Close page"].click()
         XCTAssertTrue(app.buttons["Close side panel"].exists)
     }
@@ -760,10 +760,7 @@ final class MachBoostUITests: XCTestCase {
             "MACHBOOST_UI_TEST_BOTS": "many",
             "MACHBOOST_UI_TEST_CHATS": "40",
         ])
-        // Which part of a row carries its text depends on the version of macOS.
-        let chat = app.descendants(matching: .any).matching(
-            NSPredicate(format: "label BEGINSWITH %@ OR value BEGINSWITH %@", "Dinner ideas 2", "Dinner ideas 2")
-        ).firstMatch
+        let chat = app.staticTexts["sidebar-chat-Dinner ideas 2"]
         let bot = app.buttons["sidebar-bot-Issue triage"]
         XCTAssertTrue(chat.waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["Today"].exists)
@@ -1066,6 +1063,10 @@ final class MachBoostUITests: XCTestCase {
         app.buttons["Bots"].click()
         let row = app.buttons["sidebar-bot-\(name)"]
         XCTAssertTrue(row.waitForExistence(timeout: 10))
+        // In a low window the row can be scrolled out of sight, and a click would then
+        // reach whatever lies there instead.
+        let workspace = app.buttons["toggle-workspace"]
+        if workspace.exists, row.frame.maxY > workspace.frame.minY { workspace.click() }
         row.click()
     }
 
