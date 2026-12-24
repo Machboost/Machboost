@@ -1,5 +1,6 @@
 import unittest
 
+from collections import deque
 from types import SimpleNamespace
 
 from machboost.lanes import (
@@ -175,13 +176,14 @@ class BatchGenerator:
 
     def __init__(self, model, prefill_step_size):
         self.prefill_step_size = prefill_step_size
-        self._unprocessed_sequences = []
+        self._unprocessed_sequences = deque()
         self._currently_processing = []
 
     def _make_batch(self, count):
-        taken = [self._unprocessed_sequences.pop(0) for _ in range(count)]
-        self._currently_processing += [[[[0] * length], 0, length] for _, length in taken]
-        batch = Batch([(uid, 0) for uid, _ in taken])
+        taken = [self._unprocessed_sequences.popleft() for _ in range(count)]
+        for _, parts, *_ in taken:
+            self._currently_processing.append([parts, 0, sum(len(part) for part in parts)])
+        batch = Batch([(sequence[0], len(sequence[4])) for sequence in taken])
         batch.prefill_step_size = self.prefill_step_size
         return batch
 
@@ -209,8 +211,10 @@ class LanedGeneratorTests(unittest.TestCase):
             prefill_step_size=0,
         )
 
-    def add(self, *rows):
-        self.generator._unprocessed_sequences += rows
+    def add(self, *rows, in_memory=0):
+        self.generator._unprocessed_sequences.extend(
+            (uid, [[0] * length], 16, None, [0] * in_memory) for uid, length in rows
+        )
 
     def test_prompts_that_no_longer_match_their_requests_stop_everything(self):
         self.add((1, 11), (2, 501))
@@ -235,6 +239,14 @@ class LanedGeneratorTests(unittest.TestCase):
         self.add((1, 11), (2, 501), (3, 12), (4, 501))
         self.generator.admit()
         self.assertEqual(lanes_of(self.generator._prompt_batch), [[1, 3], [2], [4]])
+
+    def test_prompts_that_arrive_together_are_set_up_together(self):
+        self.add((1, 11), (2, 501))
+        self.add((3, 12), in_memory=40)
+        self.add((4, 13))
+        states = self.generator.admit()
+        self.assertEqual([state.uid for state in states], self.generator._prompt_batch.uids)
+        self.assertEqual({state.uid: state.unread for state in states}, {1: 10, 2: 500, 3: 11, 4: 12})
 
     def test_only_the_chosen_prompt_is_read_and_the_others_keep_their_place(self):
         self.add((1, 501), (2, 601), (3, 701))
