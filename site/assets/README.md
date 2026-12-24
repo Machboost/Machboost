@@ -5,8 +5,13 @@
   tunnel and a Mac on an engine test stand. Both were made with an image model for this
   site, and the footer says so. Keep any new picture in the same place: a test hall at
   night, lit only by the green of the logo.
+- `tunnel-open-*.webp` and `tunnel-lid.webp`: the same wind tunnel with the Mac open, and
+  its lid alone. Scrolling the first screen opens the Mac. The closed and the open picture
+  must match everywhere but the lid, and `app.js` holds where the screen is in them.
 - `app-*.webp`: screenshots of the real app with its sample data, taken in the dark
   appearance at 1240 by 800 points. Take them again when the app changes.
+- `hero-*.webp`: two pieces cut from those screenshots, shown beside the first headline on
+  wide screens.
 - `machboost-card.png`: the picture shown in link previews, 1200 by 630 pixels.
 - `archivo-latin.woff2`: Archivo variable font with weight and width axes, unmodified, from
   `@fontsource-variable/archivo` 5.3.1. SIL Open Font License 1.1: `archivo-LICENSE`.
