@@ -9,7 +9,23 @@ joins a lane when little padding would be added, and opens a new one otherwise.
 
 from __future__ import annotations
 
-from typing import Any, Callable, Iterable, Optional, Protocol, Sequence
+import sys
+import time
+from typing import Any, Callable, Iterable, NamedTuple, Optional, Protocol, Sequence
+
+
+# mlx-lm describes a prompt being read as [parts, tokens read, tokens in all]. Lanes add
+# whose prompt it is, to check that both lists still agree.
+UID = 3
+
+
+class PromptState(NamedTuple):
+    """A prompt that is waiting for its answer to start."""
+
+    uid: int
+    # Tokens before its last one, which starts the answer. Zero means it is ready.
+    unread: int
+    waited_seconds: float
 
 
 class LanePolicy(Protocol):
@@ -104,10 +120,14 @@ class PromptLanes:
     of arrival is kept here whatever lane a prompt is in.
     """
 
-    def __init__(self, policy: LanePolicy, lanes: Iterable[Any] = ()) -> None:
+    def __init__(
+        self, policy: LanePolicy, lanes: Iterable[Any] = (), *, alone: bool = False
+    ) -> None:
         self._policy = policy
         self.lanes = list(lanes)
         self.uids = [uid for lane in self.lanes for uid in lane.uids]
+        # Prompts that keep a lane to themselves, so they can be read on their own.
+        self._alone = set(self.uids) if alone else set()
 
     def __len__(self) -> int:
         return len(self.uids)
@@ -124,13 +144,24 @@ class PromptLanes:
         return [layer for lane in self.lanes for layer in lane.prompt_cache]
 
     def extend(self, other: "PromptLanes") -> None:
+        self._alone |= other._alone
+        # The order of arrival, which is not the order of the lanes.
+        self.uids.extend(other.uids)
         for batch in other.lanes:
-            self.uids.extend(batch.uids)
-            lane = _best_lane(self._policy, self.lanes, batch)
+            shared = [lane for lane in self.lanes if not self._alone & set(lane.uids)]
+            lane = None
+            if not self._alone & set(batch.uids):
+                lane = _best_lane(self._policy, shared, batch)
             if lane is None:
                 self.lanes.append(batch)
             else:
                 lane.extend(batch)
+
+    def restore(self, held: "PromptLanes") -> None:
+        """Put back prompts that were taken out for one step, each in its own lane."""
+        self.lanes.extend(held.lanes)
+        self.uids.extend(held.uids)
+        self._alone |= held._alone
 
     def prompt(self, tokens: Sequence[list[int]]) -> None:
         by_uid = dict(zip(self.uids, tokens))
@@ -156,6 +187,7 @@ class PromptLanes:
         self.uids = [uid for uid in self.uids if uid not in leaving]
         result = PromptLanes(self._policy, taken)
         result.uids = uids
+        result._alone, self._alone = self._alone & leaving, self._alone - leaving
         return result
 
     def generate(self, last_tokens: Sequence[list[int]]) -> StartedReplies:
@@ -168,6 +200,7 @@ class PromptLanes:
     def filter(self, keep: Sequence[int]) -> None:
         self.uids = [self.uids[index] for index in keep]
         staying = set(self.uids)
+        self._alone &= staying
         for lane in self.lanes:
             rows = [row for row, uid in enumerate(lane.uids) if uid in staying]
             if len(rows) < len(lane):
@@ -187,19 +220,69 @@ def laned_generator(
     reply_policy: LanePolicy,
     prompt_policy: LanePolicy,
     new_reply_lane: Callable[[], Any],
+    shared_prompt_tokens: int,
+    clock: Callable[[], float] = time.monotonic,
     **options: Any,
 ) -> Any:
-    """Create an mlx-lm BatchGenerator that keeps its requests in lanes."""
+    """Create an mlx-lm BatchGenerator that keeps its requests in lanes.
+
+    Prompts longer than ``shared_prompt_tokens`` are read alone, so that each step can
+    choose which of them to continue.
+    """
 
     class LanedBatchGenerator(generate.BatchGenerator):
+        def admit(self) -> list[PromptState]:
+            """Take in new requests, and describe every prompt still to be read."""
+            if self._unprocessed_sequences:
+                self._prompt_batch.extend(self._make_batch(len(self._unprocessed_sequences)))
+            if [entry[UID] for entry in self._currently_processing] != self._prompt_batch.uids:
+                # One person's question would be answered to another. Never continue.
+                raise RuntimeError("prompts and their requests are out of step")
+            now = clock()
+            return [
+                PromptState(
+                    uid, sum(len(part) for part in entry[0]) - 1, now - self._arrivals[uid]
+                )
+                for uid, entry in zip(self._prompt_batch.uids, self._currently_processing)
+            ]
+
+        def next_for(self, uids: Iterable[int]) -> tuple[list[Any], list[Any]]:
+            """Do one step in which only these prompts are read; the others wait."""
+            reading = set(uids)
+            rows = [row for row, uid in enumerate(self._prompt_batch.uids) if uid not in reading]
+            entries = [self._currently_processing[row] for row in rows]
+            held = self._prompt_batch.split(rows) if rows else None
+            if held is not None:
+                waiting = set(rows)
+                self._currently_processing = [
+                    entry
+                    for row, entry in enumerate(self._currently_processing)
+                    if row not in waiting
+                ]
+            try:
+                return self.next()
+            finally:
+                if held is not None:
+                    self._prompt_batch.restore(held)
+                    self._currently_processing.extend(entries)
+                self._arrivals = {uid: self._arrivals[uid] for uid in self._prompt_batch.uids}
+
         def _make_batch(self, count: int) -> PromptLanes:
             prompts = PromptLanes(prompt_policy)
             for _ in range(count):
                 # One at a time: a joint batch would already share one block of memory.
-                prompts.extend(PromptLanes(prompt_policy, [super()._make_batch(1)]))
+                prompt = super()._make_batch(1)
+                # The generator hands over slices that are cut to size, and the size at
+                # this moment, which may be zero, says nothing about later ones.
+                prompt.prefill_step_size = sys.maxsize
+                self._currently_processing[-1].append(prompt.uids[0])
+                alone = self._currently_processing[-1][2] > shared_prompt_tokens
+                prompts.extend(PromptLanes(prompt_policy, [prompt], alone=alone))
+                self._arrivals[prompt.uids[0]] = clock()
             return prompts
 
     generator = LanedBatchGenerator(model, **options)
+    generator._arrivals = {}
     generator._generation_batch = GenerationLanes(reply_policy, new_reply_lane)
     generator._prompt_batch = PromptLanes(prompt_policy)
     return generator
