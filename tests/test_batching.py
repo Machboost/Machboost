@@ -16,6 +16,7 @@ from machboost.batching import (
     PromptCacheSettings,
     validate_max_batch,
 )
+from machboost.lanes import PromptState
 from machboost.scheduler import ReplicaPool
 from machboost.server import batch_request_options
 
@@ -226,59 +227,88 @@ class BatchEngineTests(unittest.TestCase):
                 validate_max_batch(value)
 
 
+def prompts(*unread, waited=0.0):
+    return [PromptState(uid, tokens, waited) for uid, tokens in enumerate(unread)]
+
+
 class PrefillPacerTests(unittest.TestCase):
-    def test_slices_follow_measured_speed_and_stay_bounded(self):
+    def pacer(self, rate=4_096, **options):
+        pacer = PrefillPacer(**options)
+        pacer.record_prefill(rate, 1.0)
+        pacer.record_decode(0.4)  # Leaves a tenth of a second owed.
+        return pacer
+
+    def test_steps_follow_measured_speed_and_stay_bounded(self):
         pacer = PrefillPacer(busy_seconds=0.15, idle_seconds=1.0)
-        self.assertEqual(pacer.slice_tokens(streaming=False), 2048)
-        self.assertEqual(pacer.slice_tokens(streaming=True), 512)
+        self.assertEqual(pacer.step_tokens(streaming=False), 2048)
+        self.assertEqual(pacer.step_tokens(streaming=True), 512)
         pacer.record_prefill(1_000, 1.0)
-        self.assertEqual(pacer.slice_tokens(streaming=True), 128)
-        self.assertEqual(pacer.slice_tokens(streaming=False), 960)
+        self.assertEqual(pacer.step_tokens(streaming=True), 128)
+        self.assertEqual(pacer.step_tokens(streaming=False), 960)
         for _ in range(50):
             pacer.record_prefill(300, 30.0)
-        self.assertEqual(pacer.slice_tokens(streaming=True), 64)
+        self.assertEqual(pacer.step_tokens(streaming=True), 64)
         for _ in range(50):
             pacer.record_prefill(100_000, 1.0)
-        self.assertEqual(pacer.slice_tokens(streaming=False), 2048)
+        self.assertEqual(pacer.step_tokens(streaming=False), 2048)
 
     def test_streams_are_owed_decode_time_after_each_slice(self):
         pacer = PrefillPacer(decode_share=0.5)
-        self.assertFalse(pacer.decode_only())
+        long = prompts(9_000)
+        self.assertFalse(pacer.decode_only(long))
         pacer.record_prefill(512, 0.2)
-        self.assertTrue(pacer.decode_only())
+        self.assertTrue(pacer.decode_only(long))
         pacer.record_decode(0.15)
-        self.assertTrue(pacer.decode_only())
+        self.assertTrue(pacer.decode_only(long))
         pacer.record_decode(0.06)
-        self.assertFalse(pacer.decode_only())
+        self.assertFalse(pacer.decode_only(long))
 
     def test_tiny_prompts_do_not_distort_the_speed_estimate(self):
-        pacer = PrefillPacer()
-        pacer.record_prefill(1_000, 1.0)
+        pacer = self.pacer(1_000)
         pacer.record_prefill(3, 0.05)
-        self.assertEqual(pacer.slice_tokens(streaming=False), 960)
+        self.assertEqual(pacer.step_tokens(streaming=False), 960)
 
-    def test_prompts_read_side_by_side_share_the_time_budget(self):
-        pacer = PrefillPacer(busy_seconds=0.25)
-        pacer.record_prefill(4_096, 1.0)
-        self.assertEqual(pacer.slice_tokens(streaming=True, unread=[9_000]), 1_024)
-        self.assertEqual(pacer.slice_tokens(streaming=True, unread=[9_000] * 4), 256)
+    def test_the_prompt_with_the_least_left_goes_first(self):
+        turn = self.pacer().next_turn(prompts(9_000, 1_500, 4_000), streaming=True)
+        self.assertEqual(turn, ([1], 1_024))
 
-    def test_a_short_prompt_goes_before_a_long_one(self):
-        pacer = PrefillPacer(busy_seconds=0.25)
-        pacer.record_prefill(4_096, 1.0)
-        self.assertTrue(pacer.decode_only(unread=[9_000]))
-        # It is not held back by the time owed to streaming replies.
-        self.assertFalse(pacer.decode_only(unread=[9_000, 37]))
-        # Only its own length is read, so it is not padded to the long prompt's slice.
-        self.assertEqual(pacer.slice_tokens(streaming=True, unread=[9_000, 37, 50]), 50)
-        # Once read, it answers before the long prompt continues.
-        self.assertFalse(pacer.decode_only(unread=[8_950, 0]))
-        self.assertEqual(pacer.slice_tokens(streaming=True, unread=[8_950, 0]), 0)
+    def test_a_long_prompt_that_waited_gets_its_turn(self):
+        waiting = [PromptState(0, 9_000, 5.0), PromptState(1, 1_500, 0.0)]
+        self.assertEqual(self.pacer().next_turn(waiting, streaming=True).uids, [0])
 
-    def test_short_prompts_alone_are_read_together(self):
-        pacer = PrefillPacer()
-        pacer.record_prefill(4_096, 1.0)
-        self.assertGreaterEqual(pacer.slice_tokens(streaming=True, unread=[40, 0, 38]), 40)
+    def test_short_prompts_go_together_before_a_long_one(self):
+        pacer = self.pacer()
+        # They are not held back by the time owed to streaming replies.
+        self.assertTrue(pacer.decode_only(prompts(9_000)))
+        self.assertFalse(pacer.decode_only(prompts(9_000, 37)))
+        # Only their own length is read, not the slice a long prompt would get.
+        self.assertEqual(
+            pacer.next_turn(prompts(9_000, 37, 50), streaming=True), ([1, 2], 50)
+        )
+
+    def test_a_flood_of_short_prompts_leaves_turns_for_a_long_one(self):
+        pacer = self.pacer()
+        turns = [
+            pacer.next_turn(prompts(9_000, 37, 50), streaming=True).uids for _ in range(8)
+        ]
+        self.assertEqual(turns, [[1, 2]] * 3 + [[0]] + [[1, 2]] * 3 + [[0]])
+
+    def test_quick_starts_borrow_only_a_little_from_streaming_replies(self):
+        pacer = PrefillPacer(decode_share=0.5)
+        pacer.record_prefill(512, 0.2)
+        self.assertFalse(pacer.decode_only(prompts(9_000, 37)))
+        pacer.record_prefill(512, 0.2)
+        self.assertTrue(pacer.decode_only(prompts(9_000, 37)))
+
+    def test_short_prompts_read_together_fit_the_budget(self):
+        turn = self.pacer().next_turn(prompts(*[250] * 9), streaming=True)
+        self.assertEqual(turn, ([0, 1, 2, 3], 250))
+
+    def test_an_answer_that_can_start_does_not_wait_for_a_long_read(self):
+        pacer = self.pacer()
+        self.assertFalse(pacer.decode_only(prompts(8_950, 0)))
+        self.assertEqual(pacer.next_turn(prompts(8_950, 0), streaming=True), ([1], 0))
+        self.assertEqual(pacer.next_turn(prompts(40, 0, 38), streaming=True), ([1, 2, 0], 40))
 
 
 class Detokenizer:
