@@ -3818,7 +3818,7 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument(
         "--max-batch",
         type=int,
-        help="Requests one text model decodes together. Defaults to MACHBOOST_MAX_BATCH or 16.",
+        help="Requests one text model decodes together. Defaults to MACHBOOST_MAX_BATCH or 32.",
     )
     serve.add_argument(
         "--max-models",
