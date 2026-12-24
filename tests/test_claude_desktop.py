@@ -53,11 +53,11 @@ class ClaudeDesktopGatewayTests(unittest.TestCase):
         route = CLAUDE_DESKTOP_ROUTES[0].id
 
         self.assertEqual(
-            resolve_claude_desktop_model(route, available, configured={}),
+            resolve_claude_desktop_model(route, lambda: available, configured={}),
             "mlx-community/model-a",
         )
         self.assertEqual(
-            resolve_claude_desktop_model("custom/model", available, configured={}),
+            resolve_claude_desktop_model("custom/model", self.fail, configured={}),
             "custom/model",
         )
 
