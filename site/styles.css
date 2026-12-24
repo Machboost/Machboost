@@ -512,14 +512,15 @@ figcaption {
   display: contents;
 }
 
-.stage-open,
-.lid,
+.stage-base,
+.lid-space,
 .scene-note {
   display: none;
 }
 
-/* With room and motion allowed, scrolling opens the Mac. Its screen shows the bots, the camera
-   moves in until the screen fills the view, and then the bots make way for a chat. */
+/* With room and motion allowed, scrolling opens the Mac. Its lid swings up from the hinge and
+   shows the bots, the camera moves in until the screen fills the view, and then the bots make
+   way for a chat. */
 
 .hero.is-scene {
   height: 440dvh;
@@ -544,7 +545,7 @@ figcaption {
 }
 
 .is-scene .hero-world,
-.is-scene .stage-open {
+.is-scene .stage-base {
   display: block;
   position: absolute;
   inset: 0;
@@ -553,22 +554,29 @@ figcaption {
   opacity: calc(1 - var(--push, 0));
 }
 
-.is-scene .stage-open {
-  opacity: calc(clamp(0, (var(--open, 0) - 0.8) * 5, 1) * (1 - var(--push, 0)));
-  mask-image: linear-gradient(transparent, #000 14%, #000 80%, transparent);
+/* The closed Mac lies over the picture of its base alone, and goes as the lid lifts. */
+.is-scene .hero-world {
+  z-index: 1;
+  opacity: calc((1 - clamp(0, var(--open, 0) * 5, 1)) * (1 - var(--push, 0)));
 }
 
-/* Where the lid and its screen are in the photograph, as shares of it. */
-.is-scene .lid {
+/* The lid's place and the camera's distance come from the script. The camera is level with
+   the hinge, as it is in the photograph. */
+.is-scene .lid-space {
   position: absolute;
+  z-index: 2;
   display: block;
-  left: 27.37%;
-  top: 19.31%;
-  width: 45.26%;
-  height: 55.59%;
-  opacity: clamp(0, var(--open, 0) * 8, 1);
-  scale: 1 var(--open, 0);
+  perspective-origin: 50% 100%;
+}
+
+.lid {
+  position: absolute;
+  inset: 0;
+  transform: rotateX(var(--tilt, -90deg));
   transform-origin: 50% 100%;
+  backface-visibility: hidden;
+  opacity: clamp(0, var(--open, 0) * 12, 1);
+  filter: brightness(calc(0.55 + var(--open, 0) * 0.45));
 }
 
 .lid-frame {
@@ -579,10 +587,6 @@ figcaption {
 
 .screen {
   position: absolute;
-  left: 2.36%;
-  top: 3.47%;
-  width: 95.33%;
-  height: 91.53%;
   overflow: clip;
   border-radius: 0.7% / 1.1%;
   background: #05080a;
