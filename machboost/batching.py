@@ -16,7 +16,7 @@ import queue
 import sys
 import threading
 import time
-from typing import Any, Callable, Iterable, Optional, Protocol, Sequence
+from typing import Any, Callable, Iterable, NamedTuple, Optional, Protocol, Sequence
 
 from machboost.accelerator import Accelerator, DraftSettings
 from machboost.detokenizers import new_detokenizer
@@ -26,7 +26,7 @@ from machboost.drafting import (
     SoloDrafting,
     measure_round_seconds,
 )
-from machboost.lanes import PaddingBudget, laned_generator
+from machboost.lanes import PaddingBudget, PromptState, laned_generator
 
 
 DEFAULT_MAX_BATCH = 32
@@ -42,9 +42,8 @@ DEFAULT_PREFILL_SLICE_SECONDS = 0.25
 PROMPT_CACHE_ENTRIES = 32
 PROMPT_CACHE_SHARE = 1 / 8
 PROMPT_CACHE_MIN_BYTES = 2 * 1024 * 1024 * 1024
-# Prompts read side by side. More only when all are short, since shorter ones are padded.
-PROMPT_ROWS = 8
-SHORT_PROMPT_TOKENS = 512
+# Longer prompts are read one at a time.
+SHARED_PROMPT_TOKENS = 512
 # Padding that replies may share before they are split into lanes, as a share of the
 # model's weights. A second lane reads the weights again for each token, so padding is
 # the cheaper choice up to a point. The limit in bytes protects memory with large models.
@@ -70,21 +69,36 @@ SPEED_CHECK_QUESTION = "Write a Python function that reverses a string, with a d
 SPEED_CHECK_TOKENS = 512
 
 
-class PrefillPacer:
-    """Slice prompt evaluation so it cannot freeze replies already streaming.
+class PromptTurn(NamedTuple):
+    """The prompts to read in one step, and how many tokens of each."""
 
-    Slices are sized from measured speed to fit a time budget, which the prompts read
-    side by side share. Streaming replies are owed decode time in proportion to each
-    slice. Short prompts go first: padding one to a long neighbor's slice would double
-    the work and make a quick question wait for a long document.
+    uids: list[int]
+    tokens: int
+
+
+class PrefillPacer:
+    """Decide what to read next, so that prompts neither freeze replies nor each other.
+
+    A step reads as much as fits a time budget at the measured speed, and streaming
+    replies are owed decode time in proportion. Reading long prompts side by side is no
+    faster than one after the other, it only makes all of them late. So the one with the
+    least left to read goes first, and waiting counts in a prompt's favor, so that short
+    ones cannot hold up a long one forever. Very short prompts are read together, and
+    after a few such turns a long prompt gets one.
     """
 
     MAX_TOKENS = 2048
     MIN_TOKENS = 64
     # Smaller readings say more about fixed costs than about reading speed.
     MIN_SAMPLE = 256
-    # A prompt this many times smaller than a slice is short.
+    # A prompt is short if this many of them fit into one step.
     SHORT_FACTOR = 4
+    # Reading time that each second of waiting makes up for.
+    WAITING_CREDIT = 0.5
+    # Turns that short prompts may take in a row while a long one waits.
+    SHORT_TURNS = 3
+    # Decode time that streams lend to prompts which can be answered quickly.
+    QUICK_START_SECONDS = 0.25
 
     def __init__(
         self,
@@ -102,44 +116,61 @@ class PrefillPacer:
         self.decode_share = decode_share
         self._rate: Optional[float] = None
         self._owed = 0.0
+        self._short_turns = 0
 
-    def slice_tokens(self, *, streaming: bool, unread: Sequence[int] = ()) -> int:
-        """Tokens to read next from each prompt, given what each still has to read.
-
-        A prompt with nothing left is ready to answer. Zero means: let it start first.
-        """
-        reading = [tokens for tokens in unread if tokens]
-        size = self._fair_slice(streaming, max(1, len(reading)))
-        short = [tokens for tokens in reading if self._is_short(tokens, size)]
-        if len(short) == len(reading):
-            return size
-        if len(reading) < len(unread):
-            return 0
-        return max(short, default=size)
-
-    def decode_only(self, *, streaming: bool = True, unread: Sequence[int] = ()) -> bool:
-        if self._owed <= 0:
-            return False
-        size = self._fair_slice(streaming, max(1, len(unread)))
-        return not any(self._is_short(tokens, size) for tokens in unread)
-
-    def _fair_slice(self, streaming: bool, prompts: int) -> int:
+    def step_tokens(self, *, streaming: bool) -> int:
         if self._rate is None:
-            tokens = self.MAX_TOKENS // 4 if streaming else self.MAX_TOKENS
-        else:
-            budget = self.busy_seconds if streaming else self.idle_seconds
-            tokens = int(self._rate * budget)
-        tokens = tokens // prompts // self.MIN_TOKENS * self.MIN_TOKENS
+            return self.MAX_TOKENS // 4 if streaming else self.MAX_TOKENS
+        budget = self.busy_seconds if streaming else self.idle_seconds
+        tokens = int(self._rate * budget) // self.MIN_TOKENS * self.MIN_TOKENS
         return max(self.MIN_TOKENS, min(self.MAX_TOKENS, tokens))
 
-    def _is_short(self, tokens: int, size: int) -> bool:
-        return tokens <= max(self.MIN_TOKENS, size // self.SHORT_FACTOR)
+    def next_turn(self, prompts: Sequence[PromptState], *, streaming: bool) -> PromptTurn:
+        size = self.step_tokens(streaming=streaming)
+        ready = [prompt.uid for prompt in prompts if not prompt.unread]
+        unread = [prompt for prompt in prompts if prompt.unread]
+        short = sorted(
+            (prompt for prompt in unread if self._is_short(prompt, size)),
+            key=lambda prompt: prompt.unread,
+        )
+        long_waits = len(short) < len(unread)
+        if short and not (long_waits and self._short_turns >= self.SHORT_TURNS):
+            self._short_turns += 1
+            # They are padded to the longest, so that is what each of them costs.
+            together = [
+                prompt
+                for count, prompt in enumerate(short, 1)
+                if count == 1 or count * prompt.unread <= size
+            ]
+            return PromptTurn(
+                ready + [prompt.uid for prompt in together], together[-1].unread
+            )
+        if ready or not unread:
+            # Answers that can start do so before the next long read.
+            return PromptTurn(ready, 0)
+        self._short_turns = 0
+        credit = (self._rate or 0.0) * self.WAITING_CREDIT
+        long = [prompt for prompt in unread if not self._is_short(prompt, size)]
+        first = min(long, key=lambda prompt: prompt.unread - prompt.waited_seconds * credit)
+        return PromptTurn([first.uid], size)
+
+    def decode_only(self, prompts: Sequence[PromptState]) -> bool:
+        """Whether replies are still owed time. Quick starts can borrow a little of it."""
+        if self._owed <= 0:
+            return False
+        if self._owed > self.QUICK_START_SECONDS:
+            return True
+        size = self.step_tokens(streaming=True)
+        return not any(self._is_short(prompt, size) for prompt in prompts)
+
+    def _is_short(self, prompt: PromptState, size: int) -> bool:
+        return prompt.unread <= max(self.MIN_TOKENS, size // self.SHORT_FACTOR)
 
     def record_prefill(self, tokens: int, seconds: float) -> None:
         if tokens >= self.MIN_SAMPLE and seconds > 0:
             rate = tokens / seconds
             self._rate = rate if self._rate is None else 0.7 * self._rate + 0.3 * rate
-        self._owed = seconds * self.decode_share / (1.0 - self.decode_share)
+        self._owed += seconds * self.decode_share / (1.0 - self.decode_share)
 
     def record_decode(self, seconds: float) -> None:
         self._owed = max(0.0, self._owed - seconds)
@@ -572,7 +603,8 @@ class MLXBatchBackend:
             prompt_policy=self._prompt_policy,
             new_reply_lane=lambda: lane.empty(model, batch.sampler),
             completion_batch_size=self.max_batch,
-            prefill_batch_size=min(PROMPT_ROWS, self.max_batch),
+            prefill_batch_size=self.max_batch,
+            shared_prompt_tokens=SHARED_PROMPT_TOKENS,
             stream=self._stream,
         )
         return batch
@@ -685,42 +717,27 @@ class MLXBatchBackend:
         batch, pacer = self._batch, self._pacer
         # Requests that have produced a token are streaming; the rest are prompts.
         streaming = len(self._reported) > 0
-        unread = self._unread_prompts()
-        batch.prefill_batch_size = self._prompt_rows(unread)
-        unread = unread[: batch.prefill_batch_size]
-        if streaming and unread and pacer.decode_only(unread=unread):
+        batch.completion_batch_size = self.max_batch
+        prompts = batch.admit()
+        if streaming and prompts and pacer.decode_only(prompts):
             # A full batch makes the generator decode without touching prompts.
             batch.completion_batch_size = 0
+            turn = PromptTurn([prompt.uid for prompt in prompts], 0)
         else:
-            batch.completion_batch_size = self.max_batch
-        batch.prefill_step_size = pacer.slice_tokens(streaming=streaming, unread=unread)
+            turn = pacer.next_turn(prompts, streaming=streaming)
+        batch.prefill_step_size = turn.tokens
         evaluated = batch._prompt_tokens_counter
         prefill_seconds = batch._prompt_time_counter
         started = time.perf_counter()
-        result = batch.next()
+        result = batch.next_for(turn.uids)
         elapsed = time.perf_counter() - started
         prefill_seconds = batch._prompt_time_counter - prefill_seconds
         evaluated = batch._prompt_tokens_counter - evaluated
         if evaluated > 0:
             pacer.record_prefill(evaluated, prefill_seconds)
-        else:
-            pacer.record_decode(elapsed)
+        # Every step decodes one token for each reply before it reads.
+        pacer.record_decode(elapsed - prefill_seconds)
         return result
-
-    def _unread_prompts(self) -> list[int]:
-        """Tokens that each prompt still has to read before its last one."""
-        batch = self._batch
-        prompts = [entry[0] for entry in batch._currently_processing]
-        prompts += [entry[1] for entry in batch._unprocessed_sequences]
-        return [
-            0 if len(segments) == 1 and len(segments[0]) == 1 else len(segments[0])
-            for segments in prompts
-        ]
-
-    def _prompt_rows(self, unread: Sequence[int]) -> int:
-        if all(tokens <= SHORT_PROMPT_TOKENS for tokens in unread):
-            return self.max_batch
-        return min(PROMPT_ROWS, self.max_batch)
 
     def remove(self, uids: Sequence[int]) -> None:
         if self._drafting is not None:
