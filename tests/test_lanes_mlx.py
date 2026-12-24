@@ -5,7 +5,13 @@ import threading
 import unittest
 from types import SimpleNamespace
 
-from machboost.batching import BatchEngine, BatchRequest, MLXBatchBackend, PromptCacheSettings
+from machboost.batching import (
+    BatchEngine,
+    BatchRequest,
+    FinishedRow,
+    MLXBatchBackend,
+    PromptCacheSettings,
+)
 
 HAS_MLX = all(importlib.util.find_spec(name) for name in ("mlx", "mlx_lm"))
 VOCABULARY = 256
@@ -36,6 +42,53 @@ def tiny_service():
 
 def prompt(seed, length):
     return tuple((seed * 31 + index * index * 7) % VOCABULARY for index in range(length))
+
+
+@unittest.skipUnless(HAS_MLX, "MLX is not installed")
+class FinishedRowTests(unittest.TestCase):
+    """A finished conversation must be cut out exactly as mlx-lm would do it."""
+
+    def layer(self, single, lengths):
+        import mlx.core as mx
+
+        rows = []
+        for row, length in enumerate(lengths):
+            cache = single()
+            values = mx.arange(length, dtype=mx.float32).reshape(1, 1, length, 1) + 100 * row
+            cache.update_and_fetch(values, -values)
+            rows.append(cache)
+        return rows[0].merge(rows)
+
+    def test_both_kinds_of_memory_match_the_original(self):
+        import mlx.core as mx
+        from mlx_lm.models.cache import BatchKVCache, KVCache, RotatingKVCache
+
+        for single in (KVCache, lambda: RotatingKVCache(max_size=8, keep=0)):
+            layer = self.layer(single, (3, 6, 5))
+            for index in range(3):
+                expected = layer.extract(index)
+                row = FinishedRow([layer], index, evaluate=mx.eval, plain_layer=BatchKVCache)
+                # What the batch does next: it drops the finished row.
+                rest = self.layer(single, (3, 6, 5))
+                rest.filter([other for other in range(3) if other != index])
+                (actual,) = row.extract()
+                self.assertEqual(type(actual), type(expected))
+                self.assertEqual(int(actual.offset), int(expected.offset))
+                self.assertTrue(mx.array_equal(actual.keys, expected.keys))
+                self.assertTrue(mx.array_equal(actual.values, expected.values))
+
+    def test_the_row_survives_when_the_batch_moves_on(self):
+        import mlx.core as mx
+        from mlx_lm.models.cache import BatchKVCache, KVCache
+
+        layer = self.layer(KVCache, (3, 6, 5))
+        expected = layer.extract(1)
+        mx.eval(expected.state)
+        row = FinishedRow([layer], 1, evaluate=mx.eval, plain_layer=BatchKVCache)
+        layer.filter([0, 2])
+        layer.update_and_fetch(mx.zeros((2, 1, 1, 1)), mx.zeros((2, 1, 1, 1)))
+        (actual,) = row.extract()
+        self.assertTrue(mx.array_equal(actual.keys, expected.keys))
 
 
 @unittest.skipUnless(HAS_MLX, "MLX is not installed")
