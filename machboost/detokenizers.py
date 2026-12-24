@@ -3,15 +3,16 @@
 from __future__ import annotations
 
 import copy
+from operator import attrgetter
 import threading
-from typing import Any, Protocol
+from typing import Any, Callable, Protocol
 import weakref
 
 
 class DetokenizerSource(Protocol):
     """Gives each reply a text decoder of its own."""
 
-    def new(self, tokenizer: Any) -> Any: ...
+    def new(self, tokenizer: Any, build: Callable[[Any], Any]) -> Any: ...
 
 
 class SharedVocabularySource:
@@ -26,16 +27,16 @@ class SharedVocabularySource:
         self._lock = threading.Lock()
         self._originals: weakref.WeakKeyDictionary[Any, Any] = weakref.WeakKeyDictionary()
 
-    def new(self, tokenizer: Any) -> Any:
+    def new(self, tokenizer: Any, build: Callable[[Any], Any]) -> Any:
         try:
             with self._lock:
                 original = self._originals.get(tokenizer)
                 if original is None:
-                    original = tokenizer.detokenizer
+                    original = build(tokenizer)
                     self._originals[tokenizer] = original
         except TypeError:
             # This tokenizer cannot be a weak key, so it is asked every time.
-            original = tokenizer.detokenizer
+            original = build(tokenizer)
         detokenizer = copy.copy(original)
         # Replaces the reply's own state, so that copies never share it.
         detokenizer.reset()
@@ -45,6 +46,8 @@ class SharedVocabularySource:
 _SOURCE: DetokenizerSource = SharedVocabularySource()
 
 
-def new_detokenizer(tokenizer: Any) -> Any:
+def new_detokenizer(
+    tokenizer: Any, build: Callable[[Any], Any] = attrgetter("detokenizer")
+) -> Any:
     """Return a fresh decoder. Raises AttributeError if the tokenizer has none."""
-    return _SOURCE.new(tokenizer)
+    return _SOURCE.new(tokenizer, build)
