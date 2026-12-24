@@ -193,7 +193,7 @@ class PrefillPacerTests(unittest.TestCase):
         self.assertEqual(pacer.slice_tokens(streaming=True), 128)
         self.assertEqual(pacer.slice_tokens(streaming=False), 960)
         for _ in range(50):
-            pacer.record_prefill(100, 10.0)
+            pacer.record_prefill(300, 30.0)
         self.assertEqual(pacer.slice_tokens(streaming=True), 64)
         for _ in range(50):
             pacer.record_prefill(100_000, 1.0)
@@ -215,9 +215,35 @@ class PrefillPacerTests(unittest.TestCase):
         pacer.record_prefill(3, 0.05)
         self.assertEqual(pacer.slice_tokens(streaming=False), 960)
 
+    def test_prompts_read_side_by_side_share_the_time_budget(self):
+        pacer = PrefillPacer(busy_seconds=0.25)
+        pacer.record_prefill(4_096, 1.0)
+        self.assertEqual(pacer.slice_tokens(streaming=True, unread=[9_000]), 1_024)
+        self.assertEqual(pacer.slice_tokens(streaming=True, unread=[9_000] * 4), 256)
+
+    def test_a_short_prompt_goes_before_a_long_one(self):
+        pacer = PrefillPacer(busy_seconds=0.25)
+        pacer.record_prefill(4_096, 1.0)
+        self.assertTrue(pacer.decode_only(unread=[9_000]))
+        # It is not held back by the time owed to streaming replies.
+        self.assertFalse(pacer.decode_only(unread=[9_000, 37]))
+        # Only its own length is read, so it is not padded to the long prompt's slice.
+        self.assertEqual(pacer.slice_tokens(streaming=True, unread=[9_000, 37, 50]), 50)
+        # Once read, it answers before the long prompt continues.
+        self.assertFalse(pacer.decode_only(unread=[8_950, 0]))
+        self.assertEqual(pacer.slice_tokens(streaming=True, unread=[8_950, 0]), 0)
+
+    def test_short_prompts_alone_are_read_together(self):
+        pacer = PrefillPacer()
+        pacer.record_prefill(4_096, 1.0)
+        self.assertGreaterEqual(pacer.slice_tokens(streaming=True, unread=[40, 0, 38]), 40)
+
 
 class Detokenizer:
     def __init__(self):
+        self.reset()
+
+    def reset(self):
         self.last_segment = ""
 
     def add_token(self, token):
