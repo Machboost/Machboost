@@ -108,7 +108,7 @@ python -m pip install -e ".[mlx]"
 ```
 
 An exact tagged source release can also be installed with
-`python -m pip install "machboost[mlx] @ git+https://github.com/Machboost/Machboost.git@v0.19.0"`.
+`python -m pip install "machboost[mlx] @ git+https://github.com/Machboost/Machboost.git@v0.19.1"`.
 
 Check the install:
 
