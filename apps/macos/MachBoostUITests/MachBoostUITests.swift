@@ -604,8 +604,8 @@ final class MachBoostUITests: XCTestCase {
 
         let controls = app.descendants(matching: .any)
         XCTAssertTrue(controls["launch-at-login"].waitForExistence(timeout: 3))
-        let automaticUpdates = app.switches["automatic-updates"]
-        XCTAssertTrue(automaticUpdates.exists)
+        let automaticUpdates = toggle("automatic-updates", in: app)
+        XCTAssertTrue(automaticUpdates.waitForExistence(timeout: 5))
         XCTAssertEqual(String(describing: automaticUpdates.value ?? ""), "1")
         XCTAssertTrue(app.buttons["check-for-updates"].exists)
         XCTAssertTrue(
@@ -925,8 +925,12 @@ final class MachBoostUITests: XCTestCase {
         web.click()
         app.menuItems["Off"].click()
         XCTAssertTrue(app.sheets.staticTexts["web-risk"].waitForNonExistence(timeout: 5))
-        XCTAssertTrue(app.sheets.checkBoxes["Teammate Issue triage"].exists)
-        XCTAssertTrue(app.sheets.switches["bot-notify"].exists)
+        let teammate = app.sheets.checkBoxes["Teammate Issue triage"]
+        XCTAssertTrue(teammate.exists)
+        let before = String(describing: teammate.value ?? "")
+        teammate.click()
+        XCTAssertNotEqual(String(describing: teammate.value ?? ""), before)
+        XCTAssertTrue(toggle("bot-notify", in: app.sheets.firstMatch).exists)
         app.buttons["save-bot"].click()
         XCTAssertTrue(web.waitForNonExistence(timeout: 5))
     }
@@ -969,7 +973,7 @@ final class MachBoostUITests: XCTestCase {
     @MainActor
     func testBotNotificationsCanBeTurnedOnAndOff() {
         let app = launchApp(environment: ["MACHBOOST_UI_TEST_DESTINATION": "settings"])
-        let toggle = app.switches["bot-notifications"]
+        let toggle = self.toggle("bot-notifications", in: app)
         XCTAssertTrue(toggle.waitForExistence(timeout: 10))
         XCTAssertEqual(String(describing: toggle.value ?? ""), "0")
         toggle.click()
@@ -1057,6 +1061,12 @@ final class MachBoostUITests: XCTestCase {
         app.buttons[tab].click()
     }
 
+    /// A switch or a checkbox. Which of the two macOS calls it depends on the version.
+    @MainActor
+    private func toggle(_ identifier: String, in parent: XCUIElement) -> XCUIElement {
+        parent.descendants(matching: .any).matching(identifier: identifier).firstMatch
+    }
+
     @MainActor
     private func openBot(_ name: String, in app: XCUIApplication) {
         XCTAssertTrue(app.buttons["Bots"].waitForExistence(timeout: 10))
@@ -1064,10 +1074,17 @@ final class MachBoostUITests: XCTestCase {
         let row = app.buttons["sidebar-bot-\(name)"]
         XCTAssertTrue(row.waitForExistence(timeout: 10))
         // In a low window the row can be scrolled out of sight, and a click would then
-        // reach whatever lies there instead.
+        // reach whatever lies there instead. Searching brings it to the top.
         let workspace = app.buttons["toggle-workspace"]
-        if workspace.exists, row.frame.maxY > workspace.frame.minY { workspace.click() }
+        let isCovered = workspace.exists && row.frame.maxY > workspace.frame.minY
+        if isCovered {
+            let search = app.textFields["Search bots"]
+            focus(search)
+            search.typeText(name)
+            XCTAssertTrue(row.waitForExistence(timeout: 5))
+        }
         row.click()
+        if isCovered { app.buttons["Clear search"].click() }
     }
 
     @MainActor
