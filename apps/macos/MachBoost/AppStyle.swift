@@ -375,6 +375,8 @@ private struct NativeControl<Style: ToggleStyle>: View {
             .toggleStyle(style)
             .labelsHidden()
             .opacity(Self.barelyVisible)
+            // The mouse uses the whole drawn row.
+            .allowsHitTesting(false)
     }
 }
 
