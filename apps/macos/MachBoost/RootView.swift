@@ -324,7 +324,8 @@ struct RootView: View {
                     symbol: "bubble.left",
                     trailing: RelativeAge.text(conversation.updatedAt),
                     selected: selection == .conversation(conversation.id),
-                    showsTile: false
+                    showsTile: false,
+                    titleIdentifier: "sidebar-chat-\(conversation.title)"
                 ) {
                     selection = .conversation(conversation.id)
                 }
@@ -849,6 +850,8 @@ private struct SidebarRow: View {
     var trailing: String? = nil
     let selected: Bool
     var showsTile = true
+    /// Names the row's title for tests, where the title alone could be found elsewhere too.
+    var titleIdentifier: String? = nil
     let action: () -> Void
     @State private var isHovered = false
 
@@ -875,6 +878,7 @@ private struct SidebarRow: View {
                 .font(.system(size: 13, weight: selected ? .medium : .regular))
                 .foregroundStyle(selected ? AppStyle.ink : AppStyle.ink.opacity(0.82))
                 .lineLimit(1)
+                .accessibilityIdentifier(titleIdentifier ?? title)
             Spacer(minLength: 4)
             if let trailing {
                 Text(trailing)
