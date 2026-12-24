@@ -73,6 +73,7 @@ from .ollama_compat import (
     fit_prompt,
     truncate_prompt,
     validate_structured_output,
+    validate_options,
 )
 from .providers import ProviderCancelled, ProviderError, ProviderResult, ProviderStore, route_with_fallback
 from .protocols import (
@@ -6748,7 +6749,9 @@ def openai_options(payload: dict[str, Any]) -> dict[str, Any]:
         options["_think"] = normalized_effort not in {"", "none", "off", "false", "0"}
         if options["_think"]:
             options["_reasoning_strength"] = normalized_effort
+    validate_options(options)
     return options
+
 
 
 def anthropic_tool_limit() -> int:
