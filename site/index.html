@@ -9,17 +9,16 @@
     />
     <meta name="referrer" content="strict-origin-when-cross-origin" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>MachBoost: run AI on your own Mac</title>
+    <title>MachBoost: run open models on the Mac you already own</title>
     <meta
       name="description"
       content="A native AI engine for Apple Silicon. MachBoost runs open models on your Mac with MLX, and serves them to its Mac app, your code, your coding tools, and your team. Free and open source."
     />
-    <meta name="color-scheme" content="light dark" />
-    <meta name="theme-color" content="#fcfdfc" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#0c1311" media="(prefers-color-scheme: dark)" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#06090a" />
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="MachBoost" />
-    <meta property="og:title" content="Run AI on your own Mac." />
+    <meta property="og:title" content="Run open models on the Mac you already own." />
     <meta
       property="og:description"
       content="A native AI engine for Apple Silicon, with a Mac app, a command line, and an API. Free and open source."
@@ -37,738 +36,315 @@
     <link rel="icon" href="assets/machboost-mark.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="assets/machboost-icon.png" />
     <link rel="preload" href="assets/archivo-latin.woff2" as="font" type="font/woff2" crossorigin />
-    <link rel="stylesheet" href="styles.css?v=20261222" />
-    <script type="module" src="app.js?v=20261222"></script>
+    <link rel="preload" as="image" type="image/webp" imagesrcset="assets/tunnel-1600.webp 1600w, assets/tunnel-2880.webp 2880w" imagesizes="100vw" />
+    <link rel="stylesheet" href="styles.css?v=20261224" />
+    <script type="module" src="app.js?v=20261224"></script>
   </head>
-  <body id="top">
+  <body>
     <a class="skip-link" href="#main">Skip to content</a>
-
-    <header class="site-header">
-      <a class="brand" href="#top">
-        <img src="assets/machboost-mark.svg" width="26" height="26" alt="" />MachBoost
-      </a>
-      <nav class="site-nav" id="site-nav" aria-label="Main" popover>
+    <header class="site-header" id="top">
+      <a class="brand" href="#top"><img src="assets/machboost-mark.svg" alt="" width="22" height="22" />MachBoost</a>
+      <nav class="site-nav" aria-label="Main">
         <a href="#engine">Engine</a>
         <a href="#speed">Speed</a>
-        <a href="#developers">Developers</a>
-        <a href="#team">Teams</a>
-        <a href="#code">Coding</a>
-        <a href="#bots">Bots</a>
+        <a href="#app">App</a>
+        <a href="#privacy">Privacy</a>
         <a href="https://github.com/Machboost/Machboost" data-repository-path="">GitHub</a>
       </nav>
-      <a
-        class="button small header-get"
-        href="https://github.com/Machboost/Machboost/releases/latest"
-        data-repository-path="/releases/latest"
-        data-download
-        >Download</a
-      >
-      <button class="menu-button" type="button" popovertarget="site-nav">Menu</button>
+      <a class="button quiet" href="https://github.com/Machboost/Machboost/releases/latest" data-repository-path="/releases/latest" data-download>Download</a>
     </header>
 
     <main id="main">
-      <section class="hero" aria-labelledby="hero-title">
-        <div class="hero-words">
-          <h1 id="hero-title">Run AI on your own Mac.</h1>
-          <p>
-            MachBoost is a native AI engine for Apple Silicon. It runs open models with MLX, right on
-            your Mac’s own chip, and hands them to everything you use.
-          </p>
-          <div class="hero-get">
-            <a
-              class="button"
-              href="https://github.com/Machboost/Machboost/releases/latest"
-              data-repository-path="/releases/latest"
-              data-download
-              >Download for Mac</a
-            >
-            <span>Free community preview for Apple Silicon, macOS&nbsp;14 or newer</span>
-          </div>
-        </div>
-
-        <div class="engine-map">
-          <div class="map-models">
-            <h2>Open models go in</h2>
-            <ul>
-              <li><b>Gemma 4 26B</b><i>Chat, pictures, tools</i></li>
-              <li><b>Muse Glimmer 30B</b><i>Reasoning, pictures, tools</i></li>
-              <li><b>Qwen3 4B</b><i>Small and quick</i></li>
-              <li><b>Your pick</b><i>From Hugging Face</i></li>
-            </ul>
-          </div>
-          <div class="map-core">
-            <img src="assets/machboost-mark.svg" alt="" width="150" height="150" />
-            <p><b>One engine</b><i>On your Mac’s GPU, with MLX</i></p>
-          </div>
-          <div class="map-uses">
-            <h2>Everything runs on it</h2>
-            <div data-tabs="vertical" aria-label="What can use the engine">
-              <button type="button" id="use-app" aria-controls="use-app-panel">The Mac app</button>
-              <button type="button" id="use-terminal" aria-controls="use-terminal-panel">Your terminal</button>
-              <button type="button" id="use-code" aria-controls="use-code-panel">Your own code</button>
-              <button type="button" id="use-tools" aria-controls="use-tools-panel">Codex and Claude</button>
-              <button type="button" id="use-team" aria-controls="use-team-panel">Your team</button>
-              <button type="button" id="use-bots" aria-controls="use-bots-panel">Bots</button>
-            </div>
-          </div>
-          <div class="map-panel" id="use-app-panel">
-            <p>Pick a model, press download, and chat. The app brings everything it needs, so there is no Python to install.</p>
-          </div>
-          <div class="map-panel" id="use-terminal-panel">
-            <pre tabindex="0"><code>machboost pull qwen3:4b
-machboost run qwen3:4b</code></pre>
-            <p>Download a model, then start talking to it. The engine starts by itself.</p>
-          </div>
-          <div class="map-panel" id="use-code-panel">
-            <pre tabindex="0"><code>OpenAI(base_url="http://127.0.0.1:11435/v1", api_key=key)</code></pre>
-            <p>Point an app you already have at your Mac. It speaks the OpenAI, Anthropic, and Ollama APIs.</p>
-          </div>
-          <div class="map-panel" id="use-tools-panel">
-            <pre tabindex="0"><code>machboost launch codex
-machboost launch claude-desktop</code></pre>
-            <p>Use a coding tool you know with a model that runs on your Mac.</p>
-          </div>
-          <div class="map-panel" id="use-team-panel">
-            <p>Share one powerful Mac. Everyone gets their own key, and the engine answers many people at once.</p>
-          </div>
-          <div class="map-panel" id="use-bots-panel">
-            <p>Give a bot a job and it works on the same engine, with the access you allow.</p>
-          </div>
-        </div>
-      </section>
-
-      <section class="turn" id="engine" aria-labelledby="engine-title">
-        <h2 class="ask" id="engine-title">What’s under the hood?</h2>
-        <div class="reply">
-          <div class="say">
-            <p>
-              An inference engine built for the Mac, not a window onto someone else’s cloud. It loads
-              the model, keeps it ready, and decides how to answer everyone who is waiting.
-            </p>
-          </div>
-        </div>
-        <ul class="parts">
-          <li>
-            <h3>Made for Apple’s chips</h3>
-            <p>Models run natively with MLX. On an M5 with macOS 26.2 or later, it also uses the Neural Accelerators in the GPU.</p>
-          </li>
-          <li>
-            <h3>Reads once</h3>
-            <p>Text it has already read, such as your repository, is kept on disk. The next question can skip that part, even after a restart.</p>
-          </li>
-          <li>
-            <h3>Answers many at once</h3>
-            <p>Requests share the model and join while others are being answered, instead of standing in line.</p>
-          </li>
-          <li>
-            <h3>Guesses ahead</h3>
-            <p>With an optional helper for Gemma 4 26B, a small model suggests the next words and the big one checks each of them.</p>
-          </li>
-          <li>
-            <h3>More than text</h3>
-            <p>Vision models can look at pictures. Speech and picture making run on your Mac too.</p>
-          </li>
-          <li>
-            <h3>No surprises</h3>
-            <p>Before anything downloads, you see how large a model is and what it can do.</p>
-          </li>
-        </ul>
-        <ul class="names" aria-label="Some model families that work">
-          <li>Gemma 4</li>
-          <li>Muse Glimmer</li>
-          <li>Qwen3</li>
-          <li>Qwen3.5</li>
-          <li>Qwen3-VL</li>
-          <li>Qwen2.5 Coder</li>
-          <li>Llama 3.2</li>
-        </ul>
-      </section>
-
-      <section class="turn" id="speed" aria-labelledby="speed-title">
-        <h2 class="ask" id="speed-title">So is it always faster?</h2>
-        <div class="reply">
-          <div class="say">
-            <p>
-              No. It helps with long prompts on an M5, and when MachBoost has already read the same
-              thing, such as the repository you keep asking about. A short first question runs at about
-              the model’s normal speed, and the server can add a little.
-            </p>
-          </div>
-        </div>
-        <figure class="result">
-          <figcaption>
-            <h3>Long prompts on an M5</h3>
-            <p>Seconds until the first word of the answer to a 9,483-token prompt. Lower is better.</p>
-          </figcaption>
-          <dl class="bars">
-            <div class="is-best">
-              <dt>This version</dt>
-              <dd><svg viewBox="0 0 12.9 1" preserveAspectRatio="none" aria-hidden="true"><rect width="4.8" height="1" /></svg><b>4.8 s</b></dd>
-            </div>
-            <div>
-              <dt>MachBoost 0.17.0</dt>
-              <dd><svg viewBox="0 0 12.9 1" preserveAspectRatio="none" aria-hidden="true"><rect width="12.9" height="1" /></svg><b>12.9 s</b></dd>
-            </div>
-          </dl>
-          <p class="caveat">
-            Gemma 4 26B, 4-bit, on an M5 Pro with 48 GB. Needs an M5 and macOS 26.2 or later. Once it is
-            writing, this model runs at about 78 tokens per second in both versions.
-            <a
-              href="https://github.com/Machboost/Machboost/blob/main/docs/single-user-speed.md"
-              data-repository-path="/blob/main/docs/single-user-speed.md"
-              >Method and limits</a
-            >
-          </p>
-        </figure>
-        <figure class="result">
-          <figcaption>
-            <h3><strong>2.89×</strong> median paired speedup</h3>
-            <p>
-              Asking again about the same repository. Same model, same weights, same prompts, and
-              10 / 10 token-identical pairs. Lower wall time is better.
-            </p>
-          </figcaption>
-          <dl class="bars">
-            <div class="is-best">
-              <dt>MachBoost, prefix reuse</dt>
-              <dd><svg viewBox="0 0 3.501 1" preserveAspectRatio="none" aria-hidden="true"><rect width="1.186" height="1" /></svg><b>1.186 s</b></dd>
-            </div>
-            <div>
-              <dt>Native MLX, cache off</dt>
-              <dd><svg viewBox="0 0 3.501 1" preserveAspectRatio="none" aria-hidden="true"><rect width="3.501" height="1" /></svg><b>3.501 s</b></dd>
-            </div>
-          </dl>
-          <p class="caveat">
-            Qwen2.5 3B, 4-bit, on an Apple M5 Pro with 48 GB. 10 repository questions, greedy
-            decoding, up to 48 output tokens. August 15, 2026, MachBoost 0.11.0. Bars show medians;
-            2.89× is the median of paired ratios.
-          </p>
-          <p class="caveat">
-            This is a historical repeated-context result, not a promise of faster generation
-            everywhere. First questions and new context may get little or no speedup. A later
-            Gemma/Muse audit found output differences on cached follow-ups; cache behavior depends on
-            the model and runtime.
-          </p>
-          <p class="links">
-            <a
-              href="https://github.com/Machboost/Machboost/blob/main/results/native_workspace_team_qwen25_3b_20260815.json"
-              data-repository-path="/blob/main/results/native_workspace_team_qwen25_3b_20260815.json"
-              >Recorded results</a
-            >
-            <a
-              href="https://github.com/Machboost/Machboost/blob/main/docs/latency-audit-20260921.md"
-              data-repository-path="/blob/main/docs/latency-audit-20260921.md"
-              >Latency audit</a
-            >
-            <a
-              href="https://github.com/Machboost/Machboost/blob/main/scripts/benchmark_workspace_prefix.py"
-              data-repository-path="/blob/main/scripts/benchmark_workspace_prefix.py"
-              >Run it yourself</a
-            >
-          </p>
-        </figure>
-      </section>
-
-      <section class="turn" id="developers" aria-labelledby="developers-title">
-        <h2 class="ask" id="developers-title">I live in the terminal.</h2>
-        <div class="side-by-side is-wide-right">
-          <div class="reply">
-            <div class="say">
+      <section class="hero" id="hero" aria-labelledby="hero-title">
+        <div class="hero-pin">
+          <img
+            class="hero-world"
+            src="assets/tunnel-1600.webp"
+            srcset="assets/tunnel-1600.webp 1600w, assets/tunnel-2880.webp 2880w"
+            sizes="100vw"
+            width="2880"
+            height="1620"
+            fetchpriority="high"
+            alt="A closed aluminium laptop on a mount in a dark wind tunnel, with thin green lines of smoke flowing around it."
+          />
+          <div class="hero-first">
+            <div class="hero-copy">
+              <h1 id="hero-title">Run open models on the Mac you already own.</h1>
               <p>
-                Then use the same server from there. It speaks the OpenAI Chat Completions and
-                Responses APIs, Anthropic Messages, and Ollama-compatible endpoints.
+                MachBoost is a native MLX engine for Apple Silicon, with a Mac app, a command line and
+                an OpenAI-compatible API. Gemma 4 26B writes about 78 tokens a second on an M5 Pro, and
+                with a local model nothing you type leaves the machine.
               </p>
-              <p>
-                <a
-                  href="https://github.com/Machboost/Machboost/tree/main/examples/python"
-                  data-repository-path="/tree/main/examples/python"
-                  >Runnable examples</a
-                >
-              </p>
-            </div>
-          </div>
-          <div class="terminal">
-            <div data-tabs="horizontal" aria-label="Connection examples">
-              <button type="button" id="tab-terminal" aria-controls="panel-terminal">Terminal</button>
-              <button type="button" id="tab-python" aria-controls="panel-python">Python</button>
-              <button type="button" id="tab-codex" aria-controls="panel-codex">Codex</button>
-              <button type="button" id="tab-claude" aria-controls="panel-claude">Claude</button>
-            </div>
-            <div class="terminal-panel" id="panel-terminal">
-              <button class="copy" type="button" hidden>Copy<span class="sr-only"> terminal commands</span></button>
-              <pre tabindex="0"><code># Install with the native MLX backend
-python3 -m pip install --upgrade "machboost[mlx]"
-
-# Download a model and start a conversation
-machboost pull qwen2.5:3b
-machboost run qwen2.5:3b
-
-# Start the API server
-machboost serve</code></pre>
-              <p>The Mac app includes its runtime. This CLI install uses your Python environment.</p>
-            </div>
-            <div class="terminal-panel" id="panel-python">
-              <button class="copy" type="button" hidden>Copy<span class="sr-only"> Python example</span></button>
-              <pre tabindex="0"><code>import os
-from openai import OpenAI
-
-client = OpenAI(
-    base_url="http://127.0.0.1:11435/v1",
-    api_key=os.environ["MACHBOOST_API_KEY"],
-)
-
-for chunk in client.chat.completions.create(
-    model="qwen2.5:3b",
-    messages=[{"role": "user", "content": "Hello!"}],
-    stream=True,
-):
-    if chunk.choices:
-        print(chunk.choices[0].delta.content or "",
-              end="", flush=True)</code></pre>
-              <p>
-                Install the OpenAI SDK, load the model, and set your host’s key. Use its LAN endpoint
-                for a shared Mac.
-              </p>
-            </div>
-            <div class="terminal-panel" id="panel-codex">
-              <button class="copy" type="button" hidden>Copy<span class="sr-only"> Codex commands</span></button>
-              <pre tabindex="0"><code># Connect ChatGPT's Codex workspace
-machboost launch chatgpt
-
-# Launch Codex CLI with MachBoost
-machboost launch codex
-
-# Restore the previous desktop provider
-machboost launch chatgpt --restore</code></pre>
-              <p>
-                Uses the Responses API. The CLI profile is separate from your usual provider
-                configuration.
-              </p>
-            </div>
-            <div class="terminal-panel" id="panel-claude">
-              <button class="copy" type="button" hidden>Copy<span class="sr-only"> Claude commands</span></button>
-              <pre tabindex="0"><code># Connect Claude Desktop to this Mac
-machboost launch claude-desktop
-
-# Or use a saved shared host
-machboost launch claude-desktop --connection studio
-
-# Restore the previous provider
-machboost launch claude-desktop --restore</code></pre>
-              <p>
-                Also available in the app’s Apps view. Long Claude Code tool loops remain a
-                compatibility preview.
-              </p>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section class="turn" id="team" aria-labelledby="team-title">
-        <h2 class="ask" id="team-title">Can my team use it too?</h2>
-        <div class="reply">
-          <div class="say">
-            <p>
-              Yes. One powerful Mac can answer for everyone. Teammates connect with their own key,
-              from MachBoost or from a coding tool they already use.
-            </p>
-            <p>
-              Sharing is off until you turn it on. The Macs don’t pool their memory: each answer
-              comes from one machine.
-            </p>
-            <p>
-              <a
-                href="https://github.com/Machboost/Machboost/blob/main/docs/TEAM_GATEWAY.md"
-                data-repository-path="/blob/main/docs/TEAM_GATEWAY.md"
-                >Set up a shared Mac</a
-              >
-            </p>
-          </div>
-        </div>
-        <figure class="result" id="serving">
-          <figcaption>
-            <h3>Sixteen people at once</h3>
-            <p>Total tokens per second at 16 users on Llama 3.2 3B. Higher is better.</p>
-          </figcaption>
-          <dl class="bars">
-            <div class="is-best">
-              <dt>This version</dt>
-              <dd><svg viewBox="0 0 309 1" preserveAspectRatio="none" aria-hidden="true"><rect width="309" height="1" /></svg><b>309</b></dd>
-            </div>
-            <div>
-              <dt>MachBoost 0.17.0</dt>
-              <dd><svg viewBox="0 0 309 1" preserveAspectRatio="none" aria-hidden="true"><rect width="117" height="1" /></svg><b>117</b></dd>
-            </div>
-          </dl>
-          <!-- PLACEHOLDER serving-large-model: Gemma 4 26B at 8 users is in docs/serving-benchmark-20261222.md; add it here after the release build is measured again. -->
-          <p class="caveat">
-            This is level with the mlx-lm server, and one user sees no speedup. It works for MLX text
-            models and text turns on supported vision models.
-            <a
-              href="https://github.com/Machboost/Machboost/blob/main/docs/serving-benchmark-20261222.md"
-              data-repository-path="/blob/main/docs/serving-benchmark-20261222.md"
-              >Method and limits</a
-            >
-          </p>
-        </figure>
-      </section>
-
-      <section class="turn" id="code" aria-labelledby="code-title">
-        <h2 class="ask" id="code-title">Now fix the bug.</h2>
-        <div class="reply">
-          <div class="say">
-            <p>
-              Open a chat in Dev mode and pick a repository. A model that supports tools can then find
-              and read code, edit it, run your tests, keep a server running, and show you the Git
-              diff. A bot can do it too, once you let it edit a folder. You see every change it
-              wants to make and can undo its edits.
-            </p>
-          </div>
-        </div>
-        <div class="code-layout">
-          <div class="window code">
-            <p class="bubble mine">Retrying an import adds duplicate rows. Can you fix it?</p>
-            <ul class="steps">
-              <li>Search files for “insert(row”</li>
-              <li>Read sync.py</li>
-            </ul>
-            <figure class="diff">
-              <figcaption>sync.py</figcaption>
-              <pre tabindex="0"><code><span>  for row in rows:</span>
-<del>-     table.insert(row)  # TODO: retry?</del>
-<ins>+     table.upsert(row, key=row.import_id)</ins></code></pre>
-            </figure>
-            <ul class="steps">
-              <li>Run python -m unittest tests.test_sync</li>
-            </ul>
-            <p class="bubble">
-              Fixed. A repeated import now updates the row it wrote before, and the sync tests pass.
-            </p>
-            <p class="fine">Sample conversation</p>
-          </div>
-          <div class="modes">
-            <h3>You decide how much it may do</h3>
-            <dl>
-              <div>
-                <dt>Plan</dt>
-                <dd>Reads and thinks. Changes nothing.</dd>
-              </div>
-              <div>
-                <dt>Manual</dt>
-                <dd>Asks before every edit and command, and shows the full change.</dd>
-              </div>
-              <div>
-                <dt>Accept edits</dt>
-                <dd>Edits files by itself. Asks before commands.</dd>
-              </div>
-              <div>
-                <dt>Bypass permissions</dt>
-                <dd>Works without asking, inside the folder you picked.</dd>
-              </div>
-            </dl>
-            <p>
-              Commands run in a sandbox unless you switch it off, so they can’t change files outside
-              your project. They can still change anything inside it, so keep your work in Git.
-            </p>
-          </div>
-        </div>
-      </section>
-
-      <section class="turn" id="bots" aria-labelledby="bots-title">
-        <h2 class="ask" id="bots-title">Make me a bot for that.</h2>
-        <div class="reply">
-          <span class="face coat-green" aria-hidden="true"></span>
-          <div class="say">
-            <p>
-              Say what you want done. The main bot sets up another bot for it, hands over the work,
-              and tells you how it went.
-            </p>
-            <p>
-              Bots can work on a schedule, use a browser beside you, make pages you can click, and ask
-              each other questions. A new bot can’t reach your files or tools until you say so.
-            </p>
-          </div>
-        </div>
-
-        <div class="window crew">
-          <div class="crew-list">
-            <h3>Your bots</h3>
-            <div data-tabs="vertical" aria-label="Your bots">
-              <button type="button" id="crew-main" aria-controls="crew-main-panel">
-                <span class="face coat-green" aria-hidden="true"></span>
-                <span><b>MachBoost</b><i>Ready</i></span>
-              </button>
-              <button type="button" id="crew-brief" aria-controls="crew-brief-panel">
-                <span class="face coat-orange tall is-thinking" aria-hidden="true"></span>
-                <span><b>Morning project brief</b><i>Working</i></span>
-              </button>
-              <button type="button" id="crew-triage" aria-controls="crew-triage-panel">
-                <span class="face coat-orange is-asking" data-triage-face aria-hidden="true"></span>
-                <span><b>Issue triage</b><i class="is-amber" data-triage-status>Needs your approval</i></span>
-              </button>
-              <button type="button" id="crew-sweep" aria-controls="crew-sweep-panel">
-                <span class="face coat-yellow tall is-stuck" aria-hidden="true"></span>
-                <span><b>Weekly TODO sweep</b><i class="is-red">Last run did not finish</i></span>
-              </button>
-            </div>
-          </div>
-
-          <div class="crew-panels">
-            <div class="crew-panel" tabindex="0" id="crew-main-panel">
-              <span class="face coat-green" aria-hidden="true"></span>
-              <h3>Eyes open: ready when you are.</h3>
-              <div class="thread">
-                <p class="bubble mine">How are my bots doing?</p>
-                <p class="bubble">
-                  The brief is reading your project now. Triage is waiting for you. The weekly sweep
-                  ran out of time, so have a look at that one.
-                </p>
-              </div>
-            </div>
-            <div class="crew-panel" tabindex="0" id="crew-brief-panel">
-              <span class="face coat-orange tall is-thinking" aria-hidden="true"></span>
-              <h3>Looking around: at work.</h3>
-              <ul class="steps">
-                <li>List files</li>
-                <li>Read CHANGELOG.md</li>
-                <li class="is-now">Search files for “TODO”</li>
-              </ul>
-              <p class="note">
-                It runs weekdays at 08:30 and reads one folder. Bots work while MachBoost is open and
-                your Mac is awake.
-              </p>
-            </div>
-            <div class="crew-panel" tabindex="0" id="crew-triage-panel">
-              <span class="face coat-orange is-asking" data-triage-face aria-hidden="true"></span>
-              <h3 data-triage-title>Wide eyes: it needs you.</h3>
-              <div class="request">
-                <p><b>Issue triage wants to use list_issues</b></p>
-                <p>GitHub, repository “atlas”, open issues only</p>
-                <div class="request-buttons" data-triage-buttons hidden>
-                  <button class="button small secondary" type="button" data-triage="deny">Deny</button>
-                  <button class="button small" type="button" data-triage="approve">Approve</button>
+              <div class="hero-get">
+                <a class="button" href="https://github.com/Machboost/Machboost/releases/latest" data-repository-path="/releases/latest" data-download>Download for Mac</a>
+                <div class="command">
+                  <code>pip install "machboost[mlx]"</code>
+                  <button class="copy" type="button" data-copy='pip install "machboost[mlx]"' hidden>Copy</button>
                 </div>
               </div>
-              <p class="note" data-triage-note role="status">
-                You see the exact call first. Approving it allows this one call and nothing else.
-              </p>
+              <p class="fine">Free and open source under the MIT license. Apple Silicon, macOS 14 or later.</p>
             </div>
-            <div class="crew-panel" tabindex="0" id="crew-sweep-panel">
-              <span class="face coat-yellow tall is-stuck" aria-hidden="true"></span>
-              <h3>One eye shut: something went wrong.</h3>
-              <div class="thread">
-                <p class="bubble">
-                  I used all the time I’m allowed for one run, so I stopped before the last folder.
-                </p>
-              </div>
-              <p class="note">Every bot has limits on steps, tool calls, tokens, and time.</p>
-            </div>
-          </div>
-        </div>
-        <p class="crew-pause">
-          <button class="pause" type="button" data-pause hidden>
-            <span data-pause-label>Pause bots</span>
-          </button>
-        </p>
-      </section>
-
-      <section class="turn" id="tools" aria-labelledby="tools-title">
-        <h2 class="ask" id="tools-title">Use my GitHub too.</h2>
-        <div class="reply">
-          <div class="say">
-            <p>
-              Connect the services you already use through MCP. Start with one of these, or add any
-              other local or remote server.
-            </p>
-          </div>
-        </div>
-        <ul class="names" aria-label="Connectors in the catalog">
-          <li>Brave Search</li>
-          <li>Context7</li>
-          <li>Exa</li>
-          <li>GitHub</li>
-          <li>Hugging Face</li>
-          <li>Linear</li>
-          <li>Microsoft Learn</li>
-          <li>Playwright</li>
-          <li>Stripe</li>
-          <li>Tavily</li>
-        </ul>
-        <p class="aside">
-          Bots get connector tools one at a time, and you choose whether each one asks first. Your
-          keys stay on your Mac, but a connector sends its service whatever the tool needs. Some need
-          their own account or key.
-        </p>
-      </section>
-
-      <!-- Filled from features.js. Stays hidden until at least one feature there is switched on. -->
-      <section class="turn" id="more" aria-labelledby="more-title" hidden>
-        <h2 class="ask" id="more-title">What else can you do?</h2>
-        <ul class="more" id="feature-list"></ul>
-      </section>
-
-      <section class="turn" id="privacy" aria-labelledby="privacy-title">
-        <h2 class="ask" id="privacy-title">Where does my stuff go?</h2>
-        <div class="home">
-          <div class="home-in">
-            <h3>With a local model, it stays on your Mac.</h3>
-            <p>
-              Your chats, the files you attach, your bots’ notes and pages, and the answers. There is
-              no account, and MachBoost does not upload telemetry.
-            </p>
-          </div>
-          <div class="home-out">
-            <h3>These do send something, when you use them</h3>
-            <dl>
-              <div>
-                <dt>Downloading a model or an update</dt>
-                <dd>Contacts the site it comes from.</dd>
-              </div>
-              <div>
-                <dt>Letting a bot use the web</dt>
-                <dd>Contacts the sites it opens, with whatever it types there.</dd>
-              </div>
-              <div>
-                <dt>Turning on a connector</dt>
-                <dd>Sends that service what each tool call contains.</dd>
-              </div>
-              <div>
-                <dt>Using an online model or a shared Mac</dt>
-                <dd>Sends it the messages and context for every answer it gives.</dd>
-              </div>
-              <div>
-                <dt>Sharing a page</dt>
-                <dd>Shows it to anyone with the link who can reach your Mac.</dd>
-              </div>
+            <dl class="readings" aria-label="Measured on an M5 Pro with 48 GB">
+              <div><dt>Gemma 4 26B, one chat</dt><dd>78 <span>tokens/s</span></dd></div>
+              <div><dt>First word, 9,483-token prompt</dt><dd>4.8 <span>s</span></dd></div>
+              <div><dt>16 people at once, Llama 3.2 3B</dt><dd>309 <span>tokens/s</span></dd></div>
+              <div><dt>Speaks OpenAI, Anthropic, Ollama</dt><dd>3 <span>APIs</span></dd></div>
             </dl>
           </div>
+          <figure class="hero-app">
+            <div class="plate">
+              <img
+                src="assets/app-chat-1240.webp"
+                srcset="assets/app-chat-1240.webp 1240w, assets/app-chat-2480.webp 2480w"
+                sizes="(min-width: 1300px) 1180px, 92vw"
+                width="2480"
+                height="1600"
+                loading="lazy"
+                alt="The MachBoost app: a list of chats on the left, and a conversation in which a local model explains a login bug and shows the corrected Python code."
+              />
+            </div>
+            <figcaption>The Mac app, with sample conversations. The model here is Qwen2.5 3B, running on this Mac.</figcaption>
+          </figure>
         </div>
       </section>
 
-      <section class="turn" id="questions" aria-labelledby="questions-title">
-        <h2 class="ask" id="questions-title">A few more questions.</h2>
+      <section class="part" id="engine" aria-labelledby="engine-title">
+        <div class="lead">
+          <h2 id="engine-title">The app, your terminal and your own code share one engine.</h2>
+          <p>
+            It loads a model once, keeps it in memory, and answers whoever asks. Nothing is sent to a
+            cloud, because the model is running on the GPU in your Mac.
+          </p>
+        </div>
+        <dl class="ways">
+          <div>
+            <dt>Mac app</dt>
+            <dd><p>Pick a model, press download, and chat. Python and MLX come inside the app, so there is nothing else to install.</p></dd>
+          </div>
+          <div>
+            <dt>Terminal</dt>
+            <dd>
+              <pre tabindex="0"><code>machboost pull qwen3:4b
+machboost run qwen3:4b</code></pre>
+              <p>The engine starts by itself and stays up for the next command.</p>
+            </dd>
+          </div>
+          <div>
+            <dt>Your code</dt>
+            <dd>
+              <pre tabindex="0"><code>client = OpenAI(base_url="http://127.0.0.1:11435/v1", api_key=key)</code></pre>
+              <p>Point an app you already have at your Mac. It speaks the OpenAI Chat Completions and Responses APIs, Anthropic Messages, and Ollama's endpoints.</p>
+            </dd>
+          </div>
+          <div>
+            <dt>Coding tools</dt>
+            <dd>
+              <pre tabindex="0"><code>machboost launch codex
+machboost launch claude-desktop</code></pre>
+              <p>Use a coding tool you know with a model that runs here. Long Claude Code tool loops are still a preview.</p>
+            </dd>
+          </div>
+          <div>
+            <dt>Your team</dt>
+            <dd><p>One powerful Mac can answer for everyone. Each person connects with their own key, and sharing stays off until you turn it on. <a href="https://github.com/Machboost/Machboost/blob/main/docs/TEAM_GATEWAY.md" data-repository-path="/blob/main/docs/TEAM_GATEWAY.md">Set up a shared Mac</a></p></dd>
+          </div>
+        </dl>
+        <figure class="shot">
+          <div class="plate">
+            <img
+              src="assets/app-models-1240.webp"
+              srcset="assets/app-models-1240.webp 1240w, assets/app-models-2480.webp 2480w"
+              sizes="(min-width: 1300px) 1180px, 92vw"
+              width="2480"
+              height="1600"
+              loading="lazy"
+              alt="The Models screen of the app, listing downloaded models with their size on disk, the memory they need, and what each can do."
+            />
+          </div>
+          <figcaption>
+            Before anything downloads, you see how large a model is and what it can do. Gemma 4, Muse
+            Glimmer, Qwen3, Qwen3-VL, Qwen2.5 Coder and Llama 3.2 work today, along with other MLX
+            models from Hugging Face.
+          </figcaption>
+        </figure>
+      </section>
+
+      <section class="part" id="speed" aria-labelledby="speed-title">
+        <div class="lead">
+          <h2 id="speed-title">Measured on one Mac, with the limits written down.</h2>
+          <p>
+            It is not always faster. A short first question runs at about the model's normal speed.
+            The gains are in long prompts on an M5, in text MachBoost has already read, and when
+            several people share one Mac.
+          </p>
+        </div>
+
+        <figure class="race" id="race">
+          <figcaption>
+            <div>
+              <h3>The wait before the first word</h3>
+              <p>A 9,483-token prompt to Gemma 4 26B on an M5 Pro. Both lines move in real time.</p>
+            </div>
+            <button class="replay" type="button" hidden>Run it again</button>
+          </figcaption>
+          <dl>
+            <div class="lane is-ours" data-seconds="4.8">
+              <dt>MachBoost 0.18</dt>
+              <dd><span class="track"><span class="run"></span></span><b>4.8 s</b></dd>
+            </div>
+            <div class="lane" data-seconds="12.9">
+              <dt>MachBoost 0.17</dt>
+              <dd><span class="track"><span class="run"></span></span><b>12.9 s</b></dd>
+            </div>
+          </dl>
+          <p class="caveat">
+            Needs an M5 and macOS 26.2 or later. Once it is writing, this model runs at about 78
+            tokens a second in both versions. <a href="https://github.com/Machboost/Machboost/blob/main/docs/single-user-speed.md" data-repository-path="/blob/main/docs/single-user-speed.md">Method and limits</a>
+          </p>
+        </figure>
+
+        <div class="results">
+          <figure>
+            <figcaption><h3>Sixteen people at once</h3><p>Total tokens per second on Llama 3.2 3B. Higher is better.</p></figcaption>
+            <dl class="bars">
+              <div class="is-ours"><dt>MachBoost 0.18</dt><dd><span class="track"><span class="share-100"></span></span><b>309</b></dd></div>
+              <div><dt>MachBoost 0.17</dt><dd><span class="track"><span class="share-38"></span></span><b>117</b></dd></div>
+            </dl>
+            <p class="caveat">Level with the mlx-lm server. One person alone sees no speedup from this. <a href="https://github.com/Machboost/Machboost/blob/main/docs/serving-benchmark-20261222.md" data-repository-path="/blob/main/docs/serving-benchmark-20261222.md">Method and limits</a></p>
+          </figure>
+          <figure>
+            <figcaption><h3>Asking again about the same repository</h3><p>Median seconds per answer on Qwen2.5 3B. Lower is better.</p></figcaption>
+            <dl class="bars">
+              <div class="is-ours"><dt>With prefix reuse</dt><dd><span class="track"><span class="share-34"></span></span><b>1.19 s</b></dd></div>
+              <div><dt>Native MLX, cache off</dt><dd><span class="track"><span class="share-100"></span></span><b>3.50 s</b></dd></div>
+            </dl>
+            <p class="caveat">From August 2026 on MachBoost 0.11, with 10 of 10 answers token-identical. A later audit found differences on cached follow-ups with Gemma and Muse, so this depends on the model. <a href="https://github.com/Machboost/Machboost/blob/main/docs/latency-audit-20260921.md" data-repository-path="/blob/main/docs/latency-audit-20260921.md">Latency audit</a></p>
+          </figure>
+        </div>
+      </section>
+
+      <section class="part" id="app" aria-labelledby="app-title">
+        <div class="lead">
+          <h2 id="app-title">A Mac app for the work that needs a screen.</h2>
+        </div>
+        <ul class="trio">
+          <li>
+            <h3>Chat with your files</h3>
+            <p>Drop in a PDF, a Word, Excel or PowerPoint file, or a scanned page, and ask about it. Dictate instead of typing, and make pictures with a model that runs on your Mac.</p>
+          </li>
+          <li>
+            <h3>Fix code in a sandbox</h3>
+            <p>In Dev mode a model reads your repository, edits files and runs your tests. Commands run in a macOS sandbox that keeps them out of the rest of your home folder, and you see every change.</p>
+          </li>
+          <li>
+            <h3>Hand a job to a bot</h3>
+            <p>A bot works on a schedule or when you ask, with a browser you can watch and take over. It starts with no access to your files, and asks before it changes anything.</p>
+          </li>
+        </ul>
+        <figure class="shot">
+          <div class="plate">
+            <img
+              src="assets/app-bots-1240.webp"
+              srcset="assets/app-bots-1240.webp 1240w, assets/app-bots-2480.webp 2480w"
+              sizes="(min-width: 1300px) 1180px, 92vw"
+              width="2480"
+              height="1600"
+              loading="lazy"
+              alt="A bot called Morning project brief asks another bot about open issues, then answers its owner with two issue numbers and a link."
+            />
+          </div>
+          <figcaption>A bot asking another bot for help, with sample data. How well bots do depends on the model you give them, and small models make more mistakes.</figcaption>
+        </figure>
+      </section>
+
+      <section class="part" id="privacy" aria-labelledby="privacy-title">
+        <div class="lead">
+          <h2 id="privacy-title">With a local model, your words stay on your Mac.</h2>
+          <p>
+            Your chats, the files you attach, your bots' notes and the answers are stored on your Mac.
+            There is no account, and MachBoost uploads no telemetry.
+          </p>
+        </div>
+        <dl class="ways leaves">
+          <div><dt>Downloading a model or an update</dt><dd><p>Contacts the site it comes from.</p></dd></div>
+          <div><dt>Letting a bot use the web</dt><dd><p>Contacts the sites it opens, with whatever it types there.</p></dd></div>
+          <div><dt>Turning on a connector</dt><dd><p>Sends that service what each tool call contains.</p></dd></div>
+          <div><dt>Using an online model or a shared Mac</dt><dd><p>Sends it the messages and context for every answer it gives.</p></dd></div>
+          <div><dt>Sharing a page a bot made</dt><dd><p>Shows it to anyone with the link who can reach your Mac.</p></dd></div>
+        </dl>
+      </section>
+
+      <section class="part" id="questions" aria-labelledby="questions-title">
+        <div class="lead">
+          <h2 id="questions-title">Before you download.</h2>
+        </div>
         <div class="faq">
           <details>
-            <summary>Do I need Ollama or Python?</summary>
-            <p>
-              No. The Mac app includes its Python and MLX runtime. The standalone CLI requires Python
-              and the matching backend extras.
-            </p>
-          </details>
-          <details>
             <summary>Which Mac do I need?</summary>
-            <p>
-              Any Mac with Apple Silicon and macOS 14 or newer runs the app. How large a model you can
-              use depends on its memory: Muse Glimmer 30B in 4-bit recommends at least 32 GB, and
-              smaller models need less. A Mac with little memory can use a shared one instead.
-            </p>
+            <p>Any Mac with Apple Silicon and macOS 14 or later. How large a model you can run depends on memory: Muse Glimmer 30B in 4-bit wants at least 32 GB, and small models run in 8 GB.</p>
           </details>
           <details>
-            <summary>Which models work?</summary>
-            <p>
-              Compatible MLX text models and MLX-VLM vision models from Hugging Face. Reasoning, tools,
-              and vision depend on the model, and the app shows what each one can do before you
-              download it.
-            </p>
-          </details>
-          <details>
-            <summary>How good are the bots?</summary>
-            <p>
-              As good as the model you give them. Small models make more mistakes, above all with
-              tools and long tasks. Start a bot with read-only access and check its first few runs.
-            </p>
+            <summary>Do I need Ollama or Python?</summary>
+            <p>No. The app brings its own Python and MLX. The command line installs with pip and uses your Python.</p>
           </details>
           <details>
             <summary>Why does macOS block the first launch?</summary>
-            <p>
-              The community build is ad-hoc signed and isn’t Apple-notarized. After the first blocked
-              launch, use System Settings, Privacy &amp; Security, Open Anyway. Verify the release
-              checksum first. Supported installations use a signed Sparkle update feed.
-            </p>
+            <p>This community build is ad-hoc signed and not notarized by Apple. After the first blocked launch, open System Settings, Privacy &amp; Security, and choose Open Anyway. Check the release checksum first.</p>
+          </details>
+          <details>
+            <summary>Which models work?</summary>
+            <p>MLX text models and MLX-VLM vision models from Hugging Face. Reasoning, tools and vision depend on the model, and the app shows what each one can do before you download it.</p>
+          </details>
+          <details>
+            <summary>What does it cost?</summary>
+            <p>Nothing. The source is on GitHub under the MIT license. Online models from other providers, if you add them, bill you on their own terms.</p>
           </details>
         </div>
-        <p class="aside">
-          Something else?
-          <a
-            href="https://github.com/Machboost/Machboost/issues"
-            data-repository-path="/issues"
-            >Ask on GitHub</a
-          >
-        </p>
       </section>
 
-      <section class="turn install" id="install" aria-labelledby="install-title">
-        <h2 class="ask" id="install-title">OK, let’s go.</h2>
-        <div class="install-body">
-          <ol>
-            <li>
-              <h3>Download and drag</h3>
-              <p>Open the disk image and move MachBoost to Applications.</p>
-            </li>
-            <li>
-              <h3>Approve the first launch</h3>
-              <p>
-                macOS blocks it once, because this preview isn’t notarized by Apple. Go to Privacy
-                &amp; Security and choose Open Anyway.
-              </p>
-            </li>
-            <li>
-              <h3>Pick a model and say hi</h3>
-              <p>Models download separately, and only after you confirm.</p>
-            </li>
-          </ol>
-          <div class="install-get">
-            <a
-              class="button"
-              href="https://github.com/Machboost/Machboost/releases/latest"
-              data-repository-path="/releases/latest"
-              data-download
-              >Download for Mac</a
-            >
-            <p>
-              Free and open source.
-              <a
-                href="https://github.com/Machboost/Machboost/releases/latest"
-                data-repository-path="/releases/latest"
-                >Release notes and checksums</a
-              >
-            </p>
+      <section class="ending" id="install" aria-labelledby="install-title">
+        <div class="ending-stage">
+          <img
+            class="ending-world"
+            src="assets/testcell-1600.webp"
+            srcset="assets/testcell-1600.webp 1600w, assets/testcell-2880.webp 2880w"
+            sizes="100vw"
+            width="2880"
+            height="1620"
+            loading="lazy"
+            alt="An open laptop bolted to a steel engine test stand in a dark concrete hall. A long plume of pale green light with a row of shock diamonds streams out behind it."
+          />
+          <div class="ending-copy">
+            <h2 id="install-title">Put your own Mac on the stand.</h2>
+            <div class="hero-get">
+              <a class="button" href="https://github.com/Machboost/Machboost/releases/latest" data-repository-path="/releases/latest" data-download>Download for Mac</a>
+              <a href="https://github.com/Machboost/Machboost/releases/latest" data-repository-path="/releases/latest">Release notes and checksums</a>
+            </div>
           </div>
         </div>
+        <ol class="steps">
+          <li><h3>Download and drag</h3><p>Open the disk image and move MachBoost to Applications.</p></li>
+          <li><h3>Approve the first launch</h3><p>macOS blocks it once, because this build is not notarized by Apple. Choose Open Anyway in Privacy &amp; Security.</p></li>
+          <li><h3>Pick a model and say hi</h3><p>Models download separately, and only after you confirm.</p></li>
+        </ol>
       </section>
     </main>
 
     <footer class="site-footer">
-      <div class="footer-links">
-        <nav aria-label="Project">
-          <a href="https://github.com/Machboost/Machboost" data-repository-path="">Source</a>
-          <a
-            href="https://github.com/Machboost/Machboost/blob/main/README.md"
-            data-repository-path="/blob/main/README.md"
-            >Documentation</a
-          >
-          <a
-            href="https://github.com/Machboost/Machboost/blob/main/apps/macos/README.md"
-            data-repository-path="/blob/main/apps/macos/README.md"
-            >Mac app guide</a
-          >
-          <a href="https://github.com/Machboost/Machboost/releases" data-repository-path="/releases"
-            >Releases</a
-          >
-          <a href="https://github.com/Machboost/Machboost/issues" data-repository-path="/issues"
-            >Issues</a
-          >
-          <a
-            href="https://github.com/Machboost/Machboost/blob/main/LICENSE"
-            data-repository-path="/blob/main/LICENSE"
-            >MIT license</a
-          >
-        </nav>
-        <p>
-          An independent project, not affiliated with Apple, Anthropic, OpenAI, or Ollama. This page
-          sets no cookies and has no trackers.
-        </p>
-      </div>
+      <nav aria-label="Project">
+        <a href="https://github.com/Machboost/Machboost" data-repository-path="">Source</a>
+        <a href="https://github.com/Machboost/Machboost/blob/main/README.md" data-repository-path="/blob/main/README.md">Documentation</a>
+        <a href="https://github.com/Machboost/Machboost/blob/main/apps/macos/README.md" data-repository-path="/blob/main/apps/macos/README.md">Mac app guide</a>
+        <a href="https://github.com/Machboost/Machboost/releases" data-repository-path="/releases">Releases</a>
+        <a href="https://github.com/Machboost/Machboost/issues" data-repository-path="/issues">Issues</a>
+        <a href="https://github.com/Machboost/Machboost/blob/main/LICENSE" data-repository-path="/blob/main/LICENSE">MIT license</a>
+      </nav>
+      <p>
+        An independent project, not affiliated with Apple, Anthropic, OpenAI or Ollama. The two
+        photographs on this page were made with an image model. This page sets no cookies and has no
+        trackers.
+      </p>
+      <p class="wordmark" aria-hidden="true">MachBoost</p>
     </footer>
     <p class="sr-only" id="announce" role="status"></p>
   </body>
