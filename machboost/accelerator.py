@@ -15,6 +15,7 @@ from .core import (
     Token,
     machboost,
 )
+from .detokenizers import new_detokenizer
 from .generation import output_token_limit
 from .reasoning import ThinkingStreamSplitter
 
@@ -791,9 +792,7 @@ class TokenTextStreamer:
         if tokenizer is None:
             return None
         try:
-            detokenizer = tokenizer.detokenizer
-            detokenizer.reset()
-            return detokenizer
+            return new_detokenizer(tokenizer)
         except (AttributeError, TypeError):
             return None
 
