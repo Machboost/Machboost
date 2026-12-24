@@ -552,6 +552,9 @@ private struct BotChatView: View {
             activeRun.map { "\($0.id)-\($0.state.rawValue)-\($0.steps)" } ?? "",
             approvals.last?.id ?? "",
             "\(liveText.count)",
+            // These load after the messages and add their cards below them.
+            "\(bots.changes.count)",
+            bots.pages[bot.id]?.first.map { "\($0.id)-\($0.updatedAt)" } ?? "",
         ]
     }
 
