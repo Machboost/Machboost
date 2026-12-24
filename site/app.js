@@ -1,24 +1,16 @@
-import { features } from "./features.js";
-
 const DEFAULT_REPOSITORY = "Machboost/Machboost";
 const RELEASE_TIMEOUT_MS = 4000;
 const COPIED_MS = 1800;
+// Where in the scroll the app starts to open, and how much of it that takes.
+const OPEN_FROM = 0.1;
+const OPEN_SPAN = 0.7;
+const SCENE_WIDTH = "(min-width: 900px)";
 
 const root = document.documentElement;
+const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 const find = (selector, within = document) => within.querySelector(selector);
 const findAll = (selector, within = document) => [...within.querySelectorAll(selector)];
-
-function make(tag, className = "", text = "") {
-  const element = document.createElement(tag);
-  element.className = className;
-  element.textContent = text;
-  return element;
-}
-
-function setMood(face, mood) {
-  face.classList.remove("is-thinking", "is-asking", "is-stuck");
-  if (mood) face.classList.add(`is-${mood}`);
-}
+const clamp = (value) => Math.max(0, Math.min(1, value));
 
 // Links
 
@@ -66,131 +58,102 @@ function initializeDownloads() {
   });
 }
 
-function initializeMenu() {
-  const menu = find("#site-nav");
-  menu.addEventListener("click", (event) => {
-    if (event.target.closest("a") && menu.matches(":popover-open")) menu.hidePopover();
-  });
-}
-
-// Tabs
-
-function initializeTabs() {
-  findAll("[data-tabs]").forEach((list) => {
-    const tabs = findAll("button", list);
-    const panelOf = (tab) => document.getElementById(tab.getAttribute("aria-controls"));
-    const select = (tab) =>
-      tabs.forEach((item) => {
-        item.setAttribute("aria-selected", String(item === tab));
-        item.tabIndex = item === tab ? 0 : -1;
-        panelOf(item).hidden = item !== tab;
-      });
-
-    list.setAttribute("role", "tablist");
-    list.setAttribute("aria-orientation", list.dataset.tabs);
-    tabs.forEach((tab, index) => {
-      tab.setAttribute("role", "tab");
-      panelOf(tab).setAttribute("role", "tabpanel");
-      panelOf(tab).setAttribute("aria-labelledby", tab.id);
-      tab.addEventListener("click", () => select(tab));
-      tab.addEventListener("keydown", (event) => {
-        const next = {
-          ArrowDown: index + 1,
-          ArrowRight: index + 1,
-          ArrowUp: index - 1,
-          ArrowLeft: index - 1,
-          Home: 0,
-          End: -1,
-        }[event.key];
-        if (next === undefined) return;
-        event.preventDefault();
-        const target = tabs.at(next % tabs.length);
-        select(target);
-        target.focus();
-      });
-    });
-    select(tabs[0]);
-  });
-}
-
-// The rest of the page
-
-function initializePause() {
-  const button = find("[data-pause]");
-  button.hidden = false;
-  button.addEventListener("click", () => {
-    const paused = root.classList.toggle("bots-paused");
-    find("[data-pause-label]").textContent = paused ? "Resume bots" : "Pause bots";
-  });
-}
-
-function initializeApproval() {
-  const buttons = find("[data-triage-buttons]");
-  const outcomes = {
-    approve: {
-      mood: "thinking",
-      status: "Working",
-      title: "Looking around: back at work.",
-      note: "Approved, once. The next call asks again.",
-    },
-    deny: {
-      status: "Ready",
-      title: "Eyes open: ready when you are.",
-      note: "Denied. The bot is told, and works with what it has.",
-    },
-  };
-  buttons.hidden = false;
-  buttons.addEventListener("click", ({ target }) => {
-    const outcome = outcomes[target.dataset.triage];
-    if (!outcome) return;
-    findAll("[data-triage-face]").forEach((face) => setMood(face, outcome.mood));
-    const status = find("[data-triage-status]");
-    status.textContent = outcome.status;
-    status.classList.remove("is-amber");
-    find("[data-triage-title]").textContent = outcome.title;
-    find("[data-triage-note]").textContent = outcome.note;
-    find("#crew-triage-panel").focus();
-    buttons.hidden = true;
-  });
-}
-
-function initializeFeatures() {
-  const live = features.filter((feature) => feature.live);
-  find("#feature-list").append(
-    ...live.map(({ id, ask, answer }) => {
-      const item = make("li");
-      item.id = id;
-      item.append(make("h3", "", ask), make("p", "", answer));
-      return item;
-    }),
-  );
-  find("#more").hidden = live.length === 0;
-}
-
 function initializeCopyButtons() {
-  findAll(".copy").forEach((button) => {
-    const label = button.firstChild;
-    const announce = find("#announce");
+  const announce = find("#announce");
+  findAll("[data-copy]").forEach((button) => {
     button.hidden = false;
     button.addEventListener("click", async () => {
       try {
-        await navigator.clipboard.writeText(find("code", button.parentElement).textContent);
-        label.textContent = "Copied";
+        await navigator.clipboard.writeText(button.dataset.copy);
+        button.textContent = "Copied";
         announce.textContent = "Copied to the clipboard.";
       } catch {
+        button.textContent = "Select it";
         announce.textContent = "Could not copy. Select the text to copy it yourself.";
-        label.textContent = "Select to copy";
       }
-      setTimeout(() => (label.textContent = "Copy"), COPIED_MS);
+      setTimeout(() => (button.textContent = "Copy"), COPIED_MS);
     });
   });
 }
 
+// The first screen. Scrolling moves the camera towards the Mac, and the app opens out of it.
+function initializeScene() {
+  const hero = find("#hero");
+  const copy = find(".hero-copy", hero);
+  const wide = matchMedia(SCENE_WIDTH);
+  let frame;
+
+  const update = () => {
+    frame = undefined;
+    if (!hero.classList.contains("is-scene")) return;
+    const box = hero.getBoundingClientRect();
+    const progress = clamp(-box.top / (box.height - innerHeight));
+    const opening = clamp((progress - OPEN_FROM) / OPEN_SPAN);
+    const eased = opening < 0.5 ? 4 * opening ** 3 : 1 - (-2 * opening + 2) ** 3 / 2;
+    hero.style.setProperty("--p", progress.toFixed(4));
+    hero.style.setProperty("--e", eased.toFixed(4));
+    // Faded out, so it must not take clicks or the Tab key either.
+    copy.inert = progress > 0.2;
+  };
+  const choose = () => {
+    hero.classList.toggle("is-scene", wide.matches && !reducedMotion.matches);
+    copy.inert = false;
+    update();
+  };
+
+  addEventListener("scroll", () => (frame ??= requestAnimationFrame(update)), { passive: true });
+  addEventListener("resize", () => (frame ??= requestAnimationFrame(update)));
+  wide.addEventListener("change", choose);
+  reducedMotion.addEventListener("change", choose);
+  choose();
+}
+
+// Both waits, replayed at their real length.
+function initializeRace() {
+  const race = find("#race");
+  const replay = find(".replay", race);
+  const lanes = findAll(".lane", race).map((lane) => ({
+    seconds: Number(lane.dataset.seconds),
+    run: find(".run", lane),
+    time: find("b", lane),
+  }));
+  const longest = Math.max(...lanes.map(({ seconds }) => seconds));
+  let frame;
+
+  const show = (elapsed) => {
+    lanes.forEach(({ seconds, run, time }) => {
+      const shown = Math.min(elapsed, seconds);
+      run.style.width = `${(shown / longest) * 100}%`;
+      time.textContent = `${shown.toFixed(1)} s`;
+    });
+  };
+  const play = () => {
+    cancelAnimationFrame(frame);
+    const start = performance.now();
+    const step = (now) => {
+      const elapsed = (now - start) / 1000;
+      show(elapsed);
+      if (elapsed < longest) frame = requestAnimationFrame(step);
+    };
+    frame = requestAnimationFrame(step);
+  };
+
+  if (reducedMotion.matches) return;
+  replay.hidden = false;
+  replay.addEventListener("click", play);
+  const seen = new IntersectionObserver(
+    ([entry]) => {
+      if (!entry.isIntersecting) return;
+      seen.disconnect();
+      play();
+    },
+    { threshold: 0.6 },
+  );
+  seen.observe(race);
+}
+
 initializeRepositoryLinks();
-initializeFeatures();
-initializeTabs();
-initializeMenu();
 initializeDownloads();
-initializePause();
-initializeApproval();
 initializeCopyButtons();
+initializeScene();
+initializeRace();
