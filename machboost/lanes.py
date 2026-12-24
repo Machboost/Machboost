@@ -269,16 +269,17 @@ def laned_generator(
 
         def _make_batch(self, count: int) -> PromptLanes:
             prompts = PromptLanes(prompt_policy)
-            for _ in range(count):
-                # One at a time: a joint batch would already share one block of memory.
-                prompt = super()._make_batch(1)
+            taken = [self._unprocessed_sequences.popleft() for _ in range(count)]
+            for group, alone in _joint_reads(taken, shared_prompt_tokens):
+                self._unprocessed_sequences.extendleft(reversed(group))
+                batch = super()._make_batch(len(group))
                 # The generator hands over slices that are cut to size, and the size at
                 # this moment, which may be zero, says nothing about later ones.
-                prompt.prefill_step_size = sys.maxsize
-                self._currently_processing[-1].append(prompt.uids[0])
-                alone = self._currently_processing[-1][2] > shared_prompt_tokens
-                prompts.extend(PromptLanes(prompt_policy, [prompt], alone=alone))
-                self._arrivals[prompt.uids[0]] = clock()
+                batch.prefill_step_size = sys.maxsize
+                for entry, uid in zip(self._currently_processing[-len(group) :], batch.uids):
+                    entry.append(uid)
+                    self._arrivals[uid] = clock()
+                prompts.extend(PromptLanes(prompt_policy, [batch], alone=alone))
             return prompts
 
     generator = LanedBatchGenerator(model, **options)
@@ -286,6 +287,28 @@ def laned_generator(
     generator._generation_batch = GenerationLanes(reply_policy, new_reply_lane)
     generator._prompt_batch = PromptLanes(prompt_policy)
     return generator
+
+
+def _joint_reads(
+    sequences: Sequence[tuple[Any, ...]], shared_prompt_tokens: int
+) -> list[tuple[list[Any], bool]]:
+    """Group new prompts whose memory can be set up in one go, and say which stay alone.
+
+    mlx-lm describes a new prompt as (id, parts, limit, memory, tokens in memory, ...).
+    Short prompts that continue equally long memory need no padding to be merged.
+    """
+    groups: list[tuple[list[Any], bool]] = []
+    shared: dict[int, list[Any]] = {}
+    for sequence in sequences:
+        if sum(len(part) for part in sequence[1]) > shared_prompt_tokens:
+            groups.append(([sequence], True))
+            continue
+        in_memory = len(sequence[4])
+        if in_memory not in shared:
+            shared[in_memory] = []
+            groups.append((shared[in_memory], False))
+        shared[in_memory].append(sequence)
+    return groups
 
 
 def _best_lane(policy: LanePolicy, lanes: Sequence[Any], newcomer: Any) -> Optional[Any]:
