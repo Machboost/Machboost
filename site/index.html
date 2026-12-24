@@ -9,19 +9,19 @@
     />
     <meta name="referrer" content="strict-origin-when-cross-origin" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>MachBoost: run open models on the Mac you already own</title>
+    <title>MachBoost: open models and bots on your own Mac</title>
     <meta
       name="description"
-      content="A native AI engine for Apple Silicon. MachBoost runs open models on your Mac with MLX, and serves them to its Mac app, your code, your coding tools, and your team. Free and open source."
+      content="A native MLX engine for Apple Silicon and a Mac app with bots that run on it. Open models answer on your own Mac, and bots use them to do work, with the access you allow. Free and open source."
     />
     <meta name="color-scheme" content="dark" />
     <meta name="theme-color" content="#06090a" />
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="MachBoost" />
-    <meta property="og:title" content="Run open models on the Mac you already own." />
+    <meta property="og:title" content="Run open models on your own Mac, and put them to work as bots." />
     <meta
       property="og:description"
-      content="A native AI engine for Apple Silicon, with a Mac app, a command line, and an API. Free and open source."
+      content="A native MLX engine for Apple Silicon, and a Mac app with bots that run on it. Free and open source."
     />
     <meta property="og:url" content="__MACHBOOST_SITE_URL__/" />
     <meta property="og:image" content="__MACHBOOST_SITE_URL__/assets/machboost-card.png" />
@@ -37,8 +37,8 @@
     <link rel="apple-touch-icon" href="assets/machboost-icon.png" />
     <link rel="preload" href="assets/archivo-latin.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="preload" as="image" type="image/webp" imagesrcset="assets/tunnel-1600.webp 1600w, assets/tunnel-2880.webp 2880w" imagesizes="100vw" />
-    <link rel="stylesheet" href="styles.css?v=20261224" />
-    <script type="module" src="app.js?v=20261224"></script>
+    <link rel="stylesheet" href="styles.css?v=20261224e" />
+    <script type="module" src="app.js?v=20261224e"></script>
   </head>
   <body>
     <a class="skip-link" href="#main">Skip to content</a>
@@ -46,8 +46,8 @@
       <a class="brand" href="#top"><img src="assets/machboost-mark.svg" alt="" width="22" height="22" />MachBoost</a>
       <nav class="site-nav" aria-label="Main">
         <a href="#engine">Engine</a>
+        <a href="#bots">Bots</a>
         <a href="#speed">Speed</a>
-        <a href="#app">App</a>
         <a href="#privacy">Privacy</a>
         <a href="https://github.com/Machboost/Machboost" data-repository-path="">GitHub</a>
       </nav>
@@ -57,23 +57,37 @@
     <main id="main">
       <section class="hero" id="hero" aria-labelledby="hero-title">
         <div class="hero-pin">
-          <img
-            class="hero-world"
-            src="assets/tunnel-1600.webp"
-            srcset="assets/tunnel-1600.webp 1600w, assets/tunnel-2880.webp 2880w"
-            sizes="100vw"
-            width="2880"
-            height="1620"
-            fetchpriority="high"
-            alt="A closed aluminium laptop on a mount in a dark wind tunnel, with thin green lines of smoke flowing around it."
-          />
+          <div class="stage">
+            <img
+              class="hero-world"
+              src="assets/tunnel-1600.webp"
+              srcset="assets/tunnel-1600.webp 1600w, assets/tunnel-2880.webp 2880w"
+              sizes="100vw"
+              width="2880"
+              height="1620"
+              fetchpriority="high"
+              alt="A closed aluminium laptop on a mount in a dark wind tunnel, with thin green lines of smoke flowing around it."
+            />
+            <img class="stage-open" loading="lazy" src="assets/tunnel-open-1600.webp" srcset="assets/tunnel-open-1600.webp 1600w, assets/tunnel-open-2880.webp 2880w" sizes="100vw" width="2880" height="1620" alt="" />
+            <div class="lid">
+              <img class="lid-frame" loading="lazy" src="assets/tunnel-lid.webp" width="1500" height="1036" alt="" />
+              <div class="screen">
+                <img class="screen-bots" loading="lazy" src="assets/app-bot-1240.webp" srcset="assets/app-bot-1240.webp 1240w, assets/app-bot-2480.webp 2480w" sizes="80vw" width="2480" height="1600" alt="On the laptop's screen, the MachBoost app: a bot asks another bot about open issues, then answers its owner." />
+                <img class="screen-chat" loading="lazy" src="assets/app-chat-1240.webp" srcset="assets/app-chat-1240.webp 1240w, assets/app-chat-2480.webp 2480w" sizes="80vw" width="2480" height="1600" alt="Then a plain chat in the same app: a local model explains a login bug and shows the corrected code." />
+              </div>
+            </div>
+          </div>
+          <p class="scene-note" aria-hidden="true">
+            <span class="note-bots">Bots, with sample data. One asks another about open issues, then answers.</span>
+            <span class="note-chat">And a plain chat, on the same engine.</span>
+          </p>
           <div class="hero-first">
             <div class="hero-copy">
-              <h1 id="hero-title">Run open models on the Mac you already own.</h1>
+              <h1 id="hero-title">Run open models on your own Mac, <br />and put them to work as bots.</h1>
               <p>
-                MachBoost is a native MLX engine for Apple Silicon, with a Mac app, a command line and
-                an OpenAI-compatible API. Gemma 4 26B writes about 78 tokens a second on an M5 Pro, and
-                with a local model nothing you type leaves the machine.
+                MachBoost is a native MLX engine for Apple Silicon, and a Mac app whose bots run on
+                it. They read your project, use a browser beside you, and ask before they change
+                anything. With a local model, nothing you type leaves the machine.
               </p>
               <div class="hero-get">
                 <a class="button" href="https://github.com/Machboost/Machboost/releases/latest" data-repository-path="/releases/latest" data-download>Download for Mac</a>
@@ -84,26 +98,34 @@
               </div>
               <p class="fine">Free and open source under the MIT license. Apple Silicon, macOS 14 or later.</p>
             </div>
-            <dl class="readings" aria-label="Measured on an M5 Pro with 48 GB">
-              <div><dt>Gemma 4 26B, one chat</dt><dd>78 <span>tokens/s</span></dd></div>
+            <figure class="float float-model">
+              <img src="assets/hero-model.webp" width="711" height="205" alt="A row from the app's model list: Qwen2.5 3B, loaded, 1.90 GB on disk, 8 GB of memory." />
+              <figcaption>The engine keeps a model loaded</figcaption>
+            </figure>
+            <figure class="float float-bots">
+              <img src="assets/hero-bots.webp" width="476" height="352" alt="Three bots in the app's list: Issue triage needs your approval, Morning project brief has answered, and Weekly TODO sweep did not finish its last run." />
+              <figcaption>Your bots work with it</figcaption>
+            </figure>
+            <dl class="readings" aria-label="The engine and the bots in numbers">
+              <div><dt>Gemma 4 26B, one chat, M5 Pro</dt><dd>78 <span>tokens/s</span></dd></div>
               <div><dt>First word, 9,483-token prompt</dt><dd>4.8 <span>s</span></dd></div>
-              <div><dt>16 people at once, Llama 3.2 3B</dt><dd>309 <span>tokens/s</span></dd></div>
-              <div><dt>Speaks OpenAI, Anthropic, Ollama</dt><dd>3 <span>APIs</span></dd></div>
+              <div><dt>Bots on one job at once</dt><dd>4 <span>bots</span></dd></div>
+              <div><dt>What a bot may use, each with a switch</dt><dd>6 <span>kinds of access</span></dd></div>
             </dl>
           </div>
           <figure class="hero-app">
             <div class="plate">
               <img
-                src="assets/app-chat-1240.webp"
-                srcset="assets/app-chat-1240.webp 1240w, assets/app-chat-2480.webp 2480w"
+                src="assets/app-bot-1240.webp"
+                srcset="assets/app-bot-1240.webp 1240w, assets/app-bot-2480.webp 2480w"
                 sizes="(min-width: 1300px) 1180px, 92vw"
                 width="2480"
                 height="1600"
                 loading="lazy"
-                alt="The MachBoost app: a list of chats on the left, and a conversation in which a local model explains a login bug and shows the corrected Python code."
+                alt="The MachBoost app. A bot called Morning project brief is working: it asks another bot about open issues, answers its owner with two issue numbers, and links a page it made."
               />
             </div>
-            <figcaption>The Mac app, with sample conversations. The model here is Qwen2.5 3B, running on this Mac.</figcaption>
+            <figcaption>The Mac app, with sample data. One bot asks another about open issues, then answers. Both run on a model on this Mac.</figcaption>
           </figure>
         </div>
       </section>
@@ -169,6 +191,55 @@ machboost launch claude-desktop</code></pre>
         </figure>
       </section>
 
+      <section class="part" id="bots" aria-labelledby="bots-title">
+        <div class="lead">
+          <h2 id="bots-title">Give a bot a job, and decide what it may touch.</h2>
+          <p>
+            A bot is a model with a job, a schedule and a set of switches. It works when you write to
+            it or on a timetable, and tells you what it did.
+          </p>
+        </div>
+        <dl class="ways">
+          <div>
+            <dt>Your project</dt>
+            <dd><p>Give it one folder. It reads there, and edits files or runs commands only if you allow that as well.</p></dd>
+          </div>
+          <div>
+            <dt>A browser</dt>
+            <dd><p>It opens pages beside the conversation, where you can watch and take over. Passwords and payments are always yours to type.</p></dd>
+          </div>
+          <div>
+            <dt>Mac apps</dt>
+            <dd><p>It works in the apps you pick, with a cursor of its own. Use your Mac yourself and it pauses, and Escape stops it.</p></dd>
+          </div>
+          <div>
+            <dt>Connectors</dt>
+            <dd><p>Turn on a whole MCP connector with one switch. Tools that only read run freely, and the ones that change something ask first.</p></dd>
+          </div>
+          <div>
+            <dt>Other bots</dt>
+            <dd><p>The main bot sets up new bots, hands them work and reports back. Four can work on one job at the same time.</p></dd>
+          </div>
+        </dl>
+        <figure class="shot">
+          <div class="plate">
+            <img
+              src="assets/app-approval-1240.webp"
+              srcset="assets/app-approval-1240.webp 1240w, assets/app-approval-2480.webp 2480w"
+              sizes="(min-width: 1300px) 1180px, 92vw"
+              width="2480"
+              height="1600"
+              loading="lazy"
+              alt="The Bots screen. A card says Issue triage wants to use add_comment and shows the exact text it will send, with Deny and Approve buttons. Below it is the list of bots with their schedules."
+            />
+          </div>
+          <figcaption>
+            A bot asking to post a comment, with sample data. You see exactly what it will send before
+            you approve. How well a bot does depends on its model, and small models make more mistakes.
+          </figcaption>
+        </figure>
+      </section>
+
       <section class="part" id="speed" aria-labelledby="speed-title">
         <div class="lead">
           <h2 id="speed-title">Measured on one Mac, with the limits written down.</h2>
@@ -225,35 +296,35 @@ machboost launch claude-desktop</code></pre>
 
       <section class="part" id="app" aria-labelledby="app-title">
         <div class="lead">
-          <h2 id="app-title">A Mac app for the work that needs a screen.</h2>
+          <h2 id="app-title">And a plain chat, for when you just want to ask.</h2>
         </div>
         <ul class="trio">
           <li>
             <h3>Chat with your files</h3>
-            <p>Drop in a PDF, a Word, Excel or PowerPoint file, or a scanned page, and ask about it. Dictate instead of typing, and make pictures with a model that runs on your Mac.</p>
+            <p>Drop in a PDF, a Word, Excel or PowerPoint file, or a scanned page, and ask about it. Long documents are cut to the parts that fit your question.</p>
           </li>
           <li>
             <h3>Fix code in a sandbox</h3>
             <p>In Dev mode a model reads your repository, edits files and runs your tests. Commands run in a macOS sandbox that keeps them out of the rest of your home folder, and you see every change.</p>
           </li>
           <li>
-            <h3>Hand a job to a bot</h3>
-            <p>A bot works on a schedule or when you ask, with a browser you can watch and take over. It starts with no access to your files, and asks before it changes anything.</p>
+            <h3>Talk, and make pictures</h3>
+            <p>Dictate instead of typing, and have answers read back to you. Describe a picture, and an image model on your Mac draws it.</p>
           </li>
         </ul>
         <figure class="shot">
           <div class="plate">
             <img
-              src="assets/app-bots-1240.webp"
-              srcset="assets/app-bots-1240.webp 1240w, assets/app-bots-2480.webp 2480w"
+              src="assets/app-chat-1240.webp"
+              srcset="assets/app-chat-1240.webp 1240w, assets/app-chat-2480.webp 2480w"
               sizes="(min-width: 1300px) 1180px, 92vw"
               width="2480"
               height="1600"
               loading="lazy"
-              alt="A bot called Morning project brief asks another bot about open issues, then answers its owner with two issue numbers and a link."
+              alt="A chat in the app. A local model explains why a login redirect fails and shows the corrected Python code."
             />
           </div>
-          <figcaption>A bot asking another bot for help, with sample data. How well bots do depends on the model you give them, and small models make more mistakes.</figcaption>
+          <figcaption>A chat with sample data. The model here is Qwen2.5 3B, running on this Mac.</figcaption>
         </figure>
       </section>
 
