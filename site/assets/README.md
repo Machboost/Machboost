@@ -1,13 +1,15 @@
 # Site assets
 
 - `machboost-mark.svg` and `machboost-icon.png`: MachBoost identity assets.
-- `machboost-card.png`: the picture shown in link previews, 1200 by 630 pixels. It shows
-  the page's headline and the MachBoost mark in dark colors.
+- `tunnel-*.webp` and `testcell-*.webp`: the two photographs of the page, a Mac in a wind
+  tunnel and a Mac on an engine test stand. Both were made with an image model for this
+  site, and the footer says so. Keep any new picture in the same place: a test hall at
+  night, lit only by the green of the logo.
+- `app-*.webp`: screenshots of the real app with its sample data, taken in the dark
+  appearance at 1240 by 800 points. Take them again when the app changes.
+- `machboost-card.png`: the picture shown in link previews, 1200 by 630 pixels.
 - `archivo-latin.woff2`: Archivo variable font with weight and width axes, unmodified, from
   `@fontsource-variable/archivo` 5.3.1. SIL Open Font License 1.1: `archivo-LICENSE`.
 
-The bots' faces are drawn in `styles.css` with the proportions, colors, and moods of
-`apps/macos/MachBoost/BotFace.swift`. Pick the coat and eyes that the app gives to that name. Only the section about bots shows them.
-Everything in the page that looks like the app is markup with sample data, not a recording.
-
-New features are listed in `features.js` and stay off the page until `live` is `true`.
+The page uses one green, and only for the download button, the numbers that are MachBoost's
+own, and the smoke in the photographs.
