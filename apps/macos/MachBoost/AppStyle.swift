@@ -358,12 +358,29 @@ struct AppRowButtonStyle: ButtonStyle {
 
 /// Capsule switch. Keeps a native switch as its accessibility representation so
 /// VoiceOver and UI tests still see a standard switch.
+/// The system's own control, too faint to see, lying over the drawn one.
+///
+/// VoiceOver and other accessibility tools use this one. Offering it only as an
+/// accessibility representation is not enough: macOS 15 then reports a spot of two by two
+/// points outside the window, which nothing can press.
+private struct NativeControl<Style: ToggleStyle>: View {
+    let configuration: ToggleStyleConfiguration
+    let style: Style
+
+    /// SwiftUI leaves out views that are fully transparent.
+    private static var barelyVisible: Double { 0.011 }
+
+    var body: some View {
+        Toggle(configuration)
+            .toggleStyle(style)
+            .labelsHidden()
+            .opacity(Self.barelyVisible)
+    }
+}
+
 struct AppSwitchToggleStyle: ToggleStyle {
     func makeBody(configuration: Configuration) -> some View {
         SwitchBody(configuration: configuration)
-            .accessibilityRepresentation {
-                Toggle(configuration).toggleStyle(.switch)
-            }
     }
 
     private struct SwitchBody: View {
@@ -375,6 +392,7 @@ struct AppSwitchToggleStyle: ToggleStyle {
                 configuration.label
                     .font(.system(size: 13))
                     .foregroundStyle(AppStyle.ink)
+                    .accessibilityHidden(true)
                 Capsule()
                     .fill(configuration.isOn ? AppStyle.graphite : AppStyle.line)
                     .frame(width: 34, height: 20)
@@ -385,6 +403,8 @@ struct AppSwitchToggleStyle: ToggleStyle {
                             .padding(2.5)
                     }
                     .animation(.snappy(duration: 0.2), value: configuration.isOn)
+                    .accessibilityHidden(true)
+                    .overlay { NativeControl(configuration: configuration, style: .switch) }
             }
             .opacity(isEnabled ? 1 : 0.45)
             .contentShape(Rectangle())
@@ -399,9 +419,6 @@ struct AppSwitchToggleStyle: ToggleStyle {
 struct AppCheckboxToggleStyle: ToggleStyle {
     func makeBody(configuration: Configuration) -> some View {
         CheckboxBody(configuration: configuration)
-            .accessibilityRepresentation {
-                Toggle(configuration).toggleStyle(.checkbox)
-            }
     }
 
     private struct CheckboxBody: View {
@@ -423,9 +440,12 @@ struct AppCheckboxToggleStyle: ToggleStyle {
                                 .strokeBorder(AppStyle.inkFaint, lineWidth: 1)
                         }
                     }
+                    .accessibilityHidden(true)
+                    .overlay { NativeControl(configuration: configuration, style: .checkbox) }
                 configuration.label
                     .font(.system(size: 13))
                     .foregroundStyle(AppStyle.ink)
+                    .accessibilityHidden(true)
             }
             .opacity(isEnabled ? 1 : 0.45)
             .contentShape(Rectangle())
