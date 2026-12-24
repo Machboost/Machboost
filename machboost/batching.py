@@ -17,12 +17,14 @@ import time
 from typing import Any, Callable, Iterable, Optional, Protocol, Sequence
 
 from machboost.accelerator import Accelerator, DraftSettings
+from machboost.detokenizers import new_detokenizer
 from machboost.drafting import (
     DraftModel,
     GuessPlanner,
     SoloDrafting,
     measure_round_seconds,
 )
+from machboost.lanes import PaddingBudget, laned_generator
 
 
 DEFAULT_MAX_BATCH = 16
@@ -32,7 +34,17 @@ MEMORY_FRACTION_ENV = "MACHBOOST_BATCH_MEMORY_FRACTION"
 DEFAULT_MEMORY_FRACTION = 0.85
 CANCEL_POLL_SECONDS = 0.1
 PREFILL_SLICE_ENV = "MACHBOOST_PREFILL_SLICE_SECONDS"
-DEFAULT_PREFILL_SLICE_SECONDS = 0.15
+DEFAULT_PREFILL_SLICE_SECONDS = 0.25
+# Prompts read side by side. More only when all are short, since shorter ones are padded.
+PROMPT_ROWS = 8
+SHORT_PROMPT_TOKENS = 512
+# Padding that replies may share before they are split into lanes, as a share of the
+# model's weights. A second lane reads the weights again for each token, so padding is
+# the cheaper choice up to a point. The limit in bytes protects memory with large models.
+LANE_PADDING_SHARE = 0.5
+LANE_PADDING_BYTES = 1024 * 1024 * 1024
+# Reading prompts side by side gains little, so padding is hardly worth it there.
+PROMPT_LANE_PADDING_BYTES = 128 * 1024 * 1024
 # Rotating and recurrent caches cannot rewind, so a reusable checkpoint is kept
 # before the final role header, which chat templates may rewrite on a follow-up.
 CHECKPOINT_TAIL_TOKENS = 64
@@ -54,19 +66,25 @@ SPEED_CHECK_TOKENS = 512
 class PrefillPacer:
     """Slice prompt evaluation so it cannot freeze replies already streaming.
 
-    Slices are sized from measured speed to fit a time budget, and streaming
-    replies are owed decode time in proportion to each slice.
+    Slices are sized from measured speed to fit a time budget, which the prompts read
+    side by side share. Streaming replies are owed decode time in proportion to each
+    slice. Short prompts go first: padding one to a long neighbor's slice would double
+    the work and make a quick question wait for a long document.
     """
 
     MAX_TOKENS = 2048
     MIN_TOKENS = 64
+    # Smaller readings say more about fixed costs than about reading speed.
+    MIN_SAMPLE = 256
+    # A prompt this many times smaller than a slice is short.
+    SHORT_FACTOR = 4
 
     def __init__(
         self,
         *,
         busy_seconds: Optional[float] = None,
         idle_seconds: float = 1.0,
-        decode_share: float = 0.5,
+        decode_share: float = 1 / 3,
     ) -> None:
         self.busy_seconds = (
             float(os.environ.get(PREFILL_SLICE_ENV, DEFAULT_PREFILL_SLICE_SECONDS))
@@ -78,18 +96,40 @@ class PrefillPacer:
         self._rate: Optional[float] = None
         self._owed = 0.0
 
-    def slice_tokens(self, *, streaming: bool) -> int:
+    def slice_tokens(self, *, streaming: bool, unread: Sequence[int] = ()) -> int:
+        """Tokens to read next from each prompt, given what each still has to read.
+
+        A prompt with nothing left is ready to answer. Zero means: let it start first.
+        """
+        reading = [tokens for tokens in unread if tokens]
+        size = self._fair_slice(streaming, max(1, len(reading)))
+        short = [tokens for tokens in reading if self._is_short(tokens, size)]
+        if len(short) == len(reading):
+            return size
+        if len(reading) < len(unread):
+            return 0
+        return max(short, default=size)
+
+    def decode_only(self, *, streaming: bool = True, unread: Sequence[int] = ()) -> bool:
+        if self._owed <= 0:
+            return False
+        size = self._fair_slice(streaming, max(1, len(unread)))
+        return not any(self._is_short(tokens, size) for tokens in unread)
+
+    def _fair_slice(self, streaming: bool, prompts: int) -> int:
         if self._rate is None:
-            return self.MAX_TOKENS // 4 if streaming else self.MAX_TOKENS
-        budget = self.busy_seconds if streaming else self.idle_seconds
-        tokens = int(self._rate * budget) // self.MIN_TOKENS * self.MIN_TOKENS
+            tokens = self.MAX_TOKENS // 4 if streaming else self.MAX_TOKENS
+        else:
+            budget = self.busy_seconds if streaming else self.idle_seconds
+            tokens = int(self._rate * budget)
+        tokens = tokens // prompts // self.MIN_TOKENS * self.MIN_TOKENS
         return max(self.MIN_TOKENS, min(self.MAX_TOKENS, tokens))
 
-    def decode_only(self) -> bool:
-        return self._owed > 0
+    def _is_short(self, tokens: int, size: int) -> bool:
+        return tokens <= max(self.MIN_TOKENS, size // self.SHORT_FACTOR)
 
     def record_prefill(self, tokens: int, seconds: float) -> None:
-        if tokens >= self.MIN_TOKENS and seconds > 0:
+        if tokens >= self.MIN_SAMPLE and seconds > 0:
             rate = tokens / seconds
             self._rate = rate if self._rate is None else 0.7 * self._rate + 0.3 * rate
         self._owed = seconds * self.decode_share / (1.0 - self.decode_share)
@@ -373,6 +413,7 @@ class MLXBatchBackend:
 
     def __init__(self, service: Any, *, max_batch: int) -> None:
         import mlx.core as mx
+        from mlx.utils import tree_flatten
         from mlx_lm import generate as _  # noqa: F401 - verifies the runtime
         import importlib
 
@@ -391,6 +432,11 @@ class MLXBatchBackend:
         fraction = float(os.environ.get(MEMORY_FRACTION_ENV, DEFAULT_MEMORY_FRACTION))
         limit = mx.device_info().get("max_recommended_working_set_size", 0)
         self._memory_limit = int(limit * fraction)
+        weights = sum(array.nbytes for _, array in tree_flatten(service.model.parameters()))
+        self._reply_policy = PaddingBudget(
+            min(int(weights * LANE_PADDING_SHARE), LANE_PADDING_BYTES)
+        )
+        self._prompt_policy = PaddingBudget(PROMPT_LANE_PADDING_BYTES)
         probe = self._cache_module.make_prompt_cache(service.model)
         for layer in probe:
             if not hasattr(layer, "merge"):
@@ -449,7 +495,7 @@ class MLXBatchBackend:
                 pass
             with self._mx.stream(self._stream):
                 return measure_round_seconds(
-                    model, self._batch._generation_batch, self._batch.next
+                    model, self._batch._generation_batch.only(), self._batch.next
                 )
         finally:
             self.remove([uid])
@@ -483,14 +529,17 @@ class MLXBatchBackend:
         return list(outputs.values())
 
     def _new_batch(self) -> Any:
-        batch = self._generate.BatchGenerator(
-            self.service.model,
+        model = self.service.model
+        lane = _aligned_generation_batch(self._generate)
+        batch = laned_generator(
+            self._generate,
+            model,
+            reply_policy=self._reply_policy,
+            prompt_policy=self._prompt_policy,
+            new_reply_lane=lambda: lane.empty(model, batch.sampler),
             completion_batch_size=self.max_batch,
-            prefill_batch_size=min(8, self.max_batch),
+            prefill_batch_size=min(PROMPT_ROWS, self.max_batch),
             stream=self._stream,
-        )
-        batch._generation_batch = _aligned_generation_batch(self._generate).empty(
-            self.service.model, batch.sampler
         )
         return batch
 
@@ -573,7 +622,7 @@ class MLXBatchBackend:
         ((uid, (request, _)),) = self._requests.items()
         try:
             with self._mx.stream(self._stream):
-                result = self._drafting.step(self._batch._generation_batch, request)
+                result = self._drafting.step(self._batch._generation_batch.only(), request)
         except Exception as exc:
             # This reply is lost, but later ones must not fail the same way.
             self._drafting = None
@@ -601,27 +650,43 @@ class MLXBatchBackend:
     def _paced_next(self) -> tuple[list[Any], list[Any]]:
         batch, pacer = self._batch, self._pacer
         # Requests that have produced a token are streaming; the rest are prompts.
-        streaming = len(self._reported)
-        prompts_pending = len(self._requests) > streaming
-        if streaming and prompts_pending and pacer.decode_only():
+        streaming = len(self._reported) > 0
+        unread = self._unread_prompts()
+        batch.prefill_batch_size = self._prompt_rows(unread)
+        unread = unread[: batch.prefill_batch_size]
+        if streaming and unread and pacer.decode_only(unread=unread):
             # A full batch makes the generator decode without touching prompts.
             batch.completion_batch_size = 0
         else:
             batch.completion_batch_size = self.max_batch
-        batch.prefill_step_size = pacer.slice_tokens(streaming=bool(streaming))
+        batch.prefill_step_size = pacer.slice_tokens(streaming=streaming, unread=unread)
         evaluated = batch._prompt_tokens_counter
         prefill_seconds = batch._prompt_time_counter
         started = time.perf_counter()
         result = batch.next()
         elapsed = time.perf_counter() - started
         prefill_seconds = batch._prompt_time_counter - prefill_seconds
-        if prefill_seconds > 0:
-            pacer.record_prefill(
-                batch._prompt_tokens_counter - evaluated, prefill_seconds
-            )
+        evaluated = batch._prompt_tokens_counter - evaluated
+        if evaluated > 0:
+            pacer.record_prefill(evaluated, prefill_seconds)
         else:
             pacer.record_decode(elapsed)
         return result
+
+    def _unread_prompts(self) -> list[int]:
+        """Tokens that each prompt still has to read before its last one."""
+        batch = self._batch
+        prompts = [entry[0] for entry in batch._currently_processing]
+        prompts += [entry[1] for entry in batch._unprocessed_sequences]
+        return [
+            0 if len(segments) == 1 and len(segments[0]) == 1 else len(segments[0])
+            for segments in prompts
+        ]
+
+    def _prompt_rows(self, unread: Sequence[int]) -> int:
+        if all(tokens <= SHORT_PROMPT_TOKENS for tokens in unread):
+            return self.max_batch
+        return min(PROMPT_ROWS, self.max_batch)
 
     def remove(self, uids: Sequence[int]) -> None:
         if self._drafting is not None:
@@ -780,7 +845,7 @@ class _BatchedService:
             generation_options=dict(generation_options or {}),
             prompt_cache=self._prompt_cache,
         )
-        detokenizer = None if on_text is None else self.tokenizer.detokenizer
+        detokenizer = None if on_text is None else new_detokenizer(self.tokenizer)
         generated: list[int] = []
         cached = 0
         started = time.perf_counter()
