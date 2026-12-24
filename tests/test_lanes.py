@@ -1,6 +1,14 @@
 import unittest
 
-from machboost.lanes import GenerationLanes, PaddingBudget, PromptLanes, StartedReplies
+from types import SimpleNamespace
+
+from machboost.lanes import (
+    GenerationLanes,
+    PaddingBudget,
+    PromptLanes,
+    StartedReplies,
+    laned_generator,
+)
 
 
 class Layer:
@@ -118,6 +126,19 @@ class PromptLanesTests(unittest.TestCase):
         self.assertEqual([len(row) for row in reading.tokens], [100, 5_000, 100])
         self.assertEqual(reading.extract_cache(2), 3)
 
+    def test_order_of_arrival_is_kept_for_prompts_that_arrive_together(self):
+        together = prompts((1, 100))
+        together.extend(prompts((2, 5_000)))
+        together.extend(prompts((3, 100)))
+        reading = prompts((0, 100))
+        reading.extend(together)
+        self.assertEqual(lanes_of(reading), [[0, 1, 3], [2]])
+        self.assertEqual(reading.uids, [0, 1, 2, 3])
+        reading.prompt([[0], [1], [2], [3]])
+        self.assertEqual(
+            [lane.read[-1] for lane in reading.lanes], [[[0], [1], [3]], [[2]]]
+        )
+
     def test_each_prompt_reads_its_own_tokens(self):
         reading = prompts((1, 100))
         reading.extend(prompts((2, 5_000)))
@@ -147,6 +168,84 @@ class PromptLanesTests(unittest.TestCase):
         reading.extend(prompts((2, 5_000)))
         reading.filter([1])
         self.assertEqual((reading.uids, lanes_of(reading)), ([2], [[2]]))
+
+
+class BatchGenerator:
+    """The parts of mlx-lm's generator that lanes build on."""
+
+    def __init__(self, model, prefill_step_size):
+        self.prefill_step_size = prefill_step_size
+        self._unprocessed_sequences = []
+        self._currently_processing = []
+
+    def _make_batch(self, count):
+        taken = [self._unprocessed_sequences.pop(0) for _ in range(count)]
+        self._currently_processing += [[[[0] * length], 0, length] for _, length in taken]
+        batch = Batch([(uid, 0) for uid, _ in taken])
+        batch.prefill_step_size = self.prefill_step_size
+        return batch
+
+    def next(self):
+        parts = []
+        for entry in self._currently_processing:
+            part = entry[0][0][: self.prefill_step_size]
+            entry[0][0] = entry[0][0][self.prefill_step_size :]
+            parts.append(part)
+        self._prompt_batch.prompt(parts)
+        return [], []
+
+
+class LanedGeneratorTests(unittest.TestCase):
+    def setUp(self):
+        self.now = 0.0
+        self.generator = laned_generator(
+            SimpleNamespace(BatchGenerator=BatchGenerator),
+            None,
+            reply_policy=BUDGET,
+            prompt_policy=BUDGET,
+            new_reply_lane=Batch,
+            shared_prompt_tokens=100,
+            clock=lambda: self.now,
+            prefill_step_size=0,
+        )
+
+    def add(self, *rows):
+        self.generator._unprocessed_sequences += rows
+
+    def test_prompts_that_no_longer_match_their_requests_stop_everything(self):
+        self.add((1, 11), (2, 501))
+        self.generator.admit()
+        self.generator._currently_processing.reverse()
+        with self.assertRaisesRegex(RuntimeError, "out of step"):
+            self.generator.admit()
+
+    def test_new_prompts_are_described_with_what_is_left(self):
+        self.add((1, 11), (2, 501))
+        self.generator.admit()
+        self.now = 2.0
+        self.assertEqual(self.generator.admit(), [(1, 10, 2.0), (2, 500, 2.0)])
+
+    def test_a_prompt_admitted_while_nothing_is_read_can_be_read_later(self):
+        self.add((1, 11))
+        self.generator.admit()
+        lane = self.generator._prompt_batch.lanes[0]
+        self.assertGreater(lane.prefill_step_size, 1_000_000)
+
+    def test_long_prompts_keep_to_themselves_and_short_ones_share(self):
+        self.add((1, 11), (2, 501), (3, 12), (4, 501))
+        self.generator.admit()
+        self.assertEqual(lanes_of(self.generator._prompt_batch), [[1, 3], [2], [4]])
+
+    def test_only_the_chosen_prompt_is_read_and_the_others_keep_their_place(self):
+        self.add((1, 501), (2, 601), (3, 701))
+        self.generator.admit()
+        self.generator.prefill_step_size = 50
+        self.generator.next_for([2])
+        left = {state.uid: state.unread for state in self.generator.admit()}
+        self.assertEqual(left, {1: 500, 2: 550, 3: 700})
+        self.generator.next_for([1])
+        left = {state.uid: state.unread for state in self.generator.admit()}
+        self.assertEqual(left, {1: 450, 2: 550, 3: 700})
 
 
 if __name__ == "__main__":
