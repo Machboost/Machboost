@@ -154,6 +154,48 @@ class BatchEngineTests(unittest.TestCase):
         self.assertEqual(backend.resets, 1)
         self.assertEqual(len(list(engine.stream(BatchRequest((0,), 5)))), 5)
 
+    def test_an_engine_that_cannot_recover_tells_everyone(self):
+        engine, backend = self.engine()
+
+        def reset():
+            raise RuntimeError("no memory left")
+
+        backend.reset = reset
+        backend.fail_next = True
+        with self.assertRaisesRegex(RuntimeError, "metal error"):
+            list(engine.stream(BatchRequest((0,), 5)))
+        engine._thread.join(5)
+        self.assertFalse(engine._thread.is_alive())
+        with self.assertRaisesRegex(RuntimeError, "closed"):
+            list(engine.stream(BatchRequest((0,), 5)))
+
+    def test_requests_waiting_behind_a_broken_engine_get_the_reason(self):
+        engine, backend = self.engine()
+        backend.gate.clear()
+        backend.fail_next = True
+
+        def reset():
+            raise RuntimeError("no memory left")
+
+        backend.reset = reset
+        errors = []
+
+        def ask():
+            try:
+                list(engine.stream(BatchRequest((0,), 5)))
+            except RuntimeError as error:
+                errors.append(str(error))
+
+        threads = [threading.Thread(target=ask) for _ in range(9)]
+        for thread in threads:
+            thread.start()
+        time.sleep(0.1)
+        backend.gate.set()
+        for thread in threads:
+            thread.join(5)
+        self.assertEqual(len(errors), 9)
+        self.assertTrue({"metal error"} < set(errors) <= {"metal error", "no memory left"})
+
     def test_a_rejected_request_does_not_affect_the_batch(self):
         engine, _ = self.engine()
         with self.assertRaisesRegex(ValueError, "bad prompt"):
