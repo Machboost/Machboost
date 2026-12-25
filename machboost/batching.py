@@ -28,6 +28,7 @@ from machboost.drafting import (
     measure_round_seconds,
 )
 from machboost.lanes import PaddingBudget, PromptState, laned_generator
+from machboost.prompt_end import single_pass_end
 
 
 DEFAULT_MAX_BATCH = 32
@@ -36,6 +37,15 @@ MAX_BATCH_ENV = "MACHBOOST_MAX_BATCH"
 MEMORY_FRACTION_ENV = "MACHBOOST_BATCH_MEMORY_FRACTION"
 DEFAULT_MEMORY_FRACTION = 0.85
 CANCEL_POLL_SECONDS = 0.1
+# With nothing running, how long the engine waits for requests that are being prepared, so
+# that those which arrive together are read together.
+GATHER_SECONDS = 0.02
+# How long a request counts as on its way after it reached the server. One that takes
+# longer to prepare must not hold others back.
+ARRIVAL_WINDOW_SECONDS = 0.05
+# How long the engine keeps its unused buffers once it has nothing to do. Getting new ones
+# makes the next request slower.
+POOL_KEEP_SECONDS = 30.0
 PREFILL_SLICE_ENV = "MACHBOOST_PREFILL_SLICE_SECONDS"
 DEFAULT_PREFILL_SLICE_SECONDS = 0.25
 # Finished conversations kept so that their next turn starts at once: how many, and the
@@ -177,6 +187,50 @@ class PrefillPacer:
         self._owed = max(0.0, self._owed - seconds)
 
 
+class ArrivalBoard(Protocol):
+    """Knows which request threads are about to hand a request to an engine."""
+
+    def announce(self) -> None:
+        """Say that this thread has received a request."""
+
+    def withdraw(self) -> None:
+        """Say that this thread has handed its request in, or will not."""
+
+    def expected(self) -> bool:
+        """Whether any request is on its way."""
+
+
+class RecentArrivals:
+    """Count a thread as on its way for a short time after it announced itself."""
+
+    def __init__(
+        self,
+        window_seconds: float = ARRIVAL_WINDOW_SECONDS,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._window = window_seconds
+        self._clock = clock
+        self._since: dict[int, float] = {}
+        self._lock = threading.Lock()
+
+    def announce(self) -> None:
+        with self._lock:
+            self._since[threading.get_ident()] = self._clock()
+
+    def withdraw(self) -> None:
+        with self._lock:
+            self._since.pop(threading.get_ident(), None)
+
+    def expected(self) -> bool:
+        with self._lock:
+            earliest = self._clock() - self._window
+            return any(since >= earliest for since in self._since.values())
+
+
+# Shared by the server's request threads and every engine in the process.
+ARRIVALS: ArrivalBoard = RecentArrivals()
+
+
 class BatchCancelled(RuntimeError):
     """The request was cancelled before it completed."""
 
@@ -243,6 +297,8 @@ class BatchBackend(Protocol):
 
     def idle(self) -> None: ...
 
+    def trim(self) -> None: ...
+
     def close(self) -> None: ...
 
 
@@ -256,8 +312,15 @@ class _Submission:
 class BatchEngine:
     """Run a backend's decode loop on a dedicated thread."""
 
-    def __init__(self, *, max_batch: int, name: str = "machboost-batch") -> None:
+    def __init__(
+        self,
+        *,
+        max_batch: int,
+        name: str = "machboost-batch",
+        arrivals: ArrivalBoard = ARRIVALS,
+    ) -> None:
         self.max_batch = validate_max_batch(max_batch)
+        self._arrivals = arrivals
         self.backend: Optional[BatchBackend] = None
         self.disabled_reason: Optional[str] = None
         self._inbox: queue.SimpleQueue[Any] = queue.SimpleQueue()
@@ -309,6 +372,7 @@ class BatchEngine:
     ) -> Iterable[BatchToken]:
         submission = _Submission(request)
         self._post(submission)
+        self._arrivals.withdraw()
         finished = False
         try:
             while True:
@@ -361,11 +425,13 @@ class BatchEngine:
 
     def _loop(self) -> None:
         while True:
-            busy = bool(self._active or self._waiting)
-            if not busy and self._worked:
+            if self._worked and not (self._active or self._waiting):
                 self._worked = False
                 self._guard(lambda backend: backend.idle())
-            if not self._drain(block=not busy):
+                if not self._rest():
+                    break
+            busy = bool(self._active or self._waiting)
+            if not self._drain(block=not busy) or not self._gather():
                 break
             self._drop_cancelled()
             self._admit()
@@ -387,16 +453,50 @@ class BatchEngine:
             except queue.Empty:
                 return True
             block = False
-            if item is None:
+            if not self._take(item):
                 return False
-            if isinstance(item, _Submission):
-                self._waiting.append(item)
-                continue
-            future, function, args, kwargs = item
+
+    def _take(self, item: Any) -> bool:
+        """Accept one item from the inbox. False means the engine was closed."""
+        if item is None:
+            return False
+        if isinstance(item, _Submission):
+            self._waiting.append(item)
+            return True
+        future, function, args, kwargs = item
+        try:
+            future.set_result(function(*args, **kwargs))
+        except BaseException as exc:
+            future.set_exception(exc)
+        return True
+
+    def _rest(self) -> bool:
+        """With nothing to do, wait for work, and give buffers back if none comes."""
+        try:
+            item = self._inbox.get(timeout=POOL_KEEP_SECONDS)
+        except queue.Empty:
+            self._guard(lambda backend: backend.trim())
+            return True
+        return self._take(item)
+
+    def _gather(self) -> bool:
+        """With no reply running, wait a moment for requests that are on their way.
+
+        Reading their prompts in one go starts all of them sooner than reading the
+        first one alone while the others queue behind it.
+        """
+        deadline = time.monotonic() + GATHER_SECONDS
+        while not self._active and self._waiting and self._arrivals.expected():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
             try:
-                future.set_result(function(*args, **kwargs))
-            except BaseException as exc:
-                future.set_exception(exc)
+                item = self._inbox.get(timeout=remaining)
+            except queue.Empty:
+                break
+            if not self._take(item):
+                return False
+        return True
 
     def _drop_cancelled(self) -> None:
         if any(item.cancelled.is_set() for item in self._waiting):
@@ -493,7 +593,7 @@ class MLXBatchBackend:
         self._pacer = PrefillPacer()
         self._reported: set[int] = set()
         self._checkpoints: set[int] = set()
-        self._finished: list[tuple[BatchRequest, Sequence[int], FinishedRow]] = []
+        self._finished: list[tuple[BatchRequest, Sequence[int], Any]] = []
         fraction = float(os.environ.get(MEMORY_FRACTION_ENV, DEFAULT_MEMORY_FRACTION))
         limit = mx.device_info().get("max_recommended_working_set_size", 0)
         self._memory_limit = int(limit * fraction)
@@ -512,8 +612,11 @@ class MLXBatchBackend:
         self._drafting: Optional[SoloDrafting] = None
         # Why guessing is off: words for people, and the error behind them.
         self._drafting_off: Optional[tuple[str, Optional[str]]] = None
+        # Whether replies start in the pass that reads the end of their prompts.
+        self._single_pass = False
         self._batch = self._new_batch()
         self._self_check()
+        self._check_single_pass()
 
     @staticmethod
     def _reply_padding(model: Any) -> int:
@@ -536,6 +639,24 @@ class MLXBatchBackend:
                     raise ValueError("batched output differs from single-request output")
                 if token != other:
                     break
+
+    def _check_single_pass(self) -> None:
+        """Start replies with their prompts' last pass, if that gives the same replies."""
+        prompts = [self._check_prompt(text) for text in SELF_CHECK_QUESTIONS]
+        try:
+            expected = self._run_check(prompts)
+            self._batch.single_pass = True
+            actual = self._run_check(prompts)
+            for one, other in zip(expected, actual):
+                for (token, probabilities), (same, others) in zip(one, other, strict=True):
+                    drift = float(self._mx.abs(probabilities - others).sum()) / 2
+                    if token != same or not drift <= SELF_CHECK_MAX_DRIFT:
+                        raise ValueError("the first token differs")
+        except Exception:
+            # Only a shortcut: the model keeps starting replies the usual way.
+            self.reset()
+            return
+        self._single_pass = True
 
     def enable_drafting(self, load: Callable[[], DraftModel]) -> bool:
         """Guess tokens for single requests, if that is measurably faster here."""
@@ -610,12 +731,14 @@ class MLXBatchBackend:
             model,
             reply_policy=self._reply_policy,
             prompt_policy=self._prompt_policy,
-            new_reply_lane=lambda: lane.empty(model, batch.sampler),
+            reply_lane_type=lane,
+            prompt_end=single_pass_end(self._generate, model),
             completion_batch_size=self.max_batch,
             prefill_batch_size=self.max_batch,
             shared_prompt_tokens=SHARED_PROMPT_TOKENS,
             stream=self._stream,
         )
+        batch.single_pass = self._single_pass
         return batch
 
     def insert(self, request: BatchRequest) -> int:
@@ -703,10 +826,15 @@ class MLXBatchBackend:
     def _file_finished(self) -> None:
         """Keep finished conversations, once their last words are on the way."""
         finished, self._finished = self._finished, []
-        for request, tokens, row in finished:
-            if self._store(request.prompt_cache) is not None:
-                with self._mx.stream(self._stream):
-                    self._keep(request, tokens, row.extract())
+        kept = [entry for entry in finished if self._store(entry[0].prompt_cache) is not None]
+        if not kept:
+            return
+        with self._mx.stream(self._stream):
+            caches = FinishedRow.extract_all([row for _, _, row in kept])
+            # One wait for all of them. Left lazy, each would keep its whole batch in memory.
+            self._mx.eval([layer.state for cache in caches for layer in cache])
+        for (request, tokens, _), cache in zip(kept, caches):
+            self._store(request.prompt_cache).insert_cache(self._key(request), list(tokens), cache)
 
     def _drafted_step(self) -> Optional[list[tuple[int, BatchToken]]]:
         # Only a reply that is already streaming, with nobody else to serve.
@@ -796,8 +924,10 @@ class MLXBatchBackend:
         self._batch = self._new_batch()
 
     def idle(self) -> None:
-        """Return buffers freed by finished requests to the system."""
         self._file_finished()
+
+    def trim(self) -> None:
+        """Return buffers freed by finished requests to the system."""
         self._mx.clear_cache()
 
     def close(self) -> None:
@@ -914,16 +1044,27 @@ class FinishedRow:
         self._plain_layer = plain_layer
 
     def extract(self) -> list[Any]:
-        """Cut the row out of every layer.
+        return self.extract_all([self])[0]
 
-        A plain layer looks up the row's padding as a single number, and waits for the
-        GPU to get it. Fetching the numbers of all of them turns that into one wait.
+    @staticmethod
+    def extract_all(rows: Sequence["FinishedRow"]) -> list[list[Any]]:
+        """Cut each row out of every layer, without waiting for the GPU row by row.
+
+        A plain layer looks up a row's padding as a single number, and waits for the GPU
+        to get it. Fetching the numbers of all layers and rows turns that into one wait.
+        The memory that is cut out is not computed here.
         """
-        padded = [layer for layer in self._layers if type(layer) is self._plain_layer]
-        self._evaluate([layer.left_padding for layer in padded])
+        padded = [
+            layer
+            for row in rows
+            for layer in row._layers
+            if type(layer) is row._plain_layer
+        ]
+        if padded:
+            rows[0]._evaluate([layer.left_padding for layer in padded])
         for layer in padded:
             layer.left_padding = _HostNumbers(layer.left_padding.tolist())
-        return [layer.extract(self._index) for layer in self._layers]
+        return [[layer.extract(row._index) for layer in row._layers] for row in rows]
 
 
 class _HostNumbers:
