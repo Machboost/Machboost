@@ -100,6 +100,8 @@ ROUND_LIMIT_REQUEST = (
     "done, what was verified, and what remains, so the user can decide how to continue."
 )
 DEFAULT_CHAT_SYSTEM = "Answer directly and concisely. Do not reveal hidden reasoning."
+# A server that is already running answers at once. A longer wait is worth showing.
+SLOW_SERVER_START_SECONDS = 1.0
 CHAT_HELP = """Commands:
   /? or /help       show this help
   /status           show model, host, route, and active context
@@ -1859,6 +1861,21 @@ def print_connection_routes(status: dict, *, stream=None) -> None:
         )
 
 
+def startup_state(
+    *, server_wait: float, model_load: float, warmup: float, optimizing: bool
+) -> str:
+    """Where the time before the first prompt went, for the header of a chat."""
+    parts = []
+    if server_wait >= SLOW_SERVER_START_SECONDS:
+        parts.append(f"server {server_wait:.2f}s")
+    parts.append(f"load {model_load:.2f}s" if model_load > 0 else "resident")
+    if warmup > 0:
+        parts.append(f"compile {warmup:.2f}s")
+    elif optimizing:
+        parts.append("optimizing in background")
+    return " | ".join(parts)
+
+
 def connect_resident(
     args: argparse.Namespace,
     *,
@@ -2123,6 +2140,7 @@ def _run_chat_session(
         print(f"machboost server error: {exc}", file=error_stream)
         return 2
 
+    server_wait = time.perf_counter() - session_started
     print(f"loading {args.model}...", file=error_stream, flush=True)
     try:
         warmup_mode = getattr(args, "warmup", "background")
@@ -2164,11 +2182,12 @@ def _run_chat_session(
         if instruction_files:
             print(f"project instructions: {', '.join(instruction_files)}", file=error_stream)
     show_stats = bool(args.show_stats)
-    state = f"load {model_load:.2f}s" if model_load > 0 else "resident"
-    if warmup_duration > 0:
-        state += f" | compile {warmup_duration:.2f}s"
-    elif preload.get("warmup_scheduled") or instance.get("warming"):
-        state += " | optimizing in background"
+    state = startup_state(
+        server_wait=server_wait,
+        model_load=model_load,
+        warmup=warmup_duration,
+        optimizing=bool(preload.get("warmup_scheduled") or instance.get("warming")),
+    )
     route_name = str(getattr(args, "route", "local_only"))
     route_display = route_name + f" | think {args.think or 'off'}"
     if coding is not None:
