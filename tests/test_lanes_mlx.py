@@ -100,6 +100,7 @@ class FinishedRowTests(unittest.TestCase):
         expected = layer.extract(1)
         mx.eval(expected.state)
         row = FinishedRow([layer], 1, mx=mx, plain_layer=BatchKVCache, row_layer=KVCache)
+        FinishedRow.send([row])
         # The batch keeps the row, writes the next token, and seats a newcomer there.
         layer.update_and_fetch(mx.ones((3, 1, 1, 1)), mx.ones((3, 1, 1, 1)))
         layer.keys[1:2] = mx.full(layer.keys[1:2].shape, 7.0)
