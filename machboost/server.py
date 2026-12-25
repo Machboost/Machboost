@@ -96,6 +96,7 @@ from .protocols import (
     select_anthropic_tools,
 )
 from .batching import (
+    ARRIVALS,
     BatchCancelled,
     BatchedAccelerator,
     PromptCacheSettings,
@@ -185,6 +186,16 @@ DEFAULT_MAX_QUEUE = 64
 DEFAULT_QUEUE_TIMEOUT = 300.0
 MAX_REPLICAS = 8
 MAX_REQUEST_ID_LENGTH = 128
+TEXT_GENERATION_PATHS = frozenset(
+    {
+        "/api/chat",
+        "/api/generate",
+        "/v1/chat/completions",
+        "/v1/completions",
+        "/v1/messages",
+        "/v1/responses",
+    }
+)
 TEAM_INFERENCE_PATHS = {
     "/api/chat",
     "/api/generate",
@@ -3237,6 +3248,17 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
             self.send_error_json(404, f"unknown endpoint: {path}")
 
     def do_POST(self) -> None:
+        if urlparse(self.path).path not in TEXT_GENERATION_PATHS:
+            self._handle_post()
+            return
+        # Engines wait a moment for requests that arrive together with this one.
+        ARRIVALS.announce()
+        try:
+            self._handle_post()
+        finally:
+            ARRIVALS.withdraw()
+
+    def _handle_post(self) -> None:
         path = urlparse(self.path).path
         if not self.authorize():
             return
