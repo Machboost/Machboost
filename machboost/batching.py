@@ -1032,8 +1032,8 @@ class FinishedRow:
     """One finished request, cut out of the memory of its batch.
 
     The batch goes on writing into that memory, in place as long as nothing else holds
-    on to it. So the row is asked for at once, and what extract() still needs from the
-    GPU is on its way by then.
+    on to it. So the rows that ended in a step are asked for with one call to send(),
+    and what extract() still needs from the GPU is on its way by then.
     """
 
     def __init__(
@@ -1058,9 +1058,13 @@ class FinishedRow:
             else _OtherRow(copy.copy(layer), index)
             for layer in layers
         ]
-        plain = [list(part) for part in self._parts if isinstance(part, _PlainRow)]
+
+    @staticmethod
+    def send(rows: Sequence["FinishedRow"]) -> None:
+        """Start cutting the rows out. Handing work to the GPU costs per call, not per row."""
+        plain = [list(part) for row in rows for part in row._parts if isinstance(part, _PlainRow)]
         if plain:
-            mx.async_eval(plain)
+            rows[0]._mx.async_eval(plain)
 
     def extract(self) -> list[Any]:
         return self.extract_all([self])[0]
@@ -1107,9 +1111,17 @@ def _aligned_generation_batch(generate: Any) -> Any:
         def next(self) -> list[Any]:
             self._finishing = True
             try:
-                return super().next()
+                responses = super().next()
             finally:
                 self._finishing = False
+            FinishedRow.send(
+                [
+                    response.prompt_cache
+                    for response in responses
+                    if isinstance(response.prompt_cache, FinishedRow)
+                ]
+            )
+            return responses
 
         def extract_cache(self, index: int) -> Any:
             if getattr(self, "_finishing", False):
