@@ -1772,6 +1772,26 @@ class CLITests(unittest.TestCase):
         )
 
 
+class StartupStateTests(unittest.TestCase):
+    """The chat header says where the wait before the first prompt went."""
+
+    def state(self, **changes):
+        times = {"server_wait": 0.1, "model_load": 5.93, "warmup": 0.0, "optimizing": False}
+        return cli.startup_state(**{**times, **changes})
+
+    def test_a_server_that_was_running_is_not_mentioned(self):
+        self.assertEqual(self.state(), "load 5.93s")
+
+    def test_a_slow_server_start_is_shown_first(self):
+        self.assertEqual(
+            self.state(server_wait=10.3, optimizing=True),
+            "server 10.30s | load 5.93s | optimizing in background",
+        )
+
+    def test_a_model_that_was_loaded_is_resident(self):
+        self.assertEqual(self.state(model_load=0.0, warmup=1.2), "resident | compile 1.20s")
+
+
 class FakePullStatus:
     status = "success"
     total = 0
