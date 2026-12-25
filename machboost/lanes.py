@@ -27,6 +27,11 @@ from machboost.prompt_end import PromptEnd
 
 # How often long runs of steps give unused buffers back, as mlx-lm does.
 POOL_TRIM_STEPS = 512
+# How many steps a lane computes the rows of ended replies, waiting for newcomers.
+VACANCY_STEPS = 16
+# Rows that are taken over never shorten a lane, so the room in front of its longest
+# reply grows with every step. At this many tokens the lane is cut back to its replies.
+SLACK_TOKENS = 256
 
 # mlx-lm describes a prompt being read as [parts, tokens read, tokens in all]. Lanes add
 # whose prompt it is, to check that both lists still agree.
@@ -62,6 +67,125 @@ class PaddingBudget:
         return int(size) if size <= self.max_bytes else None
 
 
+class RowSlots(Protocol):
+    """Moves replies in and out of the rows of a batch without copying the other rows."""
+
+    def keeps(self, batch: Any) -> bool:
+        """Whether the rows of ended replies can stay in this batch."""
+
+    def vacate(self, batch: Any, rows: Sequence[int]) -> None:
+        """Leave the rows in place, with nothing more to say."""
+
+    def fits(self, batch: Any, newcomer: Any) -> bool:
+        """Whether the newcomer's replies can take over rows of the batch."""
+
+    def seat(self, batch: Any, rows: Sequence[int], newcomer: Any) -> None:
+        """Put the newcomer's replies into these rows."""
+
+    def slack(self, batch: Any, rows: Sequence[int]) -> int:
+        """Tokens of room in front of the longest of these rows, which no reply uses."""
+
+
+class SlottedLane:
+    """A lane that keeps the rows of ended replies for the newcomers after them.
+
+    Dropping a row from mlx-lm's batch copies the memory of every other reply, and so
+    does adding one. A reply that takes over a row copies only its own memory. Until
+    then the row is computed for nothing, so it is kept for a few steps only, and not
+    at all when most of the lane has ended.
+
+    While ``keep_ended_rows`` is set on the batch, the batch must leave ended rows alone.
+    """
+
+    def __init__(
+        self,
+        batch: Any,
+        slots: RowSlots,
+        patience: int = VACANCY_STEPS,
+        max_slack: int = SLACK_TOKENS,
+    ) -> None:
+        batch.keep_ended_rows = True
+        self._batch = batch
+        self._slots = slots
+        self._patience = patience
+        self._max_slack = max_slack
+        self._vacant: list[int] = []
+        self._waited = 0
+
+    def __len__(self) -> int:
+        return len(self._batch) - len(self._vacant)
+
+    @property
+    def uids(self) -> list[int]:
+        return [self._batch.uids[row] for row in self._rows()]
+
+    @property
+    def tokens(self) -> list[list[int]]:
+        return [self._batch.tokens[row] for row in self._rows()]
+
+    @property
+    def prompt_cache(self) -> list[Any]:
+        return self._batch.prompt_cache
+
+    def next(self) -> list[Any]:
+        rows = self._rows()
+        responses = self._batch.next()
+        ended = [row for row in rows if responses[row].finish_reason is not None]
+        if ended:
+            self._leave(ended)
+        elif self._vacant:
+            self._waited += 1
+            if self._waited >= self._patience:
+                self.settled()
+        staying = self._rows()
+        if staying and self._slots.slack(self._batch, staying) >= self._max_slack:
+            self._close_ranks()
+        return [responses[row] for row in rows]
+
+    def extend(self, newcomer: Any) -> None:
+        rows = self._vacant[: len(newcomer)]
+        if len(rows) == len(newcomer) and self._slots.fits(self._batch, newcomer):
+            self._slots.seat(self._batch, rows, newcomer)
+            self._vacant = self._vacant[len(rows) :]
+            if not self._vacant:
+                self._waited = 0
+        else:
+            self.settled().extend(newcomer)
+
+    def filter(self, keep: Sequence[int]) -> None:
+        rows = self._rows()
+        staying = {rows[index] for index in keep}
+        self._leave([row for row in rows if row not in staying])
+
+    def extract_cache(self, index: int) -> Any:
+        return self._batch.extract_cache(self._rows()[index])
+
+    def settled(self) -> Any:
+        """Close ranks, and return the batch with only the replies that are running."""
+        if self._vacant:
+            self._close_ranks()
+        return self._batch
+
+    def _close_ranks(self) -> None:
+        self._batch.filter(self._rows())
+        self._vacant = []
+        self._waited = 0
+
+    def _rows(self) -> list[int]:
+        vacant = set(self._vacant)
+        return [row for row in range(len(self._batch)) if row not in vacant]
+
+    def _leave(self, rows: Sequence[int]) -> None:
+        vacant = sorted({*self._vacant, *rows})
+        staying = len(self._batch) - len(vacant)
+        worth_keeping = 0 < len(vacant) <= staying and self._slots.keeps(self._batch)
+        if worth_keeping:
+            self._slots.vacate(self._batch, rows)
+        self._vacant = vacant
+        if not worth_keeping:
+            self.settled()
+
+
 class GenerationLanes:
     """Replies being written. Stands in for mlx-lm's GenerationBatch."""
 
@@ -88,7 +212,7 @@ class GenerationLanes:
     def only(self) -> Any:
         """The one lane in use, for work that serves a single request."""
         (lane,) = self.lanes
-        return lane
+        return lane.settled()
 
     def next(self) -> list[Any]:
         responses = [response for lane in self.lanes for response in lane.next()]
@@ -97,11 +221,24 @@ class GenerationLanes:
 
     def extend(self, started: "StartedReplies") -> None:
         for batch in started.batches:
-            lane = _best_lane(self._policy, self.lanes, batch)
+            lane = self._fullest_lane(batch)
             if lane is None:
                 lane = self._new_lane()
                 self.lanes.append(lane)
             lane.extend(batch)
+
+    def _fullest_lane(self, newcomer: Any) -> Optional[Any]:
+        """The lane with the most replies that can afford the newcomer.
+
+        Every lane costs a pass over the model at each step, so newcomers do not keep
+        a small lane alive: it empties as its replies end.
+        """
+        allowed = [
+            (len(lane), -cost, index)
+            for index, lane in enumerate(self.lanes)
+            if (cost := self._policy.cost(lane, newcomer)) is not None
+        ]
+        return self.lanes[max(allowed)[2]] if allowed else None
 
     def filter(self, keep: Sequence[int]) -> None:
         for lane, rows in _rows_by_lane(self.lanes, keep):
@@ -262,6 +399,7 @@ def laned_generator(
     reply_lane_type: type,
     shared_prompt_tokens: int,
     prompt_end: Optional[PromptEnd] = None,
+    row_slots: Optional[RowSlots] = None,
     clock: Callable[[], float] = time.monotonic,
     **options: Any,
 ) -> Any:
@@ -421,9 +559,11 @@ def laned_generator(
     generator = LanedBatchGenerator(model, **options)
     generator._arrivals = {}
     generator.single_pass = False
-    generator._generation_batch = GenerationLanes(
-        reply_policy, lambda: reply_lane_type.empty(model, generator.sampler)
-    )
+    def new_lane() -> Any:
+        lane = reply_lane_type.empty(model, generator.sampler)
+        return lane if row_slots is None else SlottedLane(lane, row_slots)
+
+    generator._generation_batch = GenerationLanes(reply_policy, new_lane)
     generator._prompt_batch = PromptLanes(prompt_policy)
     return generator
 
@@ -481,4 +621,20 @@ def _bytes_per_token(batch: Any) -> float:
     longest = max((len(tokens) for tokens in batch.tokens), default=0)
     if not longest:
         return 0.0
-    return sum(layer.nbytes for layer in batch.prompt_cache) / (longest * len(batch.tokens))
+    tokens = longest * len(batch.tokens)
+    return sum(_token_bytes(layer, tokens) for layer in batch.prompt_cache)
+
+
+def _token_bytes(layer: Any, tokens: int) -> float:
+    """Bytes that one token of one reply takes in a layer.
+
+    A layer's own count includes the room it keeps for tokens to come and the rows of
+    ended replies, so the blocks it holds are measured by their shape where they have
+    one: rows, heads, tokens, size.
+    """
+    # Empty batch memory fails to describe itself.
+    held = [part for part in getattr(layer, "state", ()) if hasattr(part, "nbytes")]
+    blocks = [part for part in held if getattr(part, "ndim", 0) == 4 and part.size]
+    if blocks:
+        return sum(part.nbytes / (part.shape[0] * part.shape[2]) for part in blocks)
+    return (sum(part.nbytes for part in held) if held else layer.nbytes) / tokens
