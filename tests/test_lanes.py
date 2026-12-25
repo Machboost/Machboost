@@ -171,8 +171,16 @@ class PromptLanesTests(unittest.TestCase):
         self.assertEqual((reading.uids, lanes_of(reading)), ([2], [[2]]))
 
 
+class ReplyBatch(Batch):
+    @classmethod
+    def empty(cls, model, sampler):
+        return cls()
+
+
 class BatchGenerator:
     """The parts of mlx-lm's generator that lanes build on."""
+
+    sampler = None
 
     def __init__(self, model, prefill_step_size):
         self.prefill_step_size = prefill_step_size
@@ -205,7 +213,7 @@ class LanedGeneratorTests(unittest.TestCase):
             None,
             reply_policy=BUDGET,
             prompt_policy=BUDGET,
-            new_reply_lane=Batch,
+            reply_lane_type=ReplyBatch,
             shared_prompt_tokens=100,
             clock=lambda: self.now,
             prefill_step_size=0,
