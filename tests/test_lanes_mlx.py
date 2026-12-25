@@ -144,6 +144,18 @@ class MixedLengthTests(unittest.TestCase):
         self.assertEqual(self.ask_together(self.requests), alone)
         stopper.join()
 
+    def test_the_quick_start_changes_no_reply(self):
+        backend = self.engine.backend
+        self.assertTrue(backend._single_pass, "the model should pass the start-up check")
+        quick = self.ask_together(self.requests)
+
+        def start_the_usual_way():
+            backend._single_pass = False
+            backend.reset()
+
+        self.engine.call(start_the_usual_way)
+        self.assertEqual(self.ask_together(self.requests), quick)
+
     def test_they_really_share_the_engine(self):
         self.ask_together(self.requests)
         self.assertGreater(self.engine.snapshot()["peak_batch"], 8)
