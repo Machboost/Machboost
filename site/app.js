@@ -62,13 +62,14 @@ function initializeCopyButtons() {
     button.addEventListener("click", async () => {
       try {
         await navigator.clipboard.writeText(button.dataset.copy);
-        button.textContent = "Copied";
+        button.classList.add("is-copied");
         announce.textContent = "Copied to the clipboard.";
+        setTimeout(() => button.classList.remove("is-copied"), COPIED_MS);
       } catch {
-        button.textContent = "Select it";
-        announce.textContent = "Could not copy. Select the text to copy it yourself.";
+        // The command is selected instead, ready for the keyboard.
+        getSelection().selectAllChildren(button.previousElementSibling);
+        announce.textContent = "Could not copy. The command is selected, so you can copy it yourself.";
       }
-      setTimeout(() => (button.textContent = "Copy"), COPIED_MS);
     });
   });
 }
