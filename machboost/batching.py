@@ -319,9 +319,11 @@ class BatchEngine:
         max_batch: int,
         name: str = "machboost-batch",
         arrivals: ArrivalBoard = ARRIVALS,
+        gather_seconds: float = GATHER_SECONDS,
     ) -> None:
         self.max_batch = validate_max_batch(max_batch)
         self._arrivals = arrivals
+        self._gather_seconds = gather_seconds
         self.backend: Optional[BatchBackend] = None
         self.disabled_reason: Optional[str] = None
         self._inbox: queue.SimpleQueue[Any] = queue.SimpleQueue()
@@ -486,7 +488,7 @@ class BatchEngine:
         Reading their prompts in one go starts all of them sooner than reading the
         first one alone while the others queue behind it.
         """
-        deadline = time.monotonic() + GATHER_SECONDS
+        deadline = time.monotonic() + self._gather_seconds
         while not self._active and self._waiting and self._arrivals.expected():
             remaining = deadline - time.monotonic()
             if remaining <= 0:
