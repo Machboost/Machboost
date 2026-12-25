@@ -27,8 +27,9 @@ from machboost.drafting import (
     SoloDrafting,
     measure_round_seconds,
 )
-from machboost.lanes import PaddingBudget, PromptState, laned_generator
+from machboost.lanes import PaddingBudget, PromptState, RowSlots, laned_generator
 from machboost.prompt_end import single_pass_end
+from machboost.row_slots import MLXRowSlots
 
 
 DEFAULT_MAX_BATCH = 32
@@ -614,6 +615,7 @@ class MLXBatchBackend:
         self._drafting_off: Optional[tuple[str, Optional[str]]] = None
         # Whether replies start in the pass that reads the end of their prompts.
         self._single_pass = False
+        self._row_slots: RowSlots = MLXRowSlots(self._generate)
         self._batch = self._new_batch()
         self._self_check()
         self._check_single_pass()
@@ -733,6 +735,7 @@ class MLXBatchBackend:
             prompt_policy=self._prompt_policy,
             reply_lane_type=lane,
             prompt_end=single_pass_end(self._generate, model),
+            row_slots=self._row_slots,
             completion_batch_size=self.max_batch,
             prefill_batch_size=self.max_batch,
             shared_prompt_tokens=SHARED_PROMPT_TOKENS,
@@ -1026,64 +1029,81 @@ class MLXBatchBackend:
 
 
 class FinishedRow:
-    """One finished request in a batch's memory, cut out when there is time for it."""
+    """One finished request, cut out of the memory of its batch.
+
+    The batch goes on writing into that memory, in place as long as nothing else holds
+    on to it. So the row is asked for at once, and what extract() still needs from the
+    GPU is on its way by then.
+    """
 
     def __init__(
         self,
         layers: Sequence[Any],
         index: int,
         *,
-        evaluate: Callable[[Sequence[Any]], None],
+        mx: Any,
         plain_layer: type,
+        row_layer: type,
     ) -> None:
-        # Shallow copies: the batch replaces its arrays when it drops a finished row, so
-        # these keep the ones that still hold it.
-        self._layers = [copy.copy(layer) for layer in layers]
-        self._index = index
-        self._evaluate = evaluate
-        self._plain_layer = plain_layer
+        self._mx = mx
+        self._row_layer = row_layer
+        self._parts = [
+            _PlainRow(
+                layer.keys[index : index + 1, :, : layer._idx],
+                layer.values[index : index + 1, :, : layer._idx],
+                layer.left_padding[index],
+            )
+            if type(layer) is plain_layer and layer.keys is not None
+            # Other kinds of memory are replaced, not written into, as the batch goes on.
+            else _OtherRow(copy.copy(layer), index)
+            for layer in layers
+        ]
+        plain = [list(part) for part in self._parts if isinstance(part, _PlainRow)]
+        if plain:
+            mx.async_eval(plain)
 
     def extract(self) -> list[Any]:
         return self.extract_all([self])[0]
 
     @staticmethod
     def extract_all(rows: Sequence["FinishedRow"]) -> list[list[Any]]:
-        """Cut each row out of every layer, without waiting for the GPU row by row.
+        """Each row as memory of its own, as mlx-lm cuts it out.
 
-        A plain layer looks up a row's padding as a single number, and waits for the GPU
-        to get it. Fetching the numbers of all layers and rows turns that into one wait.
-        The memory that is cut out is not computed here.
+        Where a row begins in its block is a number on the GPU. Fetching the numbers of
+        all layers and rows is one wait. The memory itself is not computed here.
         """
-        padded = [
-            layer
-            for row in rows
-            for layer in row._layers
-            if type(layer) is row._plain_layer
-        ]
-        if padded:
-            rows[0]._evaluate([layer.left_padding for layer in padded])
-        for layer in padded:
-            layer.left_padding = _HostNumbers(layer.left_padding.tolist())
-        return [[layer.extract(row._index) for layer in row._layers] for row in rows]
+        plain = [part for row in rows for part in row._parts if isinstance(part, _PlainRow)]
+        if plain:
+            rows[0]._mx.eval([part.padding for part in plain])
+        return [[row._layer(part) for part in row._parts] for row in rows]
+
+    def _layer(self, part: Any) -> Any:
+        if isinstance(part, _OtherRow):
+            return part.layer.extract(part.index)
+        padding = part.padding.item()
+        layer = self._row_layer()
+        layer.keys = self._mx.contiguous(part.keys[..., padding:, :])
+        layer.values = self._mx.contiguous(part.values[..., padding:, :])
+        layer.offset = layer.keys.shape[2]
+        return layer
 
 
-class _HostNumbers:
-    """Numbers already in the program's memory, read the way MLX arrays are."""
-
-    def __init__(self, values: Sequence[int]) -> None:
-        self._values = values
-
-    def __getitem__(self, index: int) -> "_HostNumber":
-        return _HostNumber(self._values[index])
+class _PlainRow(NamedTuple):
+    keys: Any
+    values: Any
+    padding: Any
 
 
-class _HostNumber(int):
-    def item(self) -> int:
-        return int(self)
+class _OtherRow(NamedTuple):
+    layer: Any
+    index: int
 
 
 def _aligned_generation_batch(generate: Any) -> Any:
     class AlignedGenerationBatch(generate.GenerationBatch):
+        # Set by a lane that looks after the rows of ended replies itself.
+        keep_ended_rows = False
+
         def next(self) -> list[Any]:
             self._finishing = True
             try:
@@ -1096,12 +1116,18 @@ def _aligned_generation_batch(generate: Any) -> Any:
                 return FinishedRow(
                     self.prompt_cache,
                     index,
-                    evaluate=generate.mx.eval,
+                    mx=generate.mx,
                     plain_layer=generate.BatchKVCache,
+                    row_layer=generate.KVCache,
                 )
             return super().extract_cache(index)
 
+        def settled(self) -> Any:
+            return self
+
         def filter(self, keep: list[int]) -> None:
+            if self.keep_ended_rows and getattr(self, "_finishing", False):
+                return
             super().filter(keep)
             # mlx-lm keeps the empty entries of finished requests, which shifts
             # later requests away from their own penalties and thinking budget.
