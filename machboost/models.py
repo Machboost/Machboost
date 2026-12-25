@@ -449,17 +449,49 @@ def looks_like_vision_model(model: str) -> bool:
     return any(marker in normalized for marker in markers)
 
 
+# What a model's config said, with the file and its time of change. Every request asks,
+# and one look at that time is much cheaper than finding and reading the config again.
+_VISION_ANSWERS: dict[tuple[str, ...], tuple[Path, int, bool]] = {}
+# A folder can be spelled in endless ways, and requests choose the spelling.
+VISION_ANSWERS_KEPT = 256
+
+
 def cached_model_is_vision(model: str) -> bool:
+    # Where configs are looked for is part of the question.
+    asked = (model, *(os.environ.get(name, "") for name in HF_CACHE_VARIABLES), str(Path.home()))
+    known = _VISION_ANSWERS.get(asked)
+    if known is not None:
+        config_path, changed, answer = known
+        try:
+            if config_path.stat().st_mtime_ns == changed:
+                return answer
+        except OSError:
+            pass
+    answer, config_path = _config_says_vision(model)
+    try:
+        if config_path is None:
+            raise FileNotFoundError(model)
+        changed = config_path.stat().st_mtime_ns
+        if len(_VISION_ANSWERS) >= VISION_ANSWERS_KEPT:
+            _VISION_ANSWERS.clear()
+        _VISION_ANSWERS[asked] = (config_path, changed, answer)
+    except OSError:
+        _VISION_ANSWERS.pop(asked, None)
+    return answer
+
+
+def _config_says_vision(model: str) -> tuple[bool, Optional[Path]]:
+    """Whether the model's config describes a vision model, and which file said so."""
     path = Path(model).expanduser()
     if not path.is_dir():
         # The config alone identifies the architecture. A newer revision can be
         # cached as metadata before its weights, and must keep the same backend.
         cached_path = _cached_snapshot_path(model)
         if cached_path is None:
-            return False
+            return False, None
         path = cached_path
     if not path.is_dir():
-        return False
+        return False, None
     config = _read_optional_json(path / "config.json")
     identity = " ".join(
         [
@@ -467,7 +499,7 @@ def cached_model_is_vision(model: str) -> bool:
             *(str(value) for value in config.get("architectures") or ()),
         ]
     ).lower()
-    return bool(
+    answer = bool(
         config.get("vision_config")
         or config.get("visual")
         or any(
@@ -484,6 +516,7 @@ def cached_model_is_vision(model: str) -> bool:
             )
         )
     )
+    return answer, path / "config.json"
 
 
 def alias_rows() -> list[dict]:
@@ -765,12 +798,17 @@ def search_huggingface_models(
     return rows
 
 
+HF_HUB_CACHE_VARIABLES = ("HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE")
+HF_HOME_VARIABLE = "HF_HOME"
+HF_CACHE_VARIABLES = (*HF_HUB_CACHE_VARIABLES, HF_HOME_VARIABLE)
+
+
 def default_hf_cache_dirs() -> list[Path]:
     candidates: list[Path] = []
-    for variable in ("HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE"):
+    for variable in HF_HUB_CACHE_VARIABLES:
         if value := os.environ.get(variable):
             candidates.append(Path(value).expanduser())
-    if value := os.environ.get("HF_HOME"):
+    if value := os.environ.get(HF_HOME_VARIABLE):
         candidates.append(Path(value).expanduser() / "hub")
     candidates.append(Path.home() / ".cache" / "huggingface" / "hub")
 
