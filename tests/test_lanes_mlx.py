@@ -67,7 +67,9 @@ class FinishedRowTests(unittest.TestCase):
             layer = self.layer(single, (3, 6, 5))
             for index in range(3):
                 expected = layer.extract(index)
-                row = FinishedRow([layer], index, evaluate=mx.eval, plain_layer=BatchKVCache)
+                row = FinishedRow(
+                    [layer], index, mx=mx, plain_layer=BatchKVCache, row_layer=KVCache
+                )
                 # What the batch does next: it drops the finished row.
                 rest = self.layer(single, (3, 6, 5))
                 rest.filter([other for other in range(3) if other != index])
@@ -84,11 +86,29 @@ class FinishedRowTests(unittest.TestCase):
         layer = self.layer(KVCache, (3, 6, 5))
         expected = layer.extract(1)
         mx.eval(expected.state)
-        row = FinishedRow([layer], 1, evaluate=mx.eval, plain_layer=BatchKVCache)
+        row = FinishedRow([layer], 1, mx=mx, plain_layer=BatchKVCache, row_layer=KVCache)
         layer.filter([0, 2])
         layer.update_and_fetch(mx.zeros((2, 1, 1, 1)), mx.zeros((2, 1, 1, 1)))
         (actual,) = row.extract()
         self.assertTrue(mx.array_equal(actual.keys, expected.keys))
+
+    def test_the_row_survives_when_its_place_is_written_over(self):
+        import mlx.core as mx
+        from mlx_lm.models.cache import BatchKVCache, KVCache
+
+        layer = self.layer(KVCache, (3, 6, 5))
+        expected = layer.extract(1)
+        mx.eval(expected.state)
+        row = FinishedRow([layer], 1, mx=mx, plain_layer=BatchKVCache, row_layer=KVCache)
+        # The batch keeps the row, writes the next token, and seats a newcomer there.
+        layer.update_and_fetch(mx.ones((3, 1, 1, 1)), mx.ones((3, 1, 1, 1)))
+        layer.keys[1:2] = mx.full(layer.keys[1:2].shape, 7.0)
+        layer.values[1:2] = mx.full(layer.values[1:2].shape, 7.0)
+        mx.eval(layer.keys, layer.values)
+        (actual,) = row.extract()
+        self.assertEqual(int(actual.offset), int(expected.offset))
+        self.assertTrue(mx.array_equal(actual.keys, expected.keys))
+        self.assertTrue(mx.array_equal(actual.values, expected.values))
 
 
 @unittest.skipUnless(HAS_MLX, "MLX is not installed")
@@ -155,6 +175,42 @@ class MixedLengthTests(unittest.TestCase):
 
         self.engine.call(start_the_usual_way)
         self.assertEqual(self.ask_together(self.requests), quick)
+
+    def test_replies_that_take_over_the_rows_of_ended_ones_are_unchanged(self):
+        """People come and go: each next request starts while the others are writing."""
+        lengths = (30, 12, 45, 9, 21, 14, 38, 17, 26, 11, 33, 19)
+        requests = [
+            BatchRequest(
+                prompt(seed + 50, length),
+                8 + 5 * (seed % 6),
+                (),
+                {},
+                PromptCacheSettings(enabled=bool(seed % 2)),
+            )
+            for seed, length in enumerate(lengths)
+        ]
+        alone = [self.ask(request) for request in requests]
+        seats = []
+        slots = self.engine.backend._row_slots
+        seat = slots.seat
+        slots.seat = lambda batch, rows, newcomer: (seats.append(list(rows)), seat(batch, rows, newcomer))
+        # A long reply keeps the lane open, so the others find rows to take over.
+        staying = self.engine.stream(BatchRequest(prompt(98, 60), 400))
+        next(iter(staying))
+        replies = [None] * len(requests)
+
+        def person(first):
+            for index in range(first, len(requests), 4):
+                replies[index] = self.ask(requests[index])
+
+        people = [threading.Thread(target=person, args=(first,)) for first in range(4)]
+        for thread in people:
+            thread.start()
+        for thread in people:
+            thread.join(60)
+        staying.close()
+        self.assertEqual(replies, alone)
+        self.assertTrue(seats, "no reply took over the row of an ended one")
 
     def test_they_really_share_the_engine(self):
         self.ask_together(self.requests)
