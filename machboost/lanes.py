@@ -11,8 +11,22 @@ from __future__ import annotations
 
 import sys
 import time
-from typing import Any, Callable, Iterable, NamedTuple, Optional, Protocol, Sequence
+from typing import (
+    Any,
+    Callable,
+    Collection,
+    Iterable,
+    NamedTuple,
+    Optional,
+    Protocol,
+    Sequence,
+)
 
+from machboost.prompt_end import PromptEnd
+
+
+# How often long runs of steps give unused buffers back, as mlx-lm does.
+POOL_TRIM_STEPS = 512
 
 # mlx-lm describes a prompt being read as [parts, tokens read, tokens in all]. Lanes add
 # whose prompt it is, to check that both lists still agree.
@@ -163,6 +177,32 @@ class PromptLanes:
         self.uids.extend(held.uids)
         self._alone |= held._alone
 
+    def read(
+        self, tokens: Sequence[list[int]], ending: Collection[int], end: PromptEnd
+    ) -> StartedReplies:
+        """Read these tokens, and start the replies of the prompts that end with them."""
+        by_uid = dict(zip(self.uids, tokens))
+        batches, kept = [], []
+        for lane in self.lanes:
+            chunks = [by_uid[uid] for uid in lane.uids]
+            rows = [row for row, uid in enumerate(lane.uids) if uid in ending]
+            if not rows:
+                if any(chunks):
+                    lane.prompt(chunks)
+                kept.append(lane)
+                continue
+            scores = end.read(lane, chunks, rows)
+            last = [chunks[row][-1] for row in rows]
+            if len(rows) < len(lane):
+                kept.append(lane)
+                lane = lane.split(rows)
+            batches.append(end.start(lane, scores, last))
+        self.lanes = kept
+        started = [uid for uid in self.uids if uid in ending]
+        self.uids = [uid for uid in self.uids if uid not in ending]
+        self._alone -= set(started)
+        return StartedReplies(started, batches)
+
     def prompt(self, tokens: Sequence[list[int]]) -> None:
         by_uid = dict(zip(self.uids, tokens))
         for lane in self.lanes:
@@ -219,30 +259,29 @@ def laned_generator(
     *,
     reply_policy: LanePolicy,
     prompt_policy: LanePolicy,
-    new_reply_lane: Callable[[], Any],
+    reply_lane_type: type,
     shared_prompt_tokens: int,
+    prompt_end: Optional[PromptEnd] = None,
     clock: Callable[[], float] = time.monotonic,
     **options: Any,
 ) -> Any:
     """Create an mlx-lm BatchGenerator that keeps its requests in lanes.
 
     Prompts longer than ``shared_prompt_tokens`` are read alone, so that each step can
-    choose which of them to continue.
+    choose which of them to continue. With a ``prompt_end``, and ``single_pass`` set on
+    the generator, replies start in the pass that reads the end of their prompts.
     """
 
     class LanedBatchGenerator(generate.BatchGenerator):
         def admit(self) -> list[PromptState]:
             """Take in new requests, and describe every prompt still to be read."""
-            if self._unprocessed_sequences:
-                self._prompt_batch.extend(self._make_batch(len(self._unprocessed_sequences)))
+            self._take_in()
             if [entry[UID] for entry in self._currently_processing] != self._prompt_batch.uids:
                 # One person's question would be answered to another. Never continue.
                 raise RuntimeError("prompts and their requests are out of step")
             now = clock()
             return [
-                PromptState(
-                    uid, sum(len(part) for part in entry[0]) - 1, now - self._arrivals[uid]
-                )
+                PromptState(uid, _unread(entry[0]), now - self._arrivals[uid])
                 for uid, entry in zip(self._prompt_batch.uids, self._currently_processing)
             ]
 
@@ -267,6 +306,103 @@ def laned_generator(
                     self._currently_processing.extend(entries)
                 self._arrivals = {uid: self._arrivals[uid] for uid in self._prompt_batch.uids}
 
+        def _next(self) -> tuple[list[Any], list[Any]]:
+            """Do one step: a token for every reply, then a slice of the prompts.
+
+            A reply starts in the step that finishes reading its prompt. mlx-lm starts it
+            one step later and hands out its first token in the step after that, behind
+            whatever other prompts are read in between.
+            """
+            replies: list[Any] = []
+            if len(self._generation_batch) > 0:
+                replies = self._generation_batch.next()
+                self._gen_tokens_counter += len(replies)
+                self._steps_counter += 1
+                if self._steps_counter % POOL_TRIM_STEPS == 0:
+                    generate.mx.clear_cache()
+            if len(self._generation_batch) >= self.completion_batch_size:
+                return [], replies
+            self._take_in()
+            # Prompts that were kept whole need no reading.
+            replies += self._start_read_prompts()
+            progress, first = self._read_prompts()
+            replies += first + self._start_read_prompts()
+            return progress, replies
+
+        def _take_in(self) -> None:
+            if self._unprocessed_sequences:
+                self._prompt_batch.extend(self._make_batch(len(self._unprocessed_sequences)))
+
+        def _read_prompts(self) -> tuple[list[Any], list[Any]]:
+            """Read the next slice of each prompt, as mlx-lm does.
+
+            Returns what was read, and the first tokens of replies that started with it.
+            """
+            chunks, progress, ending = [], [], set()
+            for uid, entry in zip(self._prompt_batch.uids, self._currently_processing):
+                parts = entry[0]
+                chunk = parts[0][: self.prefill_step_size]
+                if chunk:
+                    parts[0] = parts[0][len(chunk) :]
+                    entry[1] += len(chunk)
+                    response = generate.PromptProcessingBatch.Response(
+                        uid, (entry[1], entry[2]), False, False
+                    )
+                    if not parts[0]:
+                        parts.pop(0)
+                        response.end_of_segment = True
+                    progress.append(response)
+                    if prompt_end is not None and self.single_pass and _is_read(parts):
+                        chunk = chunk + parts[0]
+                        ending.add(uid)
+                chunks.append(chunk)
+            if not progress:
+                return progress, []
+            self._prompt_tokens_counter += sum(len(chunk) for chunk in chunks)
+            began = clock()
+            if ending:
+                started = self._prompt_batch.read(chunks, ending, prompt_end)
+                self._currently_processing = [
+                    entry for entry in self._currently_processing if entry[UID] not in ending
+                ]
+            else:
+                self._prompt_batch.prompt(chunks)
+            self._prompt_time_counter += clock() - began
+            return progress, self._begin(started) if ending else []
+
+        def _start_read_prompts(self) -> list[Any]:
+            """Start the replies whose prompts are read up to their last token.
+
+            Returns their first tokens.
+            """
+            ready = [
+                row
+                for row, entry in enumerate(self._currently_processing)
+                if _is_read(entry[0])
+            ]
+            if not ready:
+                return []
+            last = [self._currently_processing[row][0][0] for row in ready]
+            leaving = set(ready)
+            self._currently_processing = [
+                entry
+                for row, entry in enumerate(self._currently_processing)
+                if row not in leaving
+            ]
+            return self._begin(self._prompt_batch.split(ready).generate(last))
+
+        def _begin(self, started: StartedReplies) -> list[Any]:
+            """Hand out the first tokens of new replies, and put them into lanes."""
+            for batch in started.batches:
+                # mlx-lm creates its own kind of batch. Ours differs in behavior only.
+                batch.__class__ = reply_lane_type
+            first = [response for batch in started.batches for response in batch.next()]
+            self._gen_tokens_counter += len(first)
+            # A reply of one token is over already.
+            started.batches = [batch for batch in started.batches if len(batch)]
+            self._generation_batch.extend(started)
+            return first
+
         def _make_batch(self, count: int) -> PromptLanes:
             prompts = PromptLanes(prompt_policy)
             taken = [self._unprocessed_sequences.popleft() for _ in range(count)]
@@ -284,9 +420,21 @@ def laned_generator(
 
     generator = LanedBatchGenerator(model, **options)
     generator._arrivals = {}
-    generator._generation_batch = GenerationLanes(reply_policy, new_reply_lane)
+    generator.single_pass = False
+    generator._generation_batch = GenerationLanes(
+        reply_policy, lambda: reply_lane_type.empty(model, generator.sampler)
+    )
     generator._prompt_batch = PromptLanes(prompt_policy)
     return generator
+
+
+def _unread(parts: Sequence[Sequence[int]]) -> int:
+    """Tokens of a prompt before its last one, which starts the reply."""
+    return sum(len(part) for part in parts) - 1
+
+
+def _is_read(parts: Sequence[Sequence[int]]) -> bool:
+    return _unread(parts) == 0
 
 
 def _joint_reads(
