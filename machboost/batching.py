@@ -499,7 +499,8 @@ class BatchEngine:
                 break
             if not self._take(item):
                 return False
-        return True
+        # Whatever was handed in while this thread was waking up is here already.
+        return self._drain(block=False)
 
     def _drop_cancelled(self) -> None:
         if any(item.cancelled.is_set() for item in self._waiting):
