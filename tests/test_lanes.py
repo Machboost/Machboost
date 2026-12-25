@@ -7,19 +7,39 @@ from machboost.lanes import (
     GenerationLanes,
     PaddingBudget,
     PromptLanes,
+    SLACK_TOKENS,
+    SlottedLane,
     StartedReplies,
     laned_generator,
 )
 
 
+class Held:
+    def __init__(self, nbytes):
+        self.nbytes = nbytes
+
+
 class Layer:
+    """Memory that keeps room for tokens to come, as mlx-lm's batch memory does."""
+
+    ROOM = 256
+
     def __init__(self, batch):
         self._batch = batch
 
+    def _bytes(self, tokens):
+        return 10 * len(self._batch.tokens) * tokens
+
+    def _longest(self):
+        return max((len(row) for row in self._batch.tokens), default=0)
+
     @property
     def nbytes(self):
-        rows = self._batch.tokens
-        return 10 * len(rows) * max((len(row) for row in rows), default=0)
+        return self._bytes(-(-self._longest() // self.ROOM) * self.ROOM)
+
+    @property
+    def state(self):
+        return [Held(self._bytes(self._longest())), "not an array"]
 
 
 class Batch:
@@ -64,6 +84,9 @@ class Batch:
     def extract_cache(self, index):
         return self.uids[index]
 
+    def settled(self):
+        return self
+
 
 BUDGET = PaddingBudget(10_000)
 
@@ -86,6 +109,25 @@ class PaddingBudgetTests(unittest.TestCase):
 
     def test_empty_prompts_always_fit(self):
         self.assertEqual(BUDGET.cost(Batch([(1, 0)]), Batch([(2, 0)])), 0)
+
+    def test_room_kept_for_tokens_to_come_is_not_padding(self):
+        # 60 tokens in memory with room for 256: the cost is that of the 60.
+        self.assertEqual(BUDGET.cost(Batch([(1, 100)]), Batch([(2, 60)])), 400)
+
+    def test_blocks_are_measured_by_their_shape(self):
+        # Four rows of 300 tokens in memory, two of them of ended replies: 10 bytes a token.
+        block = SimpleNamespace(nbytes=4 * 300 * 10, ndim=4, size=1, shape=(4, 8, 300, 16))
+        lane, newcomer = Batch([(1, 100), (2, 100)]), Batch([(3, 60)])
+        lane.prompt_cache = [SimpleNamespace(nbytes=99_999, state=[block])]
+        self.assertEqual(BUDGET.cost(lane, newcomer), 400)
+
+    def test_memory_that_cannot_say_what_it_holds_counts_in_full(self):
+        class Plain:
+            nbytes = 5_000
+
+        lane, newcomer = Batch([(1, 100)]), Batch([(2, 50)])
+        lane.prompt_cache = newcomer.prompt_cache = [Plain()]
+        self.assertEqual(BUDGET.cost(lane, newcomer), 50 * 100)
 
 
 class GenerationLanesTests(unittest.TestCase):
@@ -110,11 +152,153 @@ class GenerationLanesTests(unittest.TestCase):
         self.assertEqual(lanes_of(self.replies), [[4]])
         self.assertEqual(self.replies.only().uids, [4])
 
+    def test_newcomers_join_the_fullest_lane_that_can_afford_them(self):
+        # Two lanes that cannot afford each other, and a newcomer that fits both equally:
+        # the fuller lane takes it, so the other one can empty.
+        self.start((1, 100), (2, 1_300), (3, 1_300), (4, 700))
+        self.assertEqual(lanes_of(self.replies), [[1], [2, 3, 4]])
+
     def test_finished_lanes_are_dropped(self):
         self.start((1, 100), (2, 5_000))
         self.replies.lanes[0].filter([])
         self.replies.next()
         self.assertEqual(lanes_of(self.replies), [[2]])
+
+
+class Reply(SimpleNamespace):
+    """What a batch says about one row in a step."""
+
+
+class RowBatch(Batch):
+    """A batch that leaves ended rows in place when its lane asks for that."""
+
+    keep_ended_rows = False
+
+    def __init__(self, rows=()):
+        super().__init__(rows)
+        self.ending = set()
+        self.filtered = []
+
+    def next(self):
+        replies = [
+            Reply(uid=uid, finish_reason="stop" if uid in self.ending else None)
+            for uid in self.uids
+        ]
+        if not self.keep_ended_rows:
+            self.filter([row for row, uid in enumerate(self.uids) if uid not in self.ending])
+        self.ending = set()
+        return replies
+
+    def filter(self, keep):
+        self.filtered.append(list(keep))
+        super().filter(keep)
+
+
+class Slots:
+    """Row slots that note what they were asked to do."""
+
+    def __init__(self, keeps=True, fits=True):
+        self._keeps, self._fits = keeps, fits
+        self.seated = []
+        self.unused = 0
+
+    def slack(self, batch, rows):
+        return self.unused
+
+    def keeps(self, batch):
+        return self._keeps
+
+    def vacate(self, batch, rows):
+        for row in rows:
+            batch.uids[row] = None
+
+    def fits(self, batch, newcomer):
+        return self._fits
+
+    def seat(self, batch, rows, newcomer):
+        self.seated.append(list(rows))
+        for row, uid, tokens in zip(rows, newcomer.uids, newcomer.tokens):
+            batch.uids[row] = uid
+            batch.tokens[row] = tokens
+
+
+class SlottedLaneTests(unittest.TestCase):
+    def lane(self, *rows, patience=3, **slots):
+        self.batch = RowBatch(rows)
+        self.slots = Slots(**slots)
+        return SlottedLane(self.batch, self.slots, patience)
+
+    def end(self, lane, *uids):
+        self.batch.ending = set(uids)
+        return [reply.uid for reply in lane.next()]
+
+    def test_an_ended_reply_leaves_its_row_for_the_next_one(self):
+        lane = self.lane((1, 100), (2, 100), (3, 100))
+        self.assertEqual(self.end(lane, 2), [1, 2, 3])
+        self.assertEqual((lane.uids, len(lane), self.batch.filtered), ([1, 3], 2, []))
+        lane.extend(RowBatch([(4, 90)]))
+        self.assertEqual((lane.uids, self.slots.seated, self.batch.filtered), ([1, 4, 3], [[1]], []))
+
+    def test_an_empty_row_says_nothing(self):
+        lane = self.lane((1, 100), (2, 100), (3, 100))
+        self.end(lane, 2)
+        self.assertEqual(self.end(lane), [1, 3])
+        self.assertEqual([len(tokens) for tokens in lane.tokens], [100, 100])
+        self.assertEqual(lane.extract_cache(1), 3)
+
+    def test_rows_nobody_takes_are_given_up_after_a_while(self):
+        lane = self.lane((1, 100), (2, 100), (3, 100), patience=3)
+        self.end(lane, 2)
+        self.end(lane)
+        self.end(lane)
+        self.assertEqual(self.batch.filtered, [])
+        self.end(lane)
+        self.assertEqual((self.batch.filtered, self.batch.uids), ([[0, 2]], [1, 3]))
+
+    def test_rows_are_not_kept_when_most_of_the_lane_has_ended(self):
+        lane = self.lane((1, 100), (2, 100), (3, 100))
+        self.end(lane, 1, 3)
+        self.assertEqual((self.batch.uids, lane.uids), ([2], [2]))
+        self.end(lane, 2)
+        self.assertEqual(len(lane), 0)
+
+    def test_a_lane_that_only_ever_grew_is_cut_back_to_its_replies(self):
+        lane = self.lane((1, 100), (2, 100), (3, 100))
+        self.slots.unused = SLACK_TOKENS - 1
+        self.end(lane)
+        self.assertEqual(self.batch.filtered, [])
+        self.slots.unused = SLACK_TOKENS
+        self.end(lane)
+        self.assertEqual(self.batch.filtered, [[0, 1, 2]])
+
+    def test_a_newcomer_that_does_not_fit_makes_the_lane_close_ranks(self):
+        lane = self.lane((1, 100), (2, 100), (3, 100), fits=False)
+        self.end(lane, 2)
+        lane.extend(RowBatch([(4, 500)]))
+        self.assertEqual((self.batch.uids, self.slots.seated), ([1, 3, 4], []))
+
+    def test_more_newcomers_than_rows_join_the_usual_way(self):
+        lane = self.lane((1, 100), (2, 100), (3, 100))
+        self.end(lane, 2)
+        lane.extend(RowBatch([(4, 90), (5, 90)]))
+        self.assertEqual((lane.uids, self.slots.seated), ([1, 3, 4, 5], []))
+
+    def test_memory_that_cannot_keep_rows_drops_them_at_once(self):
+        lane = self.lane((1, 100), (2, 100), (3, 100), keeps=False)
+        self.end(lane, 2)
+        self.assertEqual((self.batch.uids, self.batch.filtered), ([1, 3], [[0, 2]]))
+
+    def test_a_cancelled_reply_leaves_its_row_too(self):
+        lane = self.lane((1, 100), (2, 100), (3, 100))
+        self.end(lane, 1)
+        lane.filter([0])  # Of replies 2 and 3, only 2 stays.
+        self.assertEqual((lane.uids, self.batch.uids), ([2], [2]))
+
+    def test_work_on_a_single_reply_gets_the_batch_without_empty_rows(self):
+        lane = self.lane((1, 100), (2, 100), (3, 100))
+        self.end(lane, 3)
+        self.assertIs(lane.settled(), self.batch)
+        self.assertEqual((self.batch.uids, lane.uids), ([1, 2], [1, 2]))
 
 
 class PromptLanesTests(unittest.TestCase):
