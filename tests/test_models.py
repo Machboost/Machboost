@@ -1,4 +1,5 @@
 import json
+import os
 import sys
 import tempfile
 import types
@@ -6,25 +7,27 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from machboost import models
 from machboost.models import (
-    select_backend_for_repo,
     DFLASH_ALIASES,
     MODEL_ALIASES,
     OLLAMA_MLX_ALIASES,
+    _cached_snapshot_path,
     _capabilities_from_model_metadata,
     alias_rows,
     backend_available,
-    _cached_snapshot_path,
+    cached_model_is_vision,
     cached_repo_path,
     catalog_rows,
     delete_cached_repositories,
-    model_targets,
     model_repositories,
+    model_targets,
     ollama_executable,
     preflight_model,
     repository_download_state,
     resolve_model,
     search_huggingface_models,
+    select_backend_for_repo,
 )
 
 
@@ -698,6 +701,56 @@ class ModelCatalogTests(unittest.TestCase):
                     resolution = resolve_model(alias)
                     self.assertEqual(resolution.backend, "mlx-vlm")
                     self.assertEqual(resolution.model, model)
+
+
+class VisionAnswerTests(unittest.TestCase):
+    """Requests ask this every time, so the answer is kept until the config changes."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.model = Path(folder.name) / "model"
+        self.model.mkdir()
+        self.config = self.model / "config.json"
+
+    def write(self, config, changed):
+        self.config.write_text(json.dumps(config), encoding="utf-8")
+        os.utime(self.config, ns=(changed, changed))
+
+    def test_the_config_is_read_again_only_after_it_changed(self):
+        self.write({"model_type": "llama"}, 1_000_000_000)
+        self.assertFalse(cached_model_is_vision(str(self.model)))
+        with patch("machboost.models._read_optional_json") as read:
+            self.assertFalse(cached_model_is_vision(str(self.model)))
+        read.assert_not_called()
+        self.write({"model_type": "llama", "vision_config": {"depth": 2}}, 2_000_000_000)
+        self.assertTrue(cached_model_is_vision(str(self.model)))
+
+    def test_a_model_that_disappears_is_looked_for_again(self):
+        self.write({"model_type": "llava"}, 1_000_000_000)
+        self.assertTrue(cached_model_is_vision(str(self.model)))
+        self.config.unlink()
+        self.assertFalse(cached_model_is_vision(str(self.model)))
+        self.write({"model_type": "llava"}, 3_000_000_000)
+        self.assertTrue(cached_model_is_vision(str(self.model)))
+
+    def test_endless_spellings_of_one_folder_are_not_all_kept(self):
+        self.write({"model_type": "llava"}, 1_000_000_000)
+        with patch("machboost.models.VISION_ANSWERS_KEPT", 4):
+            for extra in range(12):
+                self.assertTrue(cached_model_is_vision(str(self.model) + "/." * extra))
+                self.assertLessEqual(len(models._VISION_ANSWERS), 4)
+
+    def test_the_place_to_look_is_part_of_the_question(self):
+        with tempfile.TemporaryDirectory() as first, tempfile.TemporaryDirectory() as second:
+            for hub, kind in ((first, "llava"), (second, "llama")):
+                snapshot = Path(hub) / "models--someone--thing" / "snapshots" / "abc"
+                snapshot.mkdir(parents=True)
+                (snapshot / "config.json").write_text(json.dumps({"model_type": kind}))
+            with patch.dict(os.environ, {"HF_HUB_CACHE": first}):
+                self.assertTrue(cached_model_is_vision("someone/thing"))
+            with patch.dict(os.environ, {"HF_HUB_CACHE": second}):
+                self.assertFalse(cached_model_is_vision("someone/thing"))
 
 
 if __name__ == "__main__":
