@@ -1,6 +1,8 @@
 const DEFAULT_REPOSITORY = "Machboost/Machboost";
 const RELEASE_TIMEOUT_MS = 4000;
 const COPIED_MS = 1800;
+const COUNT_MS = 1100;
+const SEEN_SHARE = 0.6;
 
 const root = document.documentElement;
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
@@ -71,6 +73,20 @@ function initializeCopyButtons() {
   });
 }
 
+// Charts
+
+function whenSeen(element, play) {
+  const seen = new IntersectionObserver(
+    ([entry]) => {
+      if (!entry.isIntersecting) return;
+      seen.disconnect();
+      play();
+    },
+    { threshold: SEEN_SHARE },
+  );
+  seen.observe(element);
+}
+
 // The waits in the first chart, replayed at their real length.
 function initializeRace() {
   if (reducedMotion.matches) return;
@@ -99,18 +115,40 @@ function initializeRace() {
 
   replay.hidden = false;
   replay.addEventListener("click", play);
-  const seen = new IntersectionObserver(
-    ([entry]) => {
-      if (!entry.isIntersecting) return;
-      seen.disconnect();
-      play();
-    },
-    { threshold: 0.6 },
-  );
-  seen.observe(race);
+  whenSeen(race, play);
+}
+
+// The other charts count up to their numbers once, when they are reached.
+function initializeCounts() {
+  if (reducedMotion.matches) return;
+  const settle = (share) => 1 - (1 - share) ** 3;
+  findAll(".chart:not(#race)").forEach((chart) => {
+    const rows = findAll("dd", chart).map((row) => {
+      const bar = find("progress", row);
+      const number = find("b", row);
+      return { bar, number, value: bar.value, written: number.textContent };
+    });
+    const show = (share) => {
+      rows.forEach(({ bar, number, value, written }) => {
+        bar.value = value * share;
+        // The last frame restores the number exactly as the page wrote it.
+        number.textContent = share < 1 ? Math.round(value * share).toLocaleString("en-US") : written;
+      });
+    };
+    whenSeen(chart, () => {
+      const start = performance.now();
+      const step = (now) => {
+        const share = Math.min(1, Math.max(0, now - start) / COUNT_MS);
+        show(share < 1 ? settle(share) : 1);
+        if (share < 1) requestAnimationFrame(step);
+      };
+      requestAnimationFrame(step);
+    });
+  });
 }
 
 initializeRepositoryLinks();
 initializeDownloads();
 initializeCopyButtons();
 initializeRace();
+initializeCounts();
