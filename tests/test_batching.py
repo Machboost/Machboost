@@ -44,6 +44,27 @@ class OnTheirWay:
         return self._left > 0
 
 
+class LastOnesAreIn:
+    """Says that nobody else is coming once the last requests were handed in, not before."""
+
+    def __init__(self):
+        self.asked = 0
+        self.handed_in = threading.Event()
+
+    def announce(self):
+        pass
+
+    def withdraw(self):
+        pass
+
+    def expected(self):
+        self.asked += 1
+        if self.asked == 1:
+            return True
+        self.handed_in.wait(PATIENT_SECONDS)
+        return False
+
+
 class CountingBackend:
     """Each request emits prompt[0]+1, prompt[0]+2, ... one token per step."""
 
@@ -239,6 +260,34 @@ class BatchEngineTests(unittest.TestCase):
         threads = [threading.Thread(target=ask, args=(index,)) for index in range(3)]
         for thread in threads:
             thread.start()
+        for thread in threads:
+            thread.join(4 * PATIENT_SECONDS)
+        self.assertEqual(backend.widths, [3, 3, 3])
+
+    def test_requests_handed_in_while_the_engine_wakes_up_start_with_the_others(self):
+        arrivals = LastOnesAreIn()
+        backend = CountingBackend(max_batch=4)
+        engine = BatchEngine(max_batch=4, arrivals=arrivals, gather_seconds=PATIENT_SECONDS)
+        self.addCleanup(engine.close)
+        engine.enable(lambda **_: backend)
+        threads = [
+            threading.Thread(target=lambda index=index: list(engine.stream(BatchRequest((index * 10,), 3))))
+            for index in range(3)
+        ]
+
+        def wait_until(reached):
+            deadline = time.monotonic() + PATIENT_SECONDS
+            while not reached() and time.monotonic() < deadline:
+                time.sleep(0.002)
+            self.assertTrue(reached())
+
+        threads[0].start()
+        wait_until(lambda: arrivals.asked == 1)  # The engine waits for more.
+        threads[1].start()
+        wait_until(lambda: arrivals.asked == 2)  # It took one, and asks whether to go on.
+        threads[2].start()
+        wait_until(lambda: engine._inbox.qsize() == 1)  # The last one is in, not yet taken.
+        arrivals.handed_in.set()
         for thread in threads:
             thread.join(4 * PATIENT_SECONDS)
         self.assertEqual(backend.widths, [3, 3, 3])
