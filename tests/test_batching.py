@@ -11,9 +11,11 @@ from machboost.batching import (
     BatchRequest,
     BatchToken,
     BatchedAccelerator,
+    GATHER_SECONDS,
     MLXBatchBackend,
     PrefillPacer,
     PromptCacheSettings,
+    RecentArrivals,
     validate_max_batch,
 )
 from machboost.lanes import PromptState
@@ -31,6 +33,7 @@ class CountingBackend:
         self.removed = []
         self.resets = 0
         self.idles = 0
+        self.trims = 0
         self.room = room
         self.fail_next = False
         self.gate = threading.Event()
@@ -70,6 +73,9 @@ class CountingBackend:
     def reset(self):
         self.resets += 1
         self.active.clear()
+
+    def trim(self):
+        self.trims += 1
 
     def idle(self):
         self.idles += 1
@@ -196,6 +202,56 @@ class BatchEngineTests(unittest.TestCase):
             thread.join(5)
         self.assertEqual(len(errors), 9)
         self.assertTrue({"metal error"} < set(errors) <= {"metal error", "no memory left"})
+
+    def test_requests_that_arrive_together_start_together(self):
+        arrivals = RecentArrivals()
+        backend = CountingBackend(max_batch=4)
+        engine = BatchEngine(max_batch=4, arrivals=arrivals)
+        self.addCleanup(engine.close)
+        engine.enable(lambda **_: backend)
+        replies = [None] * 3
+
+        arrived = threading.Barrier(3)
+
+        def ask(index):
+            arrivals.announce()
+            arrived.wait(5)
+            time.sleep(0.004 * index)  # Each needs a little longer to get ready.
+            replies[index] = list(engine.stream(BatchRequest((index * 10,), 3)))
+
+        threads = [threading.Thread(target=ask, args=(index,)) for index in range(3)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(5)
+        self.assertEqual(backend.widths, [3, 3, 3])
+
+    def test_a_request_alone_does_not_wait(self):
+        arrivals = RecentArrivals()
+        engine = BatchEngine(max_batch=4, arrivals=arrivals)
+        self.addCleanup(engine.close)
+        engine.enable(lambda **_: CountingBackend(max_batch=4))
+        arrivals.announce()
+        started = time.perf_counter()
+        list(engine.stream(BatchRequest((0,), 2)))
+        self.assertLess(time.perf_counter() - started, GATHER_SECONDS / 2)
+
+    def test_a_request_that_takes_long_to_prepare_holds_nobody_back(self):
+        now = [0.0]
+        arrivals = RecentArrivals(window_seconds=0.05, clock=lambda: now[0])
+        arrivals.announce()
+        self.assertTrue(arrivals.expected())
+        now[0] = 0.06
+        self.assertFalse(arrivals.expected())
+        arrivals.announce()
+        arrivals.withdraw()
+        self.assertFalse(arrivals.expected())
+
+    def test_buffers_are_kept_until_the_engine_has_rested(self):
+        engine, backend = self.engine()
+        list(engine.stream(BatchRequest((0,), 2)))
+        time.sleep(0.05)
+        self.assertEqual((backend.idles, backend.trims), (1, 0))
 
     def test_a_rejected_request_does_not_affect_the_batch(self):
         engine, _ = self.engine()
