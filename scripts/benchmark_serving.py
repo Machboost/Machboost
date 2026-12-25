@@ -4,10 +4,13 @@
     benchmark_serving.py http://127.0.0.1:11435 MODEL burst --levels 1,4,16
     benchmark_serving.py http://127.0.0.1:11435 MODEL mixed
     benchmark_serving.py http://127.0.0.1:11435 MODEL followup
+    benchmark_serving.py http://127.0.0.1:11435 MODEL churn --levels 16,32
 
 ``burst`` sends simultaneous requests. ``mixed`` measures how six streaming
 replies and a new short chat fare while a long prompt is read. ``followup``
-measures the second turn of one long conversation. Results print as JSON lines.
+measures the second turn of one long conversation. ``churn`` has people come
+and go: each asks again as soon as a reply ends, and the replies differ in
+length. Results print as JSON lines.
 """
 
 from __future__ import annotations
@@ -15,6 +18,7 @@ from __future__ import annotations
 import argparse
 from dataclasses import dataclass, field
 import json
+import random
 import statistics
 import threading
 import time
@@ -29,6 +33,13 @@ SUBJECTS = (
     "owls", "tea", "rockets", "soil", "lenses", "rivers", "salt", "kites",
     "wool", "storms", "caves", "ink", "moss", "gears", "lakes", "seeds",
 )
+
+
+# People who come and go ask for replies of these lengths, so that replies keep ending
+# and starting at different moments.
+CHURN_TOKENS = (24, 48, 96, 160, 256)
+# The first replies start together, which is the burst test. They are not counted.
+CHURN_WARMUP_SECONDS = 3.0
 
 
 @dataclass
@@ -167,6 +178,41 @@ def mixed(client: ChatClient, facts: int) -> dict[str, Any]:
     }
 
 
+def churn(client: ChatClient, users: int, seconds: float) -> dict[str, Any]:
+    measured_from = time.perf_counter() + CHURN_WARMUP_SECONDS
+    until = measured_from + seconds
+
+    def person(index: int) -> list[tuple[float, Reply]]:
+        picks, asked = random.Random(index), []
+        while time.perf_counter() < until:
+            question = (
+                f"[{index}.{len(asked)}] Write a detailed 600 word essay about "
+                f"{picks.choice(SUBJECTS)}. Do not stop early."
+            )
+            began = time.perf_counter()
+            asked.append((began, client.ask(user(question), picks.choice(CHURN_TOKENS))))
+        return asked
+
+    people, _ = together([lambda index=index: person(index) for index in range(users)])
+    replies = [entry for asked in people for entry in asked]
+    answered = [(began, reply) for began, reply in replies if reply.error is None and reply.tokens]
+    # A reply counts by the share of its time that fell into the measured seconds.
+    tokens = sum(
+        reply.tokens
+        * max(0.0, min(began + reply.seconds, until) - max(began, measured_from))
+        / reply.seconds
+        for began, reply in answered
+    )
+    return {
+        "test": "churn",
+        "users": users,
+        "seconds": seconds,
+        "replies": len(replies),
+        "failed": len(replies) - len(answered),
+        "tokens_per_second": round(tokens / seconds, 1),
+    }
+
+
 def followup(client: ChatClient, facts: int) -> dict[str, Any]:
     history = [
         {"role": "system", "content": f"{time.time()} {_facts(facts)}"},
@@ -196,10 +242,11 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     parser.add_argument("endpoint")
     parser.add_argument("model")
-    parser.add_argument("test", choices=["burst", "mixed", "followup"])
+    parser.add_argument("test", choices=["burst", "mixed", "followup", "churn"])
     parser.add_argument("--levels", default="1,4,16", help="simultaneous users, comma-separated")
     parser.add_argument("--rounds", type=int, default=2)
     parser.add_argument("--max-tokens", type=int, default=128)
+    parser.add_argument("--seconds", type=float, default=25.0, help="measured time of churn")
     parser.add_argument("--timeout", type=float, default=300.0)
     args = parser.parse_args()
     client = ChatClient(args.endpoint, args.model, args.timeout)
@@ -207,6 +254,9 @@ def main() -> int:
     if args.test == "burst":
         for users in (int(level) for level in args.levels.split(",")):
             print(json.dumps(burst(client, users, args.rounds, args.max_tokens)), flush=True)
+    elif args.test == "churn":
+        for users in (int(level) for level in args.levels.split(",")):
+            print(json.dumps(churn(client, users, args.seconds)), flush=True)
     elif args.test == "mixed":
         print(json.dumps(mixed(client, facts=1_100)))
     else:
