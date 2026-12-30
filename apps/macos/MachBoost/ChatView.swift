@@ -36,13 +36,18 @@ struct ChatView: View {
     private static let maximumLiveOutput = 20_000
     /// Asking again and again about one command would wear a person down.
     private static let maximumSandboxQuestions = 5
-    private static let bottomAnchor = "machboost-chat-bottom"
 
     @Environment(AppState.self) private var appState
     @Environment(\.modelContext) private var modelContext
     @Bindable var conversation: Conversation
+    /// Chats that are still writing stay alive behind the one on screen.
+    let isOpen: Bool
+    let sessions: ChatSessions
+    let newChat: () -> Void
 
     @State private var draft = ""
+    /// How often something was sent, which always scrolls to the end.
+    @State private var sentCount = 0
     @State private var generationTask: Task<Void, Never>?
     @State private var activeRequestID: String?
     @State private var activeAssistant: ChatMessage?
@@ -150,7 +155,17 @@ struct ChatView: View {
         } message: {
             Text("MachBoost will approve every tool automatically: file changes, commands, and web pages. File tools and commands stay inside the selected repository, unless you turned the sandbox off. Then a command can do anything you can do in Terminal.")
         }
+        .toolbar { if isOpen { chatTools } }
+        .onChange(of: isGenerating) { sessions.setWorking(isGenerating, chat: conversation.id) }
+        .onChange(of: sessions.stopping.contains(conversation.id)) { _, isStopping in if isStopping { stop() } }
+        .onChange(of: draft) { sessions.keep(draft, for: conversation.id) }
+        .onChange(of: isOpen) { if isOpen { composerIsFocused = true } }
         .onAppear {
+            draft = sessions.draft(for: conversation.id)
+#if DEBUG
+            if let words = ProcessInfo.processInfo.environment["MACHBOOST_UI_TEST_DRAFT"] { draft = words }
+#endif
+            composerIsFocused = isOpen
             migrateOptionalOutputLimit()
             summaryThreshold = ConversationCompaction.clampedThreshold(summaryThreshold)
             selectAvailableModelIfNeeded()
@@ -211,6 +226,8 @@ struct ChatView: View {
             HStack(spacing: 0) {
                 chatSurface
                     .frame(minWidth: 0, maxWidth: .infinity)
+                    // Its shortcuts must not act for a chat nobody sees.
+                    .disabled(!isOpen)
 
                 if showsWorkspaceChanges, geometry.size.width >= 920 {
                     Divider()
@@ -250,82 +267,81 @@ struct ChatView: View {
     }
 
     private var chatSurface: some View {
-        VStack(spacing: 0) {
-            header
-            messageList
-            contextStrip
-            composer
+        let isNew = conversation.messages.isEmpty
+        return VStack(spacing: 0) {
+            if isNew {
+                Spacer(minLength: 24)
+                greeting
+            } else {
+                messageList
+            }
+            composer.zIndex(1)
+            locationBar
+            if isNew {
+                starters
+                Spacer(minLength: 24)
+                // The eye rests a little above the middle.
+                Spacer(minLength: 0).frame(maxHeight: 60)
+            }
         }
+        .animation(.snappy(duration: 0.3), value: isNew)
         .background(AppStyle.canvas)
     }
 
-    private var header: some View {
-        GeometryReader { geometry in
-            let compact = geometry.size.width < 980
-            let narrow = geometry.size.width < 640
-            HStack(spacing: compact ? 8 : 12) {
-                Button {
-                    showsModelBrowser.toggle()
-                } label: {
-                    HStack(spacing: 9) {
-                        AppIconTile(symbol: showsPaidModelSelection ? "cloud" : modelIcon(selectedModel), size: 32)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(showsPaidModelSelection ? effectiveProviderModel : (selectedModel?.displayName ?? conversation.model))
-                                .font(.system(size: 13, weight: .semibold))
-                                .lineLimit(1)
-                            if showsPaidModelSelection, let selectedProvider {
-                                Text("\(selectedProvider.name) \u{00b7} Paid API")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            } else if let selectedModel {
-                                Text(modelSubtitle(selectedModel))
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            }
-                        }
-                        Spacer(minLength: 4)
-                        Image(systemName: "chevron.down")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                    }
-                    .contentShape(Rectangle())
+    // MARK: New chat
+
+    private var greeting: some View {
+        Text(selectedWorkspace.map { "What are we changing in \($0.name)?" } ?? "What are we working on?")
+            .font(.system(size: 27, weight: .medium))
+            .kerning(-0.6)
+            .foregroundStyle(AppStyle.ink)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 28)
+            .padding(.bottom, 26)
+            .transition(.opacity)
+    }
+
+    /// Ways to begin that also show what a chat can do.
+    private var starters: some View {
+        AppFlowLayout(spacing: 8, rowSpacing: 8) {
+            if selectedWorkspace == nil {
+                starter("Ask about a file", symbol: "doc.text") { isImporting = true }
+                starter("Draft an email", symbol: "envelope") { begin("Draft an email to ") }
+                starter("Explain something", symbol: "text.book.closed") { begin("Explain, step by step, how ") }
+            } else {
+                starter("Explain this project", symbol: "map") { begin("Explain how this project is laid out, and where to start reading.") }
+                starter("Find a bug", symbol: "ladybug") { begin("Find out why ") }
+                starter("Review my changes", symbol: "plus.forwardslash.minus") { begin("Review my uncommitted changes and point out problems.") }
+            }
+        }
+        .fixedSize()
+        .padding(.top, 18)
+        .frame(maxWidth: .infinity)
+        .transition(.opacity)
+    }
+
+    private func starter(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) { Label(title, systemImage: symbol) }
+            .buttonStyle(StarterButtonStyle())
+    }
+
+    private func begin(_ words: String) {
+        draft = words
+        composerIsFocused = true
+    }
+
+    // MARK: Top bar
+
+    @ToolbarContentBuilder
+    private var chatTools: some ToolbarContent {
+        ToolbarGap()
+        PlainToolbarItem(placement: .primaryAction) {
+            HStack(spacing: 4) {
+                if isCompactingContext || isPreparingCodingPrefix {
+                    ProgressView()
+                        .controlSize(.small)
+                        .help(isCompactingContext ? "Summarizing conversation" : "Preparing Dev mode")
                 }
-                .buttonStyle(AppRowButtonStyle(selected: showsModelBrowser))
-                .padding(.horizontal, 8)
-                .frame(
-                    width: narrow ? min(220, geometry.size.width * 0.48) : (compact ? 270 : 320),
-                    height: 48
-                )
-                .background(AppStyle.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(showsModelBrowser ? AppStyle.inkFaint : AppStyle.line, lineWidth: 1)
-                }
-                .accessibilityIdentifier("chat-model-picker")
-                .popover(isPresented: $showsModelBrowser, arrowEdge: .bottom) {
-                    modelBrowser
-                }
-
-                workspaceMenu(compact: narrow)
-                    .frame(maxWidth: narrow ? 40 : 200)
-
-                Spacer(minLength: 0)
-
-                if !compact, isCompactingContext {
-                    ProgressView().controlSize(.small)
-                        .help("Summarizing conversation")
-                } else if !compact, isPreparingCodingPrefix {
-                    ProgressView().controlSize(.small)
-                        .help("Preparing Dev mode")
-                }
-
-                inferenceHostMenu(compact: compact)
-                    .frame(maxWidth: compact ? 34 : 170)
-
-                routeMenu(compact: compact)
-
                 Button {
                     showsGenerationControls.toggle()
                 } label: {
@@ -333,32 +349,49 @@ struct ChatView: View {
                 }
                 .buttonStyle(AppIconButtonStyle(selected: showsGenerationControls))
                 .accessibilityLabel("Generation controls")
-                .help("Generation controls")
+                .help("Reply length, temperature, and context")
                 .popover(isPresented: $showsGenerationControls, arrowEdge: .bottom) {
                     generationControls
                 }
-
                 if codingSessionAvailable {
-                    Divider().frame(height: 20)
                     Button {
                         showsWorkspaceChanges.toggle()
-                        if showsWorkspaceChanges {
-                            refreshWorkspaceChanges()
-                        }
+                        if showsWorkspaceChanges { refreshWorkspaceChanges() }
                     } label: {
-                        Image(systemName: "doc.text.magnifyingglass")
+                        Image(systemName: "sidebar.right")
                     }
                     .buttonStyle(AppIconButtonStyle(selected: showsWorkspaceChanges))
                     .accessibilityLabel("Workspace changes")
                     .accessibilityIdentifier("workspace-changes-toggle")
-                    .help(showsWorkspaceChanges ? "Hide changes panel" : "Review workspace changes")
+                    .help(showsWorkspaceChanges ? "Hide changes" : "Review changes in this folder")
                 }
             }
-            .padding(.horizontal, compact ? 10 : 16)
-            .frame(maxHeight: .infinity)
         }
-        .frame(height: 68)
-        .background(AppStyle.canvas)
+    }
+
+    // MARK: Model
+
+    private var modelButton: some View {
+        Button {
+            showsModelBrowser.toggle()
+        } label: {
+            ComposerPill(
+                text: showsPaidModelSelection ? effectiveProviderModel : (selectedModel?.displayName ?? conversation.model),
+                detail: showsPaidModelSelection ? selectedProvider?.name ?? "" : "",
+                symbol: showsPaidModelSelection ? "cloud" : nil,
+                showsArrow: true
+            )
+        }
+        .buttonStyle(.plain)
+        .frame(maxWidth: 260)
+        .fixedSize()
+        .accessibilityLabel("Model")
+        .accessibilityValue(showsPaidModelSelection ? effectiveProviderModel : (selectedModel?.displayName ?? conversation.model))
+        .accessibilityIdentifier("chat-model-picker")
+        .help("Choose the model that answers")
+        .popover(isPresented: $showsModelBrowser, arrowEdge: .top) {
+            modelBrowser
+        }
     }
 
     private var modelBrowser: some View {
@@ -458,7 +491,7 @@ struct ChatView: View {
                 Spacer()
                 AppStatusChip(
                     modelFilter == .online ? "API providers" : (hubModels.isEmpty ? "MLX" : "Hugging Face"),
-                    color: modelFilter == .online ? AppStyle.coral : AppStyle.green
+                    color: modelFilter == .online ? AppStyle.brand : AppStyle.green
                 )
             }
             .padding(.horizontal, 12)
@@ -551,7 +584,6 @@ struct ChatView: View {
             HStack(spacing: 12) {
                 AppIconTile(
                     symbol: modelIcon(model),
-                    color: model.supportsVision ? .teal : AppStyle.accent,
                     size: 36
                 )
 
@@ -575,7 +607,7 @@ struct ChatView: View {
                             AppBadge(capability.capitalized)
                         }
                         if let contextLength = model.contextLength {
-                            AppBadge("\(contextLength.formatted()) ctx", color: .teal)
+                            AppBadge("\(contextLength.formatted()) ctx")
                         }
                     }
                     .font(.caption2)
@@ -629,7 +661,7 @@ struct ChatView: View {
         .accessibilityLabel("\(model.displayName), \(model.cached ? "ready" : "download")")
     }
 
-    private func workspaceMenu(compact: Bool) -> some View {
+    private var workspaceMenu: some View {
         Menu {
             Button {
                 conversation.workspaceID = nil
@@ -680,36 +712,13 @@ struct ChatView: View {
                 }
             }
         } label: {
-            HStack(spacing: 6) {
+            HStack(spacing: 0) {
                 if isAddingWorkspace
-                    || selectedWorkspace.map({
-                        appState.indexingWorkspaces.contains($0.id)
-                    }) == true {
-                    ProgressView()
-                        .controlSize(.small)
-                } else {
-                    Image(systemName: "folder")
+                    || selectedWorkspace.map({ appState.indexingWorkspaces.contains($0.id) }) == true {
+                    ProgressView().controlSize(.mini)
                 }
-                if !compact {
-                    Text(selectedWorkspace?.name ?? "Repository")
-                        .lineLimit(1)
-                    if let workspace = selectedWorkspace {
-                        Text("\(workspace.fileCount)")
-                            .foregroundStyle(AppStyle.inkMuted)
-                            .monospacedDigit()
-                    }
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 8, weight: .semibold))
-                        .foregroundStyle(AppStyle.inkMuted)
-                }
+                ComposerPill(text: selectedWorkspace?.name ?? "Work in a folder", symbol: "folder", showsArrow: true)
             }
-            .font(.system(size: 12.5, weight: .medium))
-            .foregroundStyle(AppStyle.ink)
-            .padding(.horizontal, compact ? 9 : 13)
-            .frame(height: 32)
-            .background(AppStyle.surface, in: Capsule())
-            .overlay(Capsule().strokeBorder(AppStyle.line, lineWidth: 1))
-            .contentShape(Capsule())
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Repository picker")
         }
@@ -806,75 +815,8 @@ struct ChatView: View {
         .onDisappear(perform: commitGenerationControlDrafts)
     }
 
-    private func routeMenu(compact: Bool) -> some View {
-        Menu {
-            Section("Request route") {
-                ForEach(ChatRouteMode.allCases) { mode in
-                    Button {
-                        routeModeValue = mode.rawValue
-                        selectAvailableProviderIfNeeded()
-                    } label: {
-                        if mode == routeMode {
-                            Label(mode.title, systemImage: "checkmark")
-                        } else {
-                            Label(mode.title, systemImage: mode.icon)
-                        }
-                    }
-                    .disabled(mode.usesExternal && !externalRoutingAvailable)
-                }
-            }
-
-            if routeMode.usesExternal {
-                Divider()
-                if availableProviders.isEmpty && appState.teamIsConnected {
-                    Text("Paid API configured by host")
-                } else if availableProviders.isEmpty {
-                    Text("Add an API in Server")
-                } else {
-                    Section("Paid API model") {
-                        ForEach(availableProviders) { provider in
-                            Menu(provider.name) {
-                                let models = provider.models.filter { $0 != "*" }
-                                if models.isEmpty {
-                                    providerModelButton(
-                                        provider: provider,
-                                        model: conversation.model,
-                                        title: "Same model name"
-                                    )
-                                } else {
-                                    ForEach(models, id: \.self) { model in
-                                        providerModelButton(
-                                            provider: provider,
-                                            model: model,
-                                            title: model
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        } label: {
-            ChatControlLabel(
-                title: routeMode.shortTitle,
-                symbol: routeMode.icon,
-                selected: routeMode.usesExternal,
-                isMenu: true,
-                compact: compact
-            )
-        }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .frame(height: 32)
-        .accessibilityLabel("Inference route")
-        .accessibilityValue(routeMode.title)
-        .help(routeMode.help)
-    }
-
-    private func inferenceHostMenu(compact: Bool) -> some View {
+    /// Where the answer is worked out: this Mac, another one, or a paid API.
+    private var placeMenu: some View {
         Menu {
             Section("Run this chat on") {
                 ForEach(inferenceHostOptions) { option in
@@ -897,27 +839,63 @@ struct ChatView: View {
                             && (!option.isOnline || option.detail == "Model unavailable")
                     )
                 }
+                if let selected = selectedInferenceHostOption { Text(selected.detail) }
             }
-            if let selected = selectedInferenceHostOption {
-                Divider()
-                Text(selected.detail)
+            Section("Paid API") {
+                ForEach(ChatRouteMode.allCases) { mode in
+                    Button {
+                        routeModeValue = mode.rawValue
+                        selectAvailableProviderIfNeeded()
+                    } label: {
+                        if mode == routeMode {
+                            Label(mode.title, systemImage: "checkmark")
+                        } else {
+                            Label(mode.title, systemImage: mode.icon)
+                        }
+                    }
+                    .disabled(mode.usesExternal && !externalRoutingAvailable)
+                }
+                if availableProviders.isEmpty { Text(appState.teamIsConnected ? "Paid API configured by host" : "Add an API in Server") }
             }
-            Text("Falls back only if the preferred device fails before sending output.")
+            if routeMode.usesExternal, !availableProviders.isEmpty {
+                Section("Paid API model") {
+                    ForEach(availableProviders) { provider in
+                        Menu(provider.name) {
+                            let models = provider.models.filter { $0 != "*" }
+                            if models.isEmpty {
+                                providerModelButton(provider: provider, model: conversation.model, title: "Same model name")
+                            } else {
+                                ForEach(models, id: \.self) { model in
+                                    providerModelButton(provider: provider, model: model, title: model)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         } label: {
-            ChatControlLabel(
-                title: selectedInferenceHostOption?.name ?? "Automatic",
-                symbol: selectedInferenceHostID == InferenceHostOption.automaticID
-                    ? "point.3.connected.trianglepath.dotted" : "desktopcomputer",
-                isMenu: true,
-                compact: compact
+            ComposerPill(
+                text: routeMode == .externalOnly ? "Paid API" : placeName,
+                detail: routeMode == .localFirst || routeMode == .externalFirst ? "+ API" : "",
+                symbol: routeMode == .externalOnly ? "cloud" : "laptopcomputer",
+                showsArrow: true
             )
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
-        .frame(height: 32)
-        .accessibilityLabel("Preferred inference device")
-        .help("Choose the first device for this chat")
+        .fixedSize()
+        .accessibilityLabel("Where this chat runs")
+        .accessibilityValue("\(selectedInferenceHostOption?.name ?? "Automatic"), \(routeMode.title)")
+        .help(routeMode.help)
+    }
+
+    /// With one device there is nothing to choose, so its own name says more than "Automatic".
+    private var placeName: String {
+        let devices = inferenceHostOptions.filter { $0.id != InferenceHostOption.automaticID }
+        let chosen = selectedInferenceHostID == InferenceHostOption.automaticID && devices.count == 1
+            ? devices[0] : selectedInferenceHostOption
+        return chosen?.id == InferenceHostOption.localID ? "This Mac" : chosen?.name ?? "Automatic"
     }
 
     private func providerModelButton(
@@ -939,82 +917,36 @@ struct ChatView: View {
 
     private var messageList: some View {
         let messages: [ChatMessage] = conversation.orderedMessages
-        let scrollSignal = [
-            messages.last?.content ?? "",
-            messages.last?.reasoningContent ?? "",
-            messages.last?.toolCallsJSON ?? "",
-            messages.last?.toolActivityJSON ?? "",
-        ].joined(separator: "|")
-
-        return ScrollViewReader { (proxy: ScrollViewProxy) in
-            ScrollView(.vertical, showsIndicators: true) {
-                VStack(alignment: .leading, spacing: 0) {
-                    if messages.isEmpty {
-                        VStack(spacing: 16) {
-                            Image(nsImage: NSImage(named: NSImage.applicationIconName) ?? NSImage())
-                                .resizable()
-                                .scaledToFit()
-                                .frame(width: 64, height: 64)
-                                .accessibilityHidden(true)
-                            Text("What are we working on?")
-                                .font(AppStyle.display(34))
-                                .kerning(-1)
-                                .foregroundStyle(AppStyle.ink)
-                            AppStatusChip(
-                                selectedModel?.displayName ?? conversation.model,
-                                color: AppStyle.coral
-                            )
-                            if let workspace = selectedWorkspace {
-                                AppBadge(workspace.name, symbol: "folder", color: AppStyle.accent)
-                            }
-                        }
-                        .padding(28)
-                        .frame(maxWidth: .infinity, minHeight: 340)
-                    } else {
-                        ForEach(messages, id: \.id) { message in
-                            MessageRow(
-                                message: message,
-                                showsReasoning: showReasoning,
-                                isStreaming: activeAssistant?.id == message.id
-                                    && generationTask != nil,
-                                workspaceRoot: selectedWorkspace?.path,
-                                onEdit: { edit(message) },
-                                onRegenerate: regenerateAction(
-                                    for: message,
-                                    in: messages
-                                )
-                            )
-                            .id(message.id)
-                        }
-                    }
-
-                    Color.clear
-                        .frame(height: 1)
-                        .id(Self.bottomAnchor)
-                        .accessibilityIdentifier("chat-scroll-bottom")
-                }
-                .padding(.vertical, 10)
-            }
-            .defaultScrollAnchor(messages.isEmpty ? .top : .bottom)
-            .onAppear {
-                proxy.scrollTo(Self.bottomAnchor, anchor: .bottom)
-            }
-            .onChange(of: conversation.id) {
-                proxy.scrollTo(Self.bottomAnchor, anchor: .bottom)
-            }
-            .onChange(of: messages.count) {
-                withAnimation(.easeOut(duration: 0.18)) {
-                    proxy.scrollTo(Self.bottomAnchor, anchor: .bottom)
+        let last = messages.last
+        return FollowingScroll(
+            signal: [
+                "\(messages.count)",
+                last?.content ?? "",
+                last?.reasoningContent ?? "",
+                last?.toolCallsJSON ?? "",
+                last?.toolActivityJSON ?? "",
+            ],
+            jumpSignal: sentCount,
+            bottomIdentifier: "chat-scroll-bottom"
+        ) {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(messages, id: \.id) { message in
+                    MessageRow(
+                        message: message,
+                        showsReasoning: showReasoning,
+                        isStreaming: activeAssistant?.id == message.id && generationTask != nil,
+                        workspaceRoot: selectedWorkspace?.path,
+                        onEdit: { edit(message) },
+                        onRegenerate: regenerateAction(for: message, in: messages)
+                    )
+                    .id(message.id)
                 }
             }
-            .task(id: scrollSignal) {
-                try? await Task.sleep(for: .milliseconds(100))
-                guard !Task.isCancelled else { return }
-                proxy.scrollTo(Self.bottomAnchor, anchor: .bottom)
-            }
+            .padding(.vertical, 12)
         }
     }
 
+    /// Files that go with the messages, and the note that older turns were summarized.
     @ViewBuilder
     private var contextStrip: some View {
         if !conversation.orderedAttachments.isEmpty || conversation.contextSummary != nil {
@@ -1030,10 +962,10 @@ struct ChatView: View {
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("context-summary")
                         .font(.caption.weight(.medium))
-                        .foregroundStyle(AppStyle.green)
+                        .foregroundStyle(AppStyle.inkMuted)
                         .padding(.horizontal, 10)
                         .frame(height: 28)
-                        .background(AppStyle.green.opacity(0.1), in: Capsule())
+                        .background(AppStyle.inset, in: Capsule())
                         .help("Older messages remain in chat history but the model receives this summary instead")
                         .popover(isPresented: $showsContextSummary) {
                             ScrollView {
@@ -1049,127 +981,103 @@ struct ChatView: View {
                         AttachmentChip(attachment: attachment) { remove(attachment) }
                     }
                 }
-                .padding(.horizontal, 24)
-                .padding(.top, 8)
+                .padding(.horizontal, 12)
+                .padding(.top, 12)
             }
-            .frame(maxWidth: 900)
-            .frame(maxWidth: .infinity)
         }
     }
 
     private var composer: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            VoiceStatus()
-            TextField("Message MachBoost", text: $draft, axis: .vertical)
-                    .focused($composerIsFocused)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 14.5))
-                    .lineLimit(1...10)
-                    .padding(.horizontal, 18)
-                    .padding(.top, 16)
-                    .padding(.bottom, 12)
-                    .onSubmit {
-                        guard !isGenerating else { return }
-                        send()
-                    }
-                    .onAppear {
-                        if ProcessInfo.processInfo.environment["MACHBOOST_UI_TESTING"] == "1" {
-                            composerIsFocused = true
-                        }
-                    }
-
-            HStack(alignment: .center, spacing: 8) {
-                Button {
-                    isImporting = true
-                } label: {
-                    Image(systemName: "paperclip")
-                }
-                .buttonStyle(AppIconButtonStyle())
-                .accessibilityLabel("Attach files")
-                .help("Attach documents, text, code, a folder, or images")
-
-                AppFlowLayout(spacing: 4, rowSpacing: 4) {
-                    developerModeButton
-                    if codingSessionAvailable {
-                        permissionMenu
-                        if let sandboxStatus { sandboxMenu(sandboxStatus) }
-                    }
-                    if reasoningOptions.isAvailable {
-                        reasoningButton
-                    }
-                    if appState.mcpServers.contains(where: \.enabled) {
-                        extensionToolsButton
-                    }
-                    if picturesAvailable {
-                        picturesButton
-                    }
-                    if selectedWorkspace != nil, !codingSessionAvailable {
-                        repositoryContextButton
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-                VoiceButton(text: $draft) { send() }
-                Group {
-                    if isGenerating {
-                        Button {
-                            stop()
-                        } label: {
-                            Image(systemName: "stop.fill")
-                                .font(.system(size: 11, weight: .bold))
-                                .foregroundStyle(AppStyle.ink)
-                                .frame(width: 32, height: 32)
-                                .background(AppStyle.inset, in: Circle())
-                                .overlay(Circle().strokeBorder(AppStyle.line, lineWidth: 1))
-                                .contentShape(Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Stop generation")
-                        .accessibilityIdentifier("stop-generation")
-                        .help("Stop generation")
-                        .keyboardShortcut(.escape, modifiers: [])
-                    } else {
-                        Button {
-                            send()
-                        } label: {
-                            Image(systemName: "arrow.up")
-                                .font(.system(size: 13, weight: .bold))
-                                .foregroundStyle(AppStyle.onBrand)
-                                .frame(width: 32, height: 32)
-                                .background(AppStyle.brand, in: Circle())
-                                .contentShape(Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .opacity(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.3 : 1)
-                        .disabled(
-                            draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        )
-                        .accessibilityLabel("Send message")
-                        .help("Send")
-                        .keyboardShortcut(.return, modifiers: .command)
-                    }
-                }
-                .frame(width: 34, height: 34)
-            }
-            .padding(.horizontal, 10)
-            .padding(.bottom, 10)
+        let stopReply: (() -> Void)? = isGenerating ? { stop() } : nil
+        let addFiles: ([URL]) -> Void = { importAttachments(.success($0)) }
+        return MessageComposer(
+            placeholder: "Message MachBoost",
+            text: $draft,
+            isFocused: $composerIsFocused,
+            canSend: !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            commands: commands,
+            stop: stopReply,
+            drop: addFiles,
+            submit: { send() }
+        ) {
+            contextStrip
+        } leading: {
+            addMenu
+            if appState.mcpServers.contains(where: \.enabled) { extensionToolsButton }
+            if picturesAvailable { picturesButton }
+            if selectedWorkspace != nil, !codingSessionAvailable { repositoryContextButton }
+        } trailing: {
+            modelButton
+            if reasoningOptions.isAvailable { reasoningButton }
         }
-        .background(AppStyle.surface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .strokeBorder(composerIsFocused ? AppStyle.brand.opacity(0.4) : AppStyle.line, lineWidth: 1)
-        }
-        .shadow(color: .black.opacity(0.07), radius: 20, x: 0, y: 8)
-        .animation(.easeOut(duration: 0.15), value: composerIsFocused)
-        .modifier(BotColumn())
         .modifier(ReplyReader(reply: replyToRead) { reply in
             let message = conversation.messages.first { $0.id.uuidString == reply.id }
             guard let message, !message.wasCancelled else { return nil }
             return reply.ending(with: message.content)
         })
-        .padding(.top, 8)
-        .padding(.bottom, 16)
-        .background(AppStyle.canvas)
+        .padding(.top, 6)
+    }
+
+    /// Where the work happens and what it may touch, in one line under the message box.
+    private var locationBar: some View {
+        AppFlowLayout(spacing: 2, rowSpacing: 0) {
+            workspaceMenu
+            if selectedWorkspace != nil {
+                developerModeButton
+                if codingSessionAvailable {
+                    permissionMenu
+                    if let sandboxStatus { sandboxMenu(sandboxStatus) }
+                }
+            }
+            placeMenu
+        }
+        .padding(.leading, 4)
+        .modifier(BotColumn())
+        .padding(.top, 4)
+        .padding(.bottom, 10)
+    }
+
+    private var addMenu: some View {
+        Menu {
+            Button { isImporting = true } label: { Label("Add files or photos…", systemImage: "paperclip") }
+            Button(action: chooseWorkspace) { Label("Work in a folder…", systemImage: "folder") }
+            Divider()
+            Button { draft = "/" ; composerIsFocused = true } label: { Label("Commands", systemImage: "slash.circle") }
+        } label: {
+            ComposerPill(symbol: "plus")
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .accessibilityLabel("Add to this message")
+        .accessibilityIdentifier("chat-add")
+        .help("Add files, photos, or a folder. You can also drop them here.")
+    }
+
+    private var commands: [ComposerCommand] {
+        var commands = [
+            ComposerCommand(id: "model", title: "Change the model", symbol: "cpu") { showsModelBrowser = true },
+            ComposerCommand(id: "files", title: "Add files or photos", symbol: "paperclip") { isImporting = true },
+            ComposerCommand(id: "folder", title: "Work in a folder", symbol: "folder", run: chooseWorkspace),
+            ComposerCommand(id: "new", title: "Start a new chat", symbol: "square.and.pencil", run: newChat),
+        ]
+        if picturesAvailable {
+            commands.append(.init(id: "pictures", title: picturesEnabled ? "Stop making pictures" : "Make pictures", symbol: "photo") { picturesEnabled.toggle() })
+        }
+        if appState.mcpServers.contains(where: \.enabled) {
+            commands.append(.init(id: "tools", title: extensionToolsEnabled ? "Turn connected tools off" : "Use connected tools", symbol: "wrench.and.screwdriver") { extensionToolsEnabled.toggle() })
+        }
+        if codingSessionAvailable {
+            commands.append(.init(id: "changes", title: "Review changes", symbol: "plus.forwardslash.minus") {
+                showsWorkspaceChanges = true
+                refreshWorkspaceChanges()
+            })
+        }
+        if !isGenerating, !manualCompactionCandidates.isEmpty {
+            commands.append(.init(id: "summarize", title: "Summarize older messages", symbol: "text.append", run: summarizeNow))
+        }
+        return commands
     }
 
     private var replyToRead: ReplyReader.Reply? {
@@ -1180,12 +1088,7 @@ struct ChatView: View {
         Button {
             showsReasoningControls.toggle()
         } label: {
-            ChatControlLabel(
-                title: reasoningOptions.selection(reasoningStrength)?.title ?? "Off",
-                symbol: "brain",
-                selected: effectiveReasoningStrength != nil,
-                isMenu: true
-            )
+            ComposerPill(text: reasoningOptions.selection(reasoningStrength)?.title ?? "Off", symbol: "brain")
         }
         .buttonStyle(.plain)
         .fixedSize()
@@ -1286,7 +1189,7 @@ struct ChatView: View {
                 showsWorkspaceChanges = false
             }
         } label: {
-            ChatControlLabel(title: "Dev mode", symbol: "terminal", selected: codingSessionAvailable)
+            ComposerPill(text: "Dev mode", symbol: "terminal", isOn: codingSessionAvailable)
         }
         .buttonStyle(.plain)
         .fixedSize()
@@ -1303,10 +1206,7 @@ struct ChatView: View {
         Button {
             extensionToolsEnabled.toggle()
         } label: {
-            ChatControlLabel(
-                title: "Tools", symbol: "wrench.and.screwdriver",
-                selected: extensionToolsEnabled, tint: .teal
-            )
+            ComposerPill(text: extensionToolsEnabled ? "Tools" : "", symbol: "wrench.and.screwdriver", isOn: extensionToolsEnabled)
         }
         .buttonStyle(.plain)
         .fixedSize()
@@ -1323,7 +1223,7 @@ struct ChatView: View {
         Button {
             picturesEnabled.toggle()
         } label: {
-            ChatControlLabel(title: "Pictures", symbol: "photo", selected: picturesEnabled, tint: .teal)
+            ComposerPill(text: picturesEnabled ? "Pictures" : "", symbol: "photo", isOn: picturesEnabled)
         }
         .buttonStyle(.plain)
         .fixedSize()
@@ -1337,10 +1237,7 @@ struct ChatView: View {
         Button {
             repositoryContextEnabled.toggle()
         } label: {
-            ChatControlLabel(
-                title: "Repo context", symbol: "text.magnifyingglass",
-                selected: repositoryContextEnabled, tint: .teal
-            )
+            ComposerPill(text: repositoryContextEnabled ? "Folder search" : "", symbol: "text.magnifyingglass", isOn: repositoryContextEnabled)
         }
         .buttonStyle(.plain)
         .fixedSize()
@@ -1378,19 +1275,12 @@ struct ChatView: View {
                 }
             }
         } label: {
-            ChatControlLabel(
-                title: permissionMode.title,
-                symbol: permissionMode.icon,
-                selected: permissionMode == .bypass,
-                tint: .orange,
-                isMenu: true
-            )
+            ComposerPill(text: permissionMode.title, symbol: permissionMode.icon, isWarning: permissionMode == .bypass, showsArrow: true)
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
-        .frame(height: 32)
         .accessibilityLabel("Coding permission mode")
         .accessibilityValue(permissionMode.title)
         .accessibilityIdentifier("coding-permission-mode")
@@ -1866,6 +1756,7 @@ struct ChatView: View {
         }
 
         draft = ""
+        sentCount += 1
         let user = ChatMessage(role: .user, content: text, conversation: conversation)
         conversation.messages.append(user)
         if conversation.messages.filter({ $0.role == .user }).count == 1 {
@@ -2758,26 +2649,6 @@ struct ChatView: View {
         modelContext.delete(attachment)
         try? modelContext.save()
     }
-
-    @ViewBuilder
-    private func capabilityIcons(for model: CatalogModel) -> some View {
-        HStack(spacing: 7) {
-            if model.supportsVision {
-                Image(systemName: "eye")
-                    .help("Vision")
-            }
-            if model.supportsReasoning {
-                Image(systemName: "brain")
-                    .help("Reasoning")
-            }
-            if model.supportsTools {
-                Image(systemName: "wrench.and.screwdriver")
-                    .help("Tool calling")
-            }
-        }
-        .font(.caption)
-        .foregroundStyle(.secondary)
-    }
 }
 
 struct PaidModelChoice: Identifiable {
@@ -2829,54 +2700,36 @@ private enum ModelBrowserFilter: String, CaseIterable, Identifiable {
     }
 }
 
-private struct ChatControlLabel: View {
-    let title: String
-    let symbol: String
-    var selected = false
-    var tint: Color = AppStyle.accent
-    var isMenu = false
-    var compact = false
-    @State private var isHovered = false
+private struct StarterButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View { Starter(configuration: configuration) }
 
-    var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: symbol)
-                .font(.system(size: 13, weight: .medium))
-                .frame(width: 16, height: 16)
-            if !compact {
-                Text(title)
-                    .font(.system(size: 12, weight: .medium))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                if isMenu {
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 8, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                }
-            }
+    private struct Starter: View {
+        let configuration: ButtonStyle.Configuration
+        @State private var isHovered = false
+
+        var body: some View {
+            configuration.label
+                .labelStyle(StarterLabelStyle())
+                .font(.system(size: 13))
+                .foregroundStyle(AppStyle.ink)
+                .padding(.horizontal, 12)
+                .frame(height: 34)
+                .background(isHovered ? AppStyle.hover : .clear, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay { RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(AppStyle.line, lineWidth: 1) }
+                .opacity(configuration.isPressed ? 0.7 : 1)
+                .contentShape(Rectangle())
+                .onHover { isHovered = $0 }
+                .animation(.easeOut(duration: 0.1), value: isHovered)
         }
-        .padding(.horizontal, compact ? 8 : 11)
-        .frame(height: 30)
-        .foregroundStyle(selected ? AppStyle.ink : AppStyle.inkMuted)
-        .background(
-            selected ? AppStyle.surface : isHovered ? AppStyle.hover : Color.clear,
-            in: Capsule()
-        )
-        .overlay {
-            if selected {
-                Capsule().strokeBorder(AppStyle.line, lineWidth: 1)
-            }
+    }
+}
+
+private struct StarterLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 7) {
+            configuration.icon.font(.system(size: 12)).foregroundStyle(AppStyle.inkMuted)
+            configuration.title
         }
-        .overlay(alignment: .topTrailing) {
-            if selected {
-                Circle().fill(tint).frame(width: 6, height: 6).offset(x: -3, y: 3)
-            }
-        }
-        .contentShape(Capsule())
-        .animation(.easeOut(duration: 0.12), value: isHovered)
-        .onHover { isHovered = $0 }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(title)
     }
 }
 
@@ -2930,7 +2783,7 @@ private enum ChatRouteMode: String, CaseIterable, Identifiable {
 private struct MessageRow: View {
     @Bindable var message: ChatMessage
     @State private var showsCodeChanges = false
-    @State private var expandedToolIDs: Set<String> = []
+    @State private var hasCopied = false
     @State private var isHovered = false
     let showsReasoning: Bool
     let isStreaming: Bool
@@ -2948,19 +2801,22 @@ private struct MessageRow: View {
                     MessageBubble(side: .owner) { messageBody }
                 }
             } else {
-                VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 6) {
                     messageBody
-                    HStack(spacing: 12) {
-                        if hasStats { stats.fixedSize() }
-                        Spacer(minLength: 0)
-                        if !isStreaming {
-                            messageActions.modifier(ShownOnHover(isHovered: isHovered || onRegenerate != nil))
+                    if !isStreaming {
+                        HStack(spacing: 10) {
+                            messageActions
+                            if hasStats { stats }
+                            Spacer(minLength: 0)
                         }
+                        // Lines the first icon up with the words above it.
+                        .padding(.leading, -8)
+                        .modifier(ShownOnHover(isHovered: isHovered || onRegenerate != nil))
                     }
                 }
             }
         }
-        .padding(.top, message.role == .user ? 22 : 12)
+        .padding(.top, message.role == .user ? 26 : 14)
         .modifier(BotColumn(isTrailing: message.role == .user))
         .contentShape(Rectangle())
         .onHover { isHovered = $0 }
@@ -2994,35 +2850,24 @@ private struct MessageRow: View {
     }
 
     private var messageActions: some View {
-        HStack(spacing: 2) {
-            Button(action: copyMessage) {
-                Image(systemName: "doc.on.doc")
-                    .frame(width: 28, height: 28)
-            }
-            .buttonStyle(AppIconButtonStyle())
-            .accessibilityLabel("Copy message")
-            .help("Copy message")
+        HStack(spacing: 0) {
+            Button(action: copyMessage) { Image(systemName: hasCopied ? "checkmark" : "doc.on.doc") }
+                .contentTransition(.symbolEffect(.replace))
+                .accessibilityLabel("Copy message")
+                .help("Copy message")
             if message.role == .user {
-                Button(action: onEdit) {
-                    Image(systemName: "pencil")
-                        .frame(width: 28, height: 28)
-                }
-                .buttonStyle(AppIconButtonStyle())
-                .accessibilityLabel("Edit and resend")
-                .help("Edit and resend")
+                Button(action: onEdit) { Image(systemName: "pencil") }
+                    .accessibilityLabel("Edit and resend")
+                    .help("Edit and resend")
             }
             if let onRegenerate {
-                Button(action: onRegenerate) {
-                    Image(systemName: "arrow.clockwise")
-                        .frame(width: 28, height: 28)
-                }
-                .buttonStyle(AppIconButtonStyle())
-                .accessibilityLabel("Regenerate response")
-                .accessibilityIdentifier("regenerate-response")
-                .help("Regenerate")
+                Button(action: onRegenerate) { Image(systemName: "arrow.clockwise") }
+                    .accessibilityLabel("Regenerate response")
+                    .accessibilityIdentifier("regenerate-response")
+                    .help("Regenerate")
             }
         }
-        .foregroundStyle(.secondary)
+        .buttonStyle(AppIconButtonStyle())
     }
 
     private var hasStats: Bool {
@@ -3048,32 +2893,21 @@ private struct MessageRow: View {
             MessageContentView(content: visibleContent)
         }
         if !toolActivities.isEmpty {
-            toolActivityList(toolActivities)
+            toolActivityList(toolActivities, isLive: isStreaming)
         }
     }
 
     private var timelineBody: some View {
-        ForEach(timeline) { entry in
-            Group {
-                switch entry.kind {
-                case .reasoning:
-                    if showsReasoning, !entry.text.isEmpty {
-                        reasoningView(
-                            entry.text,
-                            isActive: isStreaming && entry.id == timeline.last?.id
-                        )
-                    }
-                case .content:
-                    if !entry.text.isEmpty {
-                        MessageContentView(
-                            content: CodingWorkspace.visibleAssistantText(entry.text)
-                        )
-                    }
-                case .tools:
-                    if !entry.activities.isEmpty {
-                        toolActivityList(entry.activities)
-                    }
-                }
+        let parts = AnswerPart.parts(timeline, showsReasoning: showsReasoning)
+        return ForEach(parts) { part in
+            let isLast = part.id == parts.last?.id
+            switch part {
+            case let .reasoning(entry):
+                reasoningView(entry.text, isActive: isStreaming && isLast)
+            case let .words(entry):
+                MessageContentView(content: CodingWorkspace.visibleAssistantText(entry.text))
+            case let .steps(_, activities):
+                toolActivityList(activities, isLive: isStreaming && isLast)
             }
         }
     }
@@ -3082,64 +2916,46 @@ private struct MessageRow: View {
         StreamingReasoningDisclosure(reasoning: reasoning, isActive: isActive)
     }
 
+    /// The two numbers that say how fast it was. The rest shows when pointed at.
     private var stats: some View {
-        AppFlowLayout(spacing: 12, rowSpacing: 5) {
-            if let hostName = message.inferenceHostName {
-                Label(
-                    hostName,
-                    systemImage: message.inferenceHostID == InferenceHostOption.localID
-                        ? "desktopcomputer"
-                        : "network"
-                )
-                .help("Inference ran on \(hostName)")
-            }
-            if let source = message.inferenceSource, source == "external" || source == "mixed" {
-                Label(source == "external" ? "Paid API" : "Mixed route", systemImage: "cloud")
-                    .help(message.providerID.map { "Provider: \($0)" } ?? "External provider")
-            }
+        HStack(spacing: 10) {
+            if message.wasCancelled { Text("Stopped") }
             if let rate = message.tokensPerSecond {
-                Label(
-                    "\(rate, specifier: "%.1f") \(message.inferenceSource == "external" ? "effective tok/s" : "tok/s")",
-                    systemImage: "gauge.with.dots.needle.50percent"
-                )
-                .help(
-                    message.inferenceSource == "external"
-                        ? "Completion tokens divided by paid-provider request latency; upstream decode time was not reported"
-                        : "Model tokens per decode second, including reasoning and tool protocol"
-                )
+                Text("\(rate, specifier: "%.1f") \(message.inferenceSource == "external" ? "effective tok/s" : "tok/s")")
             }
             if let ttft = message.timeToFirstTokenSeconds {
-                Label("\(ttft, specifier: "%.2f")s TTFT", systemImage: "timer")
-                    .help(ttftHelp)
+                Text("\(ttft, specifier: "%.2f") s to first word")
                     .accessibilityElement(children: .ignore)
                     .accessibilityIdentifier("message-ttft")
                     .accessibilityLabel(String(format: "Time to first output: %.2f seconds", ttft))
             }
-            if let cached = message.cachedPromptTokens,
-               let prompt = message.promptTokens,
-               cached > 0,
-               prompt > 0 {
-                Text("\(cached)/\(prompt) prefix cached")
-                    .help("Prompt tokens reused without full prefill")
-            }
-            if let tokens = message.generatedTokens {
-                Text("\(tokens) total model tokens")
-                    .help("Includes answer, reasoning, and tool protocol tokens")
-            }
-            if let latency = message.providerLatencySeconds {
-                Text("\(latency, specifier: "%.2f")s API")
+            if let source = message.inferenceSource, source == "external" || source == "mixed" {
+                Text(source == "external" ? "Paid API" : "Mixed route")
             }
             if let cost = message.providerCostUSD, cost > 0 {
                 Text(cost, format: .currency(code: "USD").precision(.fractionLength(4...6)))
-                    .help("Estimated provider cost from configured token pricing")
-            }
-            if message.wasCancelled {
-                Text("Stopped")
             }
         }
-        .font(.system(size: 10).monospacedDigit())
-        .foregroundStyle(.secondary)
-        .padding(.top, 6)
+        .font(.system(size: 11.5).monospacedDigit())
+        .foregroundStyle(AppStyle.inkFaint)
+        .lineLimit(1)
+        .fixedSize()
+        .help(statsHelp)
+    }
+
+    private var statsHelp: String {
+        var lines: [String] = []
+        if let hostName = message.inferenceHostName { lines.append("Ran on \(hostName)") }
+        if let provider = message.providerID { lines.append("Provider: \(provider)") }
+        if message.timeToFirstTokenSeconds != nil { lines.append(ttftHelp) }
+        if let cached = message.cachedPromptTokens, let prompt = message.promptTokens, cached > 0, prompt > 0 {
+            lines.append("\(cached) of \(prompt) prompt tokens were still in memory")
+        }
+        if let tokens = message.generatedTokens { lines.append("\(tokens) tokens written, with thinking and tool calls") }
+        if let latency = message.providerLatencySeconds {
+            lines.append(String(format: "%.2f s at the paid API", latency))
+        }
+        return lines.joined(separator: "\n")
     }
 
     private var ttftHelp: String {
@@ -3198,60 +3014,14 @@ private struct MessageRow: View {
         return (try? JSONDecoder().decode([AssistantTimelineEntry].self, from: data)) ?? []
     }
 
-    private func toolActivityList(_ activities: [CodingToolActivity]) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+    private func toolActivityList(_ activities: [CodingToolActivity], isLive: Bool) -> some View {
+        let steps = activities.filter { !ChatPictures.supports($0.call) }
+        return VStack(alignment: .leading, spacing: 8) {
             ForEach(activities.filter { ChatPictures.supports($0.call) }) { activity in
                 ChatPictureView(activity: activity, conversationID: message.conversation?.id)
             }
-            ForEach(activities.filter { !ChatPictures.supports($0.call) }) { activity in
-                VStack(alignment: .leading, spacing: 0) {
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.14)) {
-                            if expandedToolIDs.contains(activity.id) {
-                                expandedToolIDs.remove(activity.id)
-                            } else {
-                                expandedToolIDs.insert(activity.id)
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 8) {
-                            Image(
-                                systemName: expandedToolIDs.contains(activity.id)
-                                    ? "chevron.down"
-                                    : "chevron.right"
-                            )
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 12)
-                            Image(systemName: statusIcon(activity.state))
-                                .foregroundStyle(statusColor(activity.state))
-                                .frame(width: 16)
-                            Text(summary(of: activity))
-                                .font(.callout.weight(.medium))
-                                .lineLimit(1)
-                            Spacer()
-                            Text(statusLabel(activity.state))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    if expandedToolIDs.contains(activity.id) {
-                        toolActivityDetails(activity)
-                            .padding(.top, 8)
-                            .padding(.leading, 20)
-                    }
-                }
-                .accessibilityIdentifier("tool-call-\(activity.call.function.name)")
-                .padding(12)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(AppStyle.surface, in: RoundedRectangle(cornerRadius: 8))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 8)
-                        .stroke(AppStyle.line.opacity(0.65), lineWidth: 1)
-                }
+            if !steps.isEmpty {
+                ToolSteps(activities: steps, isLive: isLive, title: summary, details: toolActivityDetails)
             }
             if activities.contains(where: { !$0.fileChanges.isEmpty }) {
                 codeChanges(activities)
@@ -3305,18 +3075,20 @@ private struct MessageRow: View {
             } label: {
                 HStack {
                     Label(
-                        "Code changes (\(changes.count))",
-                        systemImage: "doc.badge.gearshape"
+                        changes.count == 1 ? "1 file changed" : "\(changes.count) files changed",
+                        systemImage: "plus.forwardslash.minus"
                     )
                     Spacer()
-                    Image(systemName: showsCodeChanges ? "chevron.down" : "chevron.right")
-                        .font(.caption.weight(.semibold))
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(AppStyle.inkFaint)
+                        .rotationEffect(.degrees(showsCodeChanges ? 90 : 0))
                 }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .font(.callout.weight(.semibold))
-            .foregroundStyle(AppStyle.green)
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(AppStyle.ink)
             .accessibilityIdentifier("code-changes")
 
             if showsCodeChanges {
@@ -3355,48 +3127,15 @@ private struct MessageRow: View {
                             }
                             .frame(maxHeight: 280)
                             .padding(8)
-                            .background(Color(nsColor: .textBackgroundColor))
-                            .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                            .background(AppStyle.inset, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                         }
                     }
                 }
                 .padding(.top, 4)
             }
         }
-        .padding(10)
-        .background(AppStyle.green.opacity(0.08))
-        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-    }
-
-    private func statusIcon(_ state: CodingToolState) -> String {
-        switch state {
-        case .requested: "wrench.and.screwdriver"
-        case .queued: "clock"
-        case .running: "arrow.trianglehead.2.clockwise.rotate.90"
-        case .succeeded: "checkmark.circle.fill"
-        case .denied: "hand.raised.fill"
-        case .failed: "xmark.circle.fill"
-        }
-    }
-
-    private func statusColor(_ state: CodingToolState) -> Color {
-        switch state {
-        case .requested, .queued, .running: .secondary
-        case .succeeded: .green
-        case .denied: .orange
-        case .failed: .red
-        }
-    }
-
-    private func statusLabel(_ state: CodingToolState) -> String {
-        switch state {
-        case .requested: "Requested"
-        case .queued: "Queued"
-        case .running: "Running"
-        case .succeeded: "Done"
-        case .denied: "Denied"
-        case .failed: "Failed"
-        }
+        .padding(12)
+        .overlay { RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(AppStyle.line, lineWidth: 1) }
     }
 
     private func openFile(_ path: String) {
@@ -3416,6 +3155,11 @@ private struct MessageRow: View {
     private func copyMessage() {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(visibleContent, forType: .string)
+        hasCopied = true
+        Task {
+            try? await Task.sleep(for: .seconds(1.4))
+            hasCopied = false
+        }
     }
 }
 
@@ -3432,37 +3176,30 @@ private struct StreamingReasoningDisclosure: View {
                 }
             } label: {
                 HStack(spacing: 7) {
-                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 12)
-                    if isActive {
-                        ProgressView()
-                            .controlSize(.mini)
-                    } else {
-                        Image(systemName: "sparkle")
-                            .foregroundStyle(.secondary)
-                    }
-                    Text(isActive ? "Reasoning…" : "Reasoning")
-                        .font(.system(size: 12, weight: .medium))
+                    if isActive { ProgressView().controlSize(.mini) }
+                    Text(isActive ? "Thinking" : "Thought about it")
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundStyle(AppStyle.inkFaint)
+                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
                     Spacer()
                 }
-                .padding(.vertical, 7)
+                .font(.system(size: 13.5))
+                .frame(minHeight: 28)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(QuietLineStyle())
             .frame(maxWidth: .infinity, alignment: .leading)
             if isExpanded {
                 MessageContentView(content: reasoning)
-                    .foregroundStyle(.secondary)
-                    .padding(.leading, 16)
+                    .foregroundStyle(AppStyle.inkMuted)
+                    .padding(.leading, 14)
                     .padding(.vertical, 8)
                     .overlay(alignment: .leading) {
                         RoundedRectangle(cornerRadius: 1)
-                            .fill(isActive ? AppStyle.accent.opacity(0.6) : AppStyle.line)
+                            .fill(AppStyle.line)
                             .frame(width: 2)
                     }
-                    .padding(.leading, 5)
             }
         }
         .font(.callout)
