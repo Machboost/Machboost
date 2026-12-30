@@ -62,6 +62,7 @@ struct MachBoostApp: App {
                 }
                 .disabled(!updates.isAvailable)
             }
+            WindowCommands()
         }
 
         MenuBarExtra {
