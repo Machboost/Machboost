@@ -61,39 +61,35 @@ struct ModelsView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack {
-                    AppPageHeading("Models", subtitle: "Your model library")
-                    Spacer()
-                    Button {
-                        Task {
-                            await appState.refreshProviders()
-                            if source == .local { await appState.refreshAll() }
-                        }
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                    }
-                    .buttonStyle(AppIconButtonStyle())
-                    .help("Refresh models")
-                }
-                AppFlowLayout(spacing: 8) {
-                    AppBadge("\(appState.catalog.filter(\.cached).count) downloaded", symbol: "internaldrive")
-                    AppBadge("\(appState.loadedModels.count) loaded", symbol: "memorychip", color: AppStyle.accent)
-                    AppBadge("\(onlineModels.count) online", symbol: "cloud")
-                }
+            HStack(alignment: .center, spacing: 12) {
+                AppPageHeading("Models", subtitle: "\(downloadedModels.count) on this Mac, \(appState.loadedModels.count) loaded")
+                Spacer(minLength: 0)
                 AppSegmentedPicker(
                     "Model source",
                     selection: $source,
                     options: [
-                        .init(value: Source.local, title: Source.local.rawValue, symbol: "desktopcomputer"),
-                        .init(value: Source.online, title: Source.online.rawValue, symbol: "cloud"),
+                        .init(value: Source.local, title: Source.local.rawValue),
+                        .init(value: Source.online, title: Source.online.rawValue),
                     ]
                 )
-                .frame(maxWidth: 300)
+                .frame(width: 180)
+                Button {
+                    Task {
+                        await appState.refreshProviders()
+                        if source == .local { await appState.refreshAll() }
+                    }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .buttonStyle(AppIconButtonStyle())
+                .accessibilityLabel("Refresh models")
+                .help("Refresh models")
             }
-            .padding(24)
-
-            Divider()
+            .padding(.horizontal, 24)
+            .padding(.top, 16)
+            .padding(.bottom, 8)
+            .frame(maxWidth: 1_000)
+            .frame(maxWidth: .infinity)
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
@@ -449,7 +445,6 @@ private struct ModelRow: View {
                     : model.supportsReasoning
                     ? "brain.fill"
                     : model.supportsVision ? "eye.fill" : "text.bubble.fill",
-                color: model.supportsVision ? .teal : AppStyle.accent,
                 size: 38
             )
 
@@ -470,33 +465,17 @@ private struct ModelRow: View {
                         AppBadge("Downloaded", symbol: "checkmark.circle")
                     }
                 }
+                AppFlowLayout(spacing: 16, rowSpacing: 3) {
+                    ForEach(facts, id: \.self) { Text($0) }
+                }
+                .font(.system(size: 12))
+                .foregroundStyle(AppStyle.inkMuted)
                 Text(model.name)
                     .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(AppStyle.inkFaint)
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .textSelection(.enabled)
-                AppFlowLayout(spacing: 5, rowSpacing: 4) {
-                    AppBadge(model.backend.uppercased(), color: .teal)
-                    ForEach(model.capabilities, id: \.self) { capability in
-                        AppBadge(capability.capitalized)
-                    }
-                }
-                AppFlowLayout(spacing: 12, rowSpacing: 4) {
-                    if let size = model.diskSizeGB {
-                        Text("\(size.formatted(.number.precision(.fractionLength(2)))) GB on disk")
-                    } else if let size = model.downloadSizeGB {
-                        Text("~\(size.formatted(.number.precision(.fractionLength(1)))) GB download")
-                    }
-                    if let memory = model.minimumMemoryGB {
-                        Text("\(Int(memory)) GB memory")
-                    }
-                    if let contextLength = model.contextLength {
-                        Text("\(contextLength.formatted()) context")
-                    }
-                }
-                .font(.caption)
-                .foregroundStyle(.secondary)
 
                 if model.support != "ready", let reason = model.supportReason {
                     Text(reason)
@@ -578,6 +557,23 @@ private struct ModelRow: View {
         .buttonStyle(AppIconButtonStyle())
         .padding(.vertical, 16)
         .padding(.horizontal, 4)
+    }
+
+    /// What it can do, and what it needs.
+    private var facts: [String] {
+        var facts: [String] = []
+        // Every model here can chat, so only what sets it apart is worth a word.
+        let skills = model.capabilities.filter { !["chat", "completion"].contains($0.lowercased()) }.map(\.capitalized)
+        if !skills.isEmpty { facts.append(skills.formatted(.list(type: .and, width: .narrow))) }
+        if let size = model.diskSizeGB {
+            facts.append("\(size.formatted(.number.precision(.fractionLength(1)))) GB on disk")
+        } else if let size = model.downloadSizeGB {
+            facts.append("\(size.formatted(.number.precision(.fractionLength(1)))) GB to download")
+        }
+        if let memory = model.minimumMemoryGB { facts.append("needs \(Int(memory)) GB memory") }
+        if let context = model.contextLength { facts.append("\(context.formatted(.number.notation(.compactName))) context") }
+        facts.append(model.backend.uppercased())
+        return facts
     }
 
     private var deleteButton: some View {
