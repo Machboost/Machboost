@@ -8,6 +8,9 @@ extension EnvironmentValues {
 
 struct MessageContentView: View {
     @Environment(\.messageFillsWidth) private var fillsWidth
+    private static let listIndent: CGFloat = 21
+    /// Items of a list sit closer together than paragraphs do.
+    private static let tightList: CGFloat = -5
     let content: String
 
     var body: some View {
@@ -23,31 +26,42 @@ struct MessageContentView: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: fillsWidth ? .infinity : nil, alignment: .leading)
                         .padding(.top, 6)
-                case let .bullet(text):
+                case let .bullet(depth, text):
                     HStack(alignment: .firstTextBaseline, spacing: 9) {
-                        Image(systemName: "circle.fill")
-                            .font(.system(size: 5))
-                            .frame(width: 10)
+                        // A text dot keeps to the line of the words, whatever their size.
+                        Text(depth == 0 ? "●" : "○")
+                            .font(.system(size: 6.5))
+                            .baselineOffset(3)
+                            .foregroundStyle(AppStyle.inkMuted)
+                            .frame(width: 12)
                         prose(text)
                     }
-                case let .numbered(marker, text):
+                    .padding(.leading, CGFloat(depth) * Self.listIndent)
+                    .padding(.top, Self.tightList)
+                case let .numbered(depth, marker, text):
                     HStack(alignment: .firstTextBaseline, spacing: 9) {
                         Text(marker)
-                            .font(.body.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                            .frame(minWidth: 22, alignment: .trailing)
+                            .font((fillsWidth ? AppStyle.prose : AppStyle.bubble).monospacedDigit())
+                            .foregroundStyle(AppStyle.inkMuted)
+                            .frame(minWidth: 18, alignment: .trailing)
                         prose(text)
                     }
+                    .padding(.leading, CGFloat(depth) * Self.listIndent)
+                    .padding(.top, Self.tightList)
                 case let .quote(text):
                     HStack(alignment: .top, spacing: 10) {
                         Rectangle()
-                            .fill(AppStyle.brand.opacity(0.5))
+                            .fill(AppStyle.line)
                             .frame(width: 2)
                         prose(text)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(AppStyle.inkMuted)
                     }
                 case let .code(language, code):
                     CodeBlockView(language: language, code: code)
+                case let .table(header, rows):
+                    TableView(header: header, rows: rows)
+                case .rule:
+                    Rectangle().fill(AppStyle.line).frame(height: 1).padding(.vertical, 6)
                 }
             }
         }
@@ -84,12 +98,9 @@ private struct CodeBlockView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 7) {
-                Image(systemName: "chevron.left.forwardslash.chevron.right")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                Text(language.isEmpty ? "Code" : language)
-                    .font(.system(size: 11, weight: .medium).monospaced())
-                    .foregroundStyle(.secondary)
+                Text(language.isEmpty ? "code" : language)
+                    .font(.system(size: 12))
+                    .foregroundStyle(AppStyle.inkMuted)
                 Spacer()
                 Button {
                     NSPasteboard.general.clearContents()
@@ -108,152 +119,69 @@ private struct CodeBlockView: View {
                     copied = false
                 }
             }
-            .padding(.horizontal, 10)
-            .frame(height: 38)
-            .background(AppStyle.surface)
-
-            Divider()
+            .padding(.leading, 14)
+            .padding(.trailing, 6)
+            .frame(height: 36)
 
             ScrollView(.horizontal) {
-                Text(code)
-                    .font(.system(size: 12, design: .monospaced))
-                    .lineSpacing(5)
+                Text(CodeColors.colored(code, language: language))
+                    .font(.system(size: 12.5, design: .monospaced))
+                    .lineSpacing(4.5)
                     .textSelection(.enabled)
-                    .padding(16)
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 14)
                     .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
             }
-            .background(AppStyle.inset)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .stroke(AppStyle.line, lineWidth: 1)
-        }
+        .background(AppStyle.inset.opacity(0.75), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 }
 
-private enum MarkdownBlock {
-    case paragraph(String)
-    case heading(level: Int, text: String)
-    case bullet(String)
-    case numbered(marker: String, text: String)
-    case quote(String)
-    case code(language: String, code: String)
+/// Rows and columns that a model wrote, scrolling sideways when they do not fit.
+private struct TableView: View {
+    let header: [String]
+    let rows: [[String]]
 
-    static func parse(_ source: String) -> [MarkdownBlock] {
-        var blocks: [MarkdownBlock] = []
-        var prose: [String] = []
-        var code: [String] = []
-        var language = ""
-        var insideCode = false
-
-        func flushProse() {
-            appendProse(prose, to: &blocks)
-            prose.removeAll(keepingCapacity: true)
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            grid
+            ScrollView(.horizontal, showsIndicators: false) { grid }
         }
-
-        func flushCode() {
-            blocks.append(.code(language: language, code: code.joined(separator: "\n")))
-            code.removeAll(keepingCapacity: true)
-            language = ""
-        }
-
-        for line in source.components(separatedBy: .newlines) {
-            if line.hasPrefix("```") {
-                if insideCode {
-                    flushCode()
-                } else {
-                    flushProse()
-                    language = String(line.dropFirst(3)).trimmingCharacters(in: .whitespaces)
-                }
-                insideCode.toggle()
-            } else if insideCode {
-                code.append(line)
-            } else {
-                prose.append(line)
-            }
-        }
-        if insideCode {
-            flushCode()
-        } else {
-            flushProse()
-        }
-        return blocks.isEmpty ? [.paragraph(source)] : blocks
+        .overlay { RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(AppStyle.line, lineWidth: 1) }
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
-    private static func appendProse(
-        _ lines: [String],
-        to blocks: inout [MarkdownBlock]
-    ) {
-        var paragraph: [String] = []
-
-        func flushParagraph() {
-            let text = paragraph.joined(separator: " ")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if !text.isEmpty { blocks.append(.paragraph(text)) }
-            paragraph.removeAll(keepingCapacity: true)
+    private var grid: some View {
+        Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
+            GridRow { ForEach(Array(header.enumerated()), id: \.offset) { cell($1, isHeader: true) } }
+            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                Rectangle().fill(AppStyle.line).frame(height: 1).gridCellUnsizedAxes(.horizontal)
+                GridRow { ForEach(Array(row.enumerated()), id: \.offset) { cell($1, isHeader: false) } }
+            }
         }
+    }
 
-        for rawLine in lines {
-            let line = rawLine.trimmingCharacters(in: .whitespaces)
-            if line.isEmpty {
-                flushParagraph()
-                continue
-            }
-
-            let headingMarks = line.prefix { $0 == "#" }.count
-            if (1...6).contains(headingMarks) {
-                let remainder = line.dropFirst(headingMarks)
-                if remainder.first == " " {
-                    flushParagraph()
-                    blocks.append(
-                        .heading(
-                            level: headingMarks,
-                            text: remainder.trimmingCharacters(in: .whitespaces)
-                        )
-                    )
-                    continue
-                }
-            }
-
-            if line.hasPrefix("- ") || line.hasPrefix("* ") || line.hasPrefix("+ ") {
-                flushParagraph()
-                blocks.append(.bullet(String(line.dropFirst(2))))
-                continue
-            }
-
-            let pieces = line.split(separator: " ", maxSplits: 1)
-            if
-                pieces.count == 2,
-                pieces[0].hasSuffix("."),
-                Int(pieces[0].dropLast()) != nil
-            {
-                flushParagraph()
-                blocks.append(
-                    .numbered(marker: String(pieces[0]), text: String(pieces[1]))
-                )
-                continue
-            }
-
-            if line.hasPrefix("> ") {
-                flushParagraph()
-                blocks.append(.quote(String(line.dropFirst(2))))
-                continue
-            }
-
-            paragraph.append(line)
-        }
-        flushParagraph()
+    private func cell(_ text: String, isHeader: Bool) -> some View {
+        Text(markdown: text)
+            .font(.system(size: 13.5, weight: isHeader ? .semibold : .regular).monospacedDigit())
+            .textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: 320, alignment: .leading)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
     }
 }
 
 private extension Text {
     init(markdown: String) {
-        if let attributed = try? AttributedString(
+        if var attributed = try? AttributedString(
             markdown: markdown,
             options: .init(interpretedSyntax: .full)
         ) {
+            for run in attributed.runs where run.inlinePresentationIntent?.contains(.code) == true {
+                attributed[run.range].backgroundColor = AppStyle.inset
+            }
             self.init(attributed)
         } else {
             self.init(markdown)
