@@ -205,7 +205,7 @@ struct BotAboutView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .appCard()
+        .padding(.horizontal, 4)
     }
 
     private var folderAccess: String {
