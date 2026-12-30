@@ -231,8 +231,7 @@ struct ServerView: View {
     private func residentModel(_ model: ModelInstance) -> some View {
         HStack(spacing: 12) {
             AppIconTile(
-                symbol: model.capabilities.contains("vision") ? "eye" : "text.bubble",
-                color: model.capabilities.contains("vision") ? .teal : AppStyle.accent
+                symbol: model.capabilities.contains("vision") ? "eye" : "text.bubble"
             )
             VStack(alignment: .leading, spacing: 3) {
                 Text(model.model)
@@ -1347,7 +1346,7 @@ private struct MetricTile: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            AppIconTile(symbol: systemImage, color: .teal, size: 34)
+            AppIconTile(symbol: systemImage, size: 34)
             VStack(alignment: .leading, spacing: 6) {
                 Text(value)
                     .font(.system(size: 19, weight: .medium).monospacedDigit())
