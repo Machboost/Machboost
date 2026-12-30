@@ -40,7 +40,7 @@ struct BotConversationView: View {
 
     var body: some View {
         BotSplit(showsSide: openTab != nil) {
-            ZStack(alignment: .top) {
+            Group {
                 if bots.hasConversations {
                     BotChatView(
                         bot: bot,
@@ -55,8 +55,9 @@ struct BotConversationView: View {
                         openPage: open,
                         openBot: openBot
                     )
+                } else {
+                    Color.clear
                 }
-                header
             }
         } side: {
             BotPanel(
@@ -67,6 +68,11 @@ struct BotConversationView: View {
             )
         }
         .background(AppStyle.canvas)
+        .toolbar {
+            PlainToolbarItem(placement: .navigation) { title }
+            ToolbarGap()
+            PlainToolbarItem(placement: .primaryAction) { tools }
+        }
         .task(id: activeRun?.id) { await follow() }
         .task(id: connectorIDs) {
             // One that cannot be reached is reported in the bot's settings.
@@ -110,62 +116,41 @@ struct BotConversationView: View {
 
     // MARK: Header
 
-    /// Floats over the conversation, which fades out beneath it.
-    private var header: some View {
-        HStack(spacing: 6) {
-            Color.clear.frame(width: 66, height: 1)
-            Spacer(minLength: 0)
-            Button { toggle(.about) } label: {
-                HStack(spacing: 9) {
-                    BotAvatar(bot: bot, size: 28, mood: mood)
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text(bot.name)
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(AppStyle.ink)
-                        Text(subtitle)
-                            .font(.system(size: 11))
-                            .foregroundStyle(activeRun?.state == .waitingApproval ? AppStyle.amber : AppStyle.inkMuted)
-                    }
-                    .lineLimit(1)
-                }
-                .padding(.leading, 6)
-                .padding(.trailing, 16)
-                .padding(.vertical, 5)
-                .background(AppStyle.surface, in: Capsule())
-                .overlay(Capsule().strokeBorder(AppStyle.line, lineWidth: 1))
-                .shadow(color: .black.opacity(0.06), radius: 12, y: 4)
-                .contentShape(Capsule())
+    /// Who this is and what it is up to, in the top bar. Opens what it does and can use.
+    private var title: some View {
+        Button { toggle(.about) } label: {
+            HStack(spacing: 8) {
+                BotAvatar(bot: bot, size: 22, mood: mood)
+                Text(bot.name)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(AppStyle.ink)
+                Text(subtitle)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(activeRun?.state == .waitingApproval ? AppStyle.amber : AppStyle.inkFaint)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("\(bot.name), \(subtitle)")
-            .accessibilityAddTraits(.isHeader)
-            .accessibilityIdentifier("bot-header")
-            .help("See what \(bot.name) does and can use")
-            Spacer(minLength: 0)
-            HStack(spacing: 2) {
-                if bots.hasConversations {
-                    Button { toggle(panel == nil ? .browser : panel ?? .browser) } label: {
-                        Image(systemName: "sidebar.right")
-                    }
-                    .buttonStyle(AppIconButtonStyle(selected: panel != nil))
-                    .accessibilityLabel(panel == nil ? "Open side panel" : "Close side panel")
-                    .help(panel == nil ? "Open the browser, runs, memory, and settings" : "Close side panel")
-                    .accessibilityIdentifier("toggle-panel")
-                }
-                menu
-            }
-            .frame(width: 66, alignment: .trailing)
+            .lineLimit(1)
+            .fixedSize()
+            .contentShape(Rectangle())
         }
-        .padding(.horizontal, 14)
-        .padding(.top, 6)
-        .padding(.bottom, 18)
-        .background {
-            LinearGradient(
-                stops: [.init(color: AppStyle.canvas, location: 0.45), .init(color: AppStyle.canvas.opacity(0), location: 1)],
-                startPoint: .top, endPoint: .bottom
-            )
-            .ignoresSafeArea(edges: .top)
-            .allowsHitTesting(false)
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(bot.name), \(subtitle)")
+        .accessibilityAddTraits(.isHeader)
+        .accessibilityIdentifier("bot-header")
+        .help("See what \(bot.name) does and can use")
+    }
+
+    private var tools: some View {
+        HStack(spacing: 4) {
+            menu
+            if bots.hasConversations {
+                Button { toggle(panel == nil ? .browser : panel ?? .browser) } label: {
+                    Image(systemName: "sidebar.right")
+                }
+                .buttonStyle(AppIconButtonStyle(selected: panel != nil))
+                .accessibilityLabel(panel == nil ? "Open side panel" : "Close side panel")
+                .help(panel == nil ? "Open the browser, runs, memory, and settings" : "Close side panel")
+                .accessibilityIdentifier("toggle-panel")
+            }
         }
     }
 
@@ -383,13 +368,11 @@ struct BotConversationView: View {
 
 /// The messages and the message box.
 private struct BotChatView: View {
-    private static let bottomAnchor = "bot-chat-bottom"
-    /// Room for the header that floats above the first message.
-    private static let headerHeight: CGFloat = 56
-
     @Environment(AppState.self) private var appState
     @State private var draft = ""
     @State private var isSending = false
+    /// How often something was sent, which always scrolls to the end.
+    @State private var sentCount = 0
     @FocusState private var composerIsFocused: Bool
     let bot: BotSummary
     let activeRun: BotRun?
@@ -437,46 +420,33 @@ private struct BotChatView: View {
     }
 
     private var messageList: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                VStack(spacing: 0) {
-                    if let messages {
-                        if messages.isEmpty, activeRun == nil {
-                            empty
-                        } else {
-                            timeline(messages)
-                        }
-                    } else if appState.serverIsRunning {
-                        ProgressView().controlSize(.small).padding(40)
+        FollowingScroll(signal: scrollSignal, jumpSignal: sentCount) {
+            VStack(spacing: 0) {
+                if let messages {
+                    if messages.isEmpty, activeRun == nil {
+                        empty
+                    } else {
+                        timeline(messages)
                     }
-                    if let activeRun {
-                        BotWorkingRow(
-                            bot: bot,
-                            run: activeRun,
-                            steps: bots.details[activeRun.id]?.steps ?? [],
-                            text: liveText,
-                            isPaused: isPaused
-                        )
-                        BotPictures(bot: bot, runID: activeRun.id)
-                    }
-                    ForEach(approvals) { approval in
-                        BotApprovalCard(approval: approval)
-                            .modifier(BotEntryInset())
-                    }
-                    Color.clear.frame(height: 1).id(Self.bottomAnchor)
+                } else if appState.serverIsRunning {
+                    ProgressView().controlSize(.small).padding(40)
                 }
-                .padding(.top, Self.headerHeight)
-                .padding(.bottom, 10)
-            }
-            .defaultScrollAnchor(messages?.isEmpty == false ? .bottom : .top)
-            .task(id: scrollSignal) {
-                // New rows need a moment to take their final height.
-                try? await Task.sleep(for: .milliseconds(100))
-                guard !Task.isCancelled else { return }
-                withAnimation(.easeOut(duration: 0.18)) {
-                    proxy.scrollTo(Self.bottomAnchor, anchor: .bottom)
+                if let activeRun {
+                    BotWorkingRow(
+                        bot: bot,
+                        run: activeRun,
+                        steps: bots.details[activeRun.id]?.steps ?? [],
+                        text: liveText,
+                        isPaused: isPaused
+                    )
+                    BotPictures(bot: bot, runID: activeRun.id)
+                }
+                ForEach(approvals) { approval in
+                    BotApprovalCard(approval: approval)
+                        .modifier(BotEntryInset())
                 }
             }
+            .padding(.bottom, 12)
         }
     }
 
@@ -586,7 +556,7 @@ private struct BotChatView: View {
         }
         .padding(28)
         .frame(maxWidth: .infinity)
-        .containerRelativeFrame(.vertical) { height, _ in max(320, height - Self.headerHeight - 40) }
+        .containerRelativeFrame(.vertical) { height, _ in max(320, height - 40) }
     }
 
     private var suggestions: [String] {
@@ -628,13 +598,17 @@ private struct BotChatView: View {
     private var canSend: Bool { !trimmedDraft.isEmpty && !isSending && appState.serverIsRunning }
 
     private var composer: some View {
-        BotComposer(
+        MessageComposer(
             placeholder: isBusy ? "Add a message. It answers after this." : "Message \(bot.name)",
             text: $draft,
             isFocused: $composerIsFocused,
             canSend: canSend,
+            identifier: "bot-composer",
+            commands: commands,
             submit: submit
         ) {
+            EmptyView()
+        } leading: {
             BotAccessMenu(
                 fileRoot: bot.fileRoot,
                 web: bot.web ?? .off,
@@ -681,17 +655,31 @@ private struct BotChatView: View {
                 openModels: openModels
             )
             if let activeRun {
-                BotRoundButton(title: "Stop \(bot.name)", symbol: "stop.fill", filled: false) { stop(activeRun) }
+                RoundButton(title: "Stop \(bot.name)", symbol: "stop.fill", kind: .stop) { stop(activeRun) }
                     .keyboardShortcut(.escape, modifiers: [])
                     .accessibilityIdentifier("stop-bot")
             }
         }
+        .padding(.top, 6)
+        .padding(.bottom, 14)
+    }
+
+    private var commands: [ComposerCommand] {
+        var commands = [
+            ComposerCommand(id: "edit", title: "Edit this bot", symbol: "slider.horizontal.3", run: edit),
+            ComposerCommand(id: "models", title: "Get more models", symbol: "shippingbox", run: openModels),
+        ]
+        if activeRun == nil {
+            commands.insert(.init(id: "run", title: "Run its task now", symbol: "play", run: runNow), at: 0)
+        }
+        return commands
     }
 
     private func submit() {
         guard canSend else { return }
         let text = trimmedDraft
         draft = ""
+        sentCount += 1
         isSending = true
         Task {
             let sent = await send(text)
