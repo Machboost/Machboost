@@ -34,7 +34,7 @@ final class MachBoostUITests: XCTestCase {
     @MainActor
     func testPrimaryWorkspaceAndNavigationAreReachable() {
         let app = launchApp()
-        XCTAssertTrue(app.staticTexts["MachBoost"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["new-chat"].waitForExistence(timeout: 10))
 
         if app.buttons["Continue"].exists {
             app.buttons["Continue"].click()
@@ -374,10 +374,12 @@ final class MachBoostUITests: XCTestCase {
         XCTAssertTrue(
             finalResponse.waitForExistence(timeout: 5)
         )
-        XCTAssertTrue(
-            app.descendants(matching: .any)["tool-call-replace_in_file"]
-                .waitForExistence(timeout: 5)
-        )
+        let edit = app.descendants(matching: .any)["tool-call-replace_in_file"]
+        if !edit.waitForExistence(timeout: 2) {
+            // Several finished steps fold into one line.
+            app.buttons["tool-steps"].firstMatch.click()
+        }
+        XCTAssertTrue(edit.waitForExistence(timeout: 5))
         let changes = app.buttons["code-changes"]
         XCTAssertTrue(changes.waitForExistence(timeout: 3))
         let widthBeforeChanges = app.windows.firstMatch.frame.width
@@ -580,6 +582,44 @@ final class MachBoostUITests: XCTestCase {
         XCTAssertTrue(
             app.staticTexts["Regenerated fixture response."].waitForExistence(timeout: 8)
         )
+    }
+
+    @MainActor
+    func testCommandPaletteOpensAChatFromTheKeyboard() {
+        let app = launchApp(environment: ["MACHBOOST_UI_TEST_CHATS": "6"])
+        XCTAssertTrue(app.staticTexts["sidebar-chat-Dinner ideas 2"].waitForExistence(timeout: 10))
+        app.typeKey("k", modifierFlags: .command)
+        let search = app.textFields["palette-search"]
+        XCTAssertTrue(search.waitForExistence(timeout: 3))
+        search.typeText("dinner 2\r")
+        XCTAssertTrue(search.waitForNonExistence(timeout: 3))
+        XCTAssertTrue(app.descendants(matching: .any)["chat-title"].waitForExistence(timeout: 3))
+        // Back returns to the chat before.
+        app.typeKey("[", modifierFlags: .command)
+        XCTAssertTrue(app.textFields["Message MachBoost"].waitForExistence(timeout: 3))
+    }
+
+    @MainActor
+    func testSlashOpensCommandsInTheMessageBox() {
+        let app = launchApp()
+        let composer = app.textFields["Message MachBoost"]
+        XCTAssertTrue(composer.waitForExistence(timeout: 10))
+        focus(composer)
+        composer.typeText("/mod")
+        XCTAssertTrue(app.buttons["Change the model"].waitForExistence(timeout: 3))
+        composer.typeText("\r")
+        XCTAssertTrue(app.staticTexts["Choose a model"].waitForExistence(timeout: 3))
+    }
+
+    @MainActor
+    func testAChatKeepsWritingWhileAnotherIsOpen() {
+        let app = launchApp()
+        send("Show a long Markdown response", in: app)
+        app.buttons["new-chat"].click()
+        XCTAssertTrue(app.staticTexts["What are we working on?"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["stop-generation"].exists, "The new chat is free to use")
+        app.staticTexts["sidebar-chat-Show a long Markdown response"].click()
+        XCTAssertTrue(app.staticTexts["STREAM END MARKER"].waitForExistence(timeout: 20))
     }
 
     @MainActor
@@ -1075,8 +1115,8 @@ final class MachBoostUITests: XCTestCase {
         XCTAssertTrue(row.waitForExistence(timeout: 10))
         // In a low window the row can be scrolled out of sight, and a click would then
         // reach whatever lies there instead. Searching brings it to the top.
-        let workspace = app.buttons["toggle-workspace"]
-        let isCovered = workspace.exists && row.frame.maxY > workspace.frame.minY
+        let footer = app.staticTexts["Apps"].exists ? app.staticTexts["Apps"] : app.buttons["toggle-workspace"]
+        let isCovered = footer.exists && row.frame.maxY > footer.frame.minY
         if isCovered {
             let search = app.textFields["Search bots"]
             focus(search)
