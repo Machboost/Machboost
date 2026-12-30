@@ -13,20 +13,20 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 28) {
                 AppPageHeading("Settings", subtitle: "Preferences for this Mac")
 
-                settingsSection("General", symbol: "slider.horizontal.3") {
+                settingsSection("General") {
                     Toggle("Launch MachBoost at login", isOn: $launchAtLogin)
                         .accessibilityIdentifier("launch-at-login")
                         .onChange(of: launchAtLogin, updateLoginItem)
                 }
 
                 if appState.bots.notifier.isSupported == true {
-                    settingsSection("Notifications", symbol: "bell") { botNotifications }
+                    settingsSection("Notifications") { botNotifications }
                 }
 
-                settingsSection("Voice", symbol: "waveform") { VoiceSettings() }
-                settingsSection("Memory", symbol: "brain") { ChatMemorySettings() }
+                settingsSection("Voice") { VoiceSettings() }
+                settingsSection("Memory") { ChatMemorySettings() }
 
-                settingsSection("Updates", symbol: "arrow.down.circle") {
+                settingsSection("Updates") {
                     HStack(alignment: .top, spacing: 12) {
                         AppIconTile(symbol: updateIcon, color: updateColor)
                         VStack(alignment: .leading, spacing: 4) {
@@ -73,7 +73,7 @@ struct SettingsView: View {
                     }
                 }
 
-                settingsSection("Storage", symbol: "internaldrive") {
+                settingsSection("Storage") {
                     storageRow(
                         title: "Models and cache",
                         url: FileManager.default.homeDirectoryForCurrentUser
@@ -85,7 +85,7 @@ struct SettingsView: View {
                     )
                 }
 
-                settingsSection("Privacy", symbol: "lock.shield") {
+                settingsSection("Privacy") {
                     LabeledContent("Chat history") {
                         Text("Stored on this Mac")
                             .foregroundStyle(.secondary)
@@ -103,7 +103,7 @@ struct SettingsView: View {
             .controlSize(.small)
             .font(.system(size: 13))
             .padding(28)
-            .frame(maxWidth: 820)
+            .frame(maxWidth: 720)
             .frame(maxWidth: .infinity)
         }
         .background(AppStyle.canvas)
@@ -151,14 +151,15 @@ struct SettingsView: View {
     }
 
     private func settingsSection<Content: View>(
-        _ title: String, symbol: String, @ViewBuilder content: () -> Content
+        _ title: String, @ViewBuilder content: () -> Content
     ) -> some View {
-        VStack(alignment: .leading, spacing: 18) {
-            Label(title, systemImage: symbol)
-                .font(.system(size: 13, weight: .semibold))
+        VStack(alignment: .leading, spacing: 10) {
+            AppSectionLabel(title)
+                .padding(.leading, 4)
             VStack(alignment: .leading, spacing: 16, content: content)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            Divider().padding(.top, 6)
+                .environment(\.switchesAlignRight, true)
+                .appCard(padding: 16)
         }
     }
 
