@@ -45,6 +45,7 @@ final class AppState {
     }
     let hostDiscovery = MachBoostHostDiscovery()
     let bots: BotsModel
+    let chatSessions = ChatSessions()
     let voice = VoiceModel.standard()
     private let usesUITestAPI: Bool
     private(set) var configuration: ServerConfiguration
