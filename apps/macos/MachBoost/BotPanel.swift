@@ -58,18 +58,11 @@ struct BotPanel<Page: View>: View {
                     .accessibilityLabel("Close side panel")
                     .help("Close side panel")
             }
-            .frame(height: 54)
+            .frame(height: 46)
             page(tab)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .background(AppStyle.surface)
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(AppStyle.line, lineWidth: 1)
-        }
-        .padding([.trailing, .bottom], 10)
-        .padding(.top, 2)
+        .background(AppStyle.canvas)
     }
 
     private func button(_ item: BotPanelTab, showsTitles: Bool) -> some View {
@@ -128,11 +121,14 @@ struct BotSplit<Main: View, Side: View>: View {
     }
 
     private func divider(width: CGFloat) -> some View {
-        Capsule()
+        Rectangle()
             .fill(dragStart == nil ? AppStyle.line : AppStyle.inkFaint)
-            .frame(width: 3, height: 34)
+            .frame(width: 1)
             .frame(maxHeight: .infinity)
-            .frame(width: 10)
+            // Easy to grab, without taking room.
+            .frame(width: 9)
+            .padding(.horizontal, -4)
+            .zIndex(1)
             .contentShape(Rectangle())
             .onHover { $0 ? NSCursor.resizeLeftRight.push() : NSCursor.pop() }
             .gesture(
