@@ -30,6 +30,11 @@ enum SidebarMode: Hashable {
     }
 }
 
+enum ChatGrouping: String {
+    case date
+    case folder
+}
+
 /// Chats under headings such as "Today", so a long list stays easy to scan.
 struct ChatGroup: Identifiable {
     let title: String
@@ -57,6 +62,24 @@ struct ChatGroup: Identifiable {
         return titles.compactMap { title in
             grouped[title].map { ChatGroup(title: title, conversations: $0) }
         }
+    }
+
+    /// Chats under the folder they work in, the most recently used folder first. Chats
+    /// without one, or whose folder was removed, come last.
+    static func folders(_ conversations: [Conversation], names: [String: String]) -> [ChatGroup] {
+        var order: [String] = []
+        var grouped: [String: [Conversation]] = [:]
+        var others: [Conversation] = []
+        for conversation in conversations {
+            guard let name = conversation.workspaceID.flatMap({ names[$0] }) else {
+                others.append(conversation)
+                continue
+            }
+            if grouped[name] == nil { order.append(name) }
+            grouped[name, default: []].append(conversation)
+        }
+        let folders = order.map { ChatGroup(title: $0, conversations: grouped[$0] ?? []) }
+        return others.isEmpty ? folders : folders + [ChatGroup(title: "No folder", conversations: others)]
     }
 }
 
