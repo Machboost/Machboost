@@ -1,108 +1,6 @@
 import MachBoostDaemonClient
 import SwiftUI
 
-/// The message box for bots. What a bot can use sits on the left, how it thinks on the right.
-struct BotComposer<Leading: View, Trailing: View>: View {
-    private static var corner: CGFloat { 22 }
-
-    let placeholder: String
-    @Binding var text: String
-    var isFocused: FocusState<Bool>.Binding
-    let canSend: Bool
-    let submit: () -> Void
-    @ViewBuilder let leading: Leading
-    @ViewBuilder let trailing: Trailing
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            VoiceStatus()
-            TextField(placeholder, text: $text, axis: .vertical)
-                .focused(isFocused)
-                .textFieldStyle(.plain)
-                .font(.system(size: 14.5))
-                .lineLimit(1 ... 10)
-                .padding(.horizontal, 18)
-                .padding(.top, 16)
-                .padding(.bottom, 12)
-                .onSubmit(submit)
-                .accessibilityIdentifier("bot-composer")
-            HStack(spacing: 6) {
-                // Wraps in a small window, so that talking and sending stay in reach.
-                AppFlowLayout(spacing: 6, rowSpacing: 6) { leading }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                trailing
-                VoiceButton(text: $text, submit: submit)
-                BotRoundButton(title: "Send message", symbol: "arrow.up", filled: true, action: submit)
-                    .opacity(canSend ? 1 : 0.35)
-                    .disabled(!canSend)
-                    .keyboardShortcut(.return, modifiers: .command)
-            }
-            .padding(.horizontal, 10)
-            .padding(.bottom, 10)
-        }
-        .background(AppStyle.surface, in: RoundedRectangle(cornerRadius: Self.corner, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: Self.corner, style: .continuous)
-                .strokeBorder(isFocused.wrappedValue ? AppStyle.brand.opacity(0.4) : AppStyle.line, lineWidth: 1)
-        }
-        .shadow(color: .black.opacity(0.07), radius: 20, x: 0, y: 8)
-        .modifier(BotColumn())
-        .padding(.top, 8)
-        .padding(.bottom, 16)
-    }
-}
-
-struct BotRoundButton: View {
-    let title: String
-    let symbol: String
-    let filled: Bool
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: filled ? 13 : 11, weight: .bold))
-                .foregroundStyle(filled ? AppStyle.onBrand : AppStyle.ink)
-                .frame(width: 32, height: 32)
-                .background(filled ? AppStyle.brand : AppStyle.inset, in: Circle())
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(title)
-        .help(title)
-    }
-}
-
-/// A small control in the message box.
-struct BotComposerPill: View {
-    @State private var isHovered = false
-    var text = ""
-    let symbol: String
-    var isWarning = false
-    var showsArrow = false
-
-    var body: some View {
-        HStack(spacing: 5) {
-            Image(systemName: symbol)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(isWarning ? AppStyle.amber : AppStyle.inkMuted)
-            if !text.isEmpty { Text(text).lineLimit(1) }
-            if showsArrow {
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 7, weight: .bold))
-                    .foregroundStyle(AppStyle.inkFaint)
-            }
-        }
-        .font(.system(size: 12, weight: .medium))
-        .foregroundStyle(AppStyle.ink)
-        .padding(.horizontal, text.isEmpty ? 0 : 11)
-        .frame(minWidth: 32, minHeight: 32)
-        .background(isHovered ? AppStyle.hover : AppStyle.inset, in: Capsule())
-        .contentShape(Capsule())
-        .onHover { isHovered = $0 }
-    }
-}
-
 /// Access that lets a bot act without asking, with what can go wrong.
 enum BotAccessRisk: Equatable {
     case browser, mac, web, files(BotFileAccess)
@@ -181,15 +79,20 @@ struct BotAccessMenu<More: View>: View {
 
     @ViewBuilder
     private func items(showsText: Bool) -> some View {
-        menu { BotComposerPill(symbol: "plus") }
+        menu { ComposerPill(symbol: "plus") }
             .accessibilityLabel("What this bot can use")
             .accessibilityValue(summary)
             .accessibilityIdentifier("bot-access")
             .help("Choose what this bot can use")
         ForEach(chips, id: \.text) { chip in
-            menu { BotComposerPill(text: showsText ? chip.text : "", symbol: chip.symbol, isWarning: isRisky) }
+            menu { ComposerPill(text: showsText ? chip.text : "", symbol: chip.symbol) }
                 .accessibilityHidden(true)
-                .help(isRisky ? "\(chip.help). This access has a risk." : chip.help)
+                .help(chip.help)
+        }
+        if isRisky {
+            menu { ComposerPill(symbol: "exclamationmark.shield", isWarning: true) }
+                .accessibilityHidden(true)
+                .help("This access has a risk when combined. See About for what could happen.")
         }
     }
 
@@ -340,10 +243,10 @@ struct BotModelButton: View {
 
     var body: some View {
         Button { isOpen.toggle() } label: {
-            BotComposerPill(text: current?.displayName ?? (selection.isEmpty ? "No model" : selection), symbol: "cpu", showsArrow: true)
+            ComposerPill(text: current?.displayName ?? (selection.isEmpty ? "No model" : selection), detail: thinking.flatMap { $0 == .off ? nil : $0.rawValue.capitalized } ?? "", showsArrow: true)
         }
         .buttonStyle(.plain)
-        .frame(maxWidth: 200)
+        .frame(maxWidth: 260)
         .fixedSize()
         .accessibilityLabel("Model")
         .accessibilityValue(current?.displayName ?? selection)
