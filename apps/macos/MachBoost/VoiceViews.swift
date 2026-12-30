@@ -57,7 +57,7 @@ struct VoiceButton: View {
     var body: some View {
         Button { perform(press.clicked(isActive: isOn)) } label: {
             Image(systemName: isOn ? "waveform" : "mic")
-                .font(.system(size: 13, weight: .semibold))
+                .font(.system(size: 13, weight: .medium))
         }
         .buttonStyle(VoiceButtonStyle(isListening: isOn) { isPressed in
             perform(isPressed ? press.down(isActive: isOn) : press.up())
@@ -132,9 +132,9 @@ private struct VoiceButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .foregroundStyle(isListening ? Color.white : AppStyle.ink)
-            .frame(width: 32, height: 32)
-            .background(isListening ? AppStyle.red : AppStyle.inset, in: Circle())
+            .foregroundStyle(isListening ? Color.white : AppStyle.inkMuted)
+            .frame(width: 30, height: 30)
+            .background(isListening ? AppStyle.red : Color.clear, in: Circle())
             .contentShape(Circle())
             .onChange(of: configuration.isPressed) { _, isPressed in pressed(isPressed) }
     }
