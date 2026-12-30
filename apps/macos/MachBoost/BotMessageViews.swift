@@ -23,7 +23,7 @@ struct WidthLimit: Layout {
 struct MessageBubble<Content: View>: View {
     enum Side { case owner, bot, peer }
 
-    private static var maximumWidth: CGFloat { 620 }
+    private var maximumWidth: CGFloat { side == .bot ? BotColumn.maximumWidth : 620 }
     private static var corner: CGFloat { 17 }
     private static var joinedCorner: CGFloat { 6 }
 
@@ -33,21 +33,18 @@ struct MessageBubble<Content: View>: View {
     @ViewBuilder let content: Content
 
     var body: some View {
-        WidthLimit(maximum: Self.maximumWidth) {
-            content
-                .environment(\.messageFillsWidth, false)
-                .foregroundStyle(side == .owner ? AppStyle.onOwnBubble : AppStyle.ink)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .background(fill, in: shape)
-        }
-    }
-
-    private var fill: Color {
-        switch side {
-        case .owner: AppStyle.ownBubble
-        case .bot: AppStyle.inset
-        case .peer: AppStyle.inset.opacity(0.55)
+        WidthLimit(maximum: maximumWidth) {
+            if side == .bot {
+                // An answer is a page to read, in chats and with bots alike.
+                content
+            } else {
+                content
+                    .environment(\.messageFillsWidth, false)
+                    .foregroundStyle(AppStyle.ink)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(side == .owner ? AppStyle.ownBubble : AppStyle.inset.opacity(0.6), in: shape)
+            }
         }
     }
 
@@ -82,7 +79,7 @@ struct ShownOnHover: ViewModifier {
 
 /// Keeps every entry of a conversation in one centered column.
 struct BotColumn: ViewModifier {
-    static let maximumWidth: CGFloat = 860
+    static let maximumWidth: CGFloat = 780
     var isTrailing = false
 
     func body(content: Content) -> some View {
@@ -174,7 +171,7 @@ struct BotMessageRow: View {
                 MessageContentView(
                     content: isFolded ? message.content.prefix(Self.foldedLength) + "…" : message.content
                 )
-                .tint(isOwn ? AppStyle.onOwnBubble : AppStyle.accent)
+                .tint(AppStyle.accent)
                 .environment(\.openURL, OpenURLAction { url in
                     openLink(url)
                     return .handled
@@ -233,16 +230,16 @@ struct BotRunActivity: View {
         VStack(alignment: .leading, spacing: 10) {
             Button { isExpanded.toggle() } label: {
                 HStack(spacing: 7) {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 9, weight: .semibold))
-                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
                     Text(BotFormat.count(run.toolCalls, "step"))
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundStyle(AppStyle.inkFaint)
+                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
                 }
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(AppStyle.inkMuted)
+                .font(.system(size: 13.5))
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(QuietLineStyle())
             .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
             .accessibilityIdentifier("activity-\(run.id)")
             if isExpanded {
