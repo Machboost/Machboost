@@ -36,7 +36,7 @@ struct BotSidebarRow: View {
                             .lineLimit(1)
                         Spacer(minLength: 0)
                         if isUnread {
-                            Circle().fill(AppStyle.coral).frame(width: 7, height: 7)
+                            Circle().fill(AppStyle.brand).frame(width: 7, height: 7)
                         }
                     }
                 }
@@ -98,7 +98,7 @@ enum BotPresence: Equatable {
     var color: Color {
         switch self {
         case .ready: AppStyle.green
-        case .working: AppStyle.coral
+        case .working: AppStyle.brand
         case .needsAnswer: AppStyle.amber
         case .problem: AppStyle.red
         case .paused: AppStyle.inkFaint
