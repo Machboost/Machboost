@@ -40,13 +40,16 @@ struct BotStartView: View {
             } else if fileRoot != nil || web != .off || browser != .off, let warning = selectedModel?.toolWarning {
                 BotModelWarning(text: warning)
             }
-            BotComposer(
+            MessageComposer(
                 placeholder: "Message your new bot",
                 text: $text,
                 isFocused: $composerIsFocused,
                 canSend: canStart,
+                identifier: "bot-composer",
                 submit: startByWriting
             ) {
+                EmptyView()
+            } leading: {
                 BotAccessMenu(
                     fileRoot: fileRoot,
                     web: web,
@@ -68,6 +71,8 @@ struct BotStartView: View {
                     openModels: openModels
                 )
             }
+            .padding(.top, 8)
+            .padding(.bottom, 16)
         }
         .background(AppStyle.canvas)
         .onAppear { composerIsFocused = true }
