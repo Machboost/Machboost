@@ -4,31 +4,33 @@ import SwiftUI
 // Design tokens for the whole app. Views read colors, radii, and type from
 // here so a palette change never needs a sweep through individual screens.
 enum AppStyle {
-    // Neutrals carry a little of the logo's green, so surfaces read as one material.
-    // Depth comes from tone; lines are only for edges that tone cannot show.
-    static let ink = adaptive(light: 0x10201A, dark: 0xE9F1ED)
-    static let inkMuted = adaptive(light: 0x55675E, dark: 0x98AAA1)
-    static let inkFaint = adaptive(light: 0x8A9A92, dark: 0x66796F)
-    static let canvas = adaptive(light: 0xFCFDFC, dark: 0x0C1311)
-    static let sidebar = adaptive(light: 0xF2F6F3, dark: 0x080D0B)
-    static let surface = adaptive(light: 0xFFFFFF, dark: 0x141D1A)
-    static let inset = adaptive(light: 0xEDF2EE, dark: 0x1A2521)
-    static let line = adaptive(light: 0xE0E7E2, dark: 0x22302B)
-    static let hover = adaptive(light: 0xE5ECE7, dark: 0x202D28)
+    // Plain neutrals. Color is kept for what means something: the mark, the button that
+    // sends, whatever is live, links, and status. Depth comes from tone.
+    static let ink = adaptive(light: 0x1B1B1B, dark: 0xEDEDED)
+    static let inkMuted = adaptive(light: 0x5F5F5F, dark: 0xA8A8A8)
+    static let inkFaint = adaptive(light: 0x868686, dark: 0x808080)
+    static let canvas = adaptive(light: 0xFFFFFF, dark: 0x181818)
+    static let sidebar = adaptive(light: 0xF6F6F6, dark: 0x202020)
+    static let surface = adaptive(light: 0xFFFFFF, dark: 0x262626)
+    static let inset = adaptive(light: 0xF2F2F2, dark: 0x2C2C2C)
+    static let line = adaptive(light: 0xE3E3E3, dark: 0x363636)
+    static let hover = adaptive(light: 0xE9E9E9, dark: 0x333333)
     /// The selected part of a segmented control.
-    static let thumb = adaptive(light: 0xFFFFFF, dark: 0x2C3D36)
+    static let thumb = adaptive(light: 0xFFFFFF, dark: 0x434343)
+    /// The message box, which sits above the conversation.
+    static let composer = adaptive(light: 0xFFFFFF, dark: 0x282828)
 
     // Primary controls invert with the appearance.
-    static let graphite = adaptive(light: 0x14261E, dark: 0xE4F2EA)
-    static let onGraphite = adaptive(light: 0xFFFFFF, dark: 0x0A1511)
+    static let graphite = adaptive(light: 0x1B1B1B, dark: 0xEDEDED)
+    static let onGraphite = adaptive(light: 0xFFFFFF, dark: 0x181818)
 
     // Brand: the green of the logo, and a tone of it that is legible as text.
     static let brand = adaptive(light: 0x22C55E, dark: 0x3DDC84)
     static let onBrand = adaptive(light: 0x04140C, dark: 0x04140C)
     static let accent = adaptive(light: 0x15803D, dark: 0x4ADE80)
     /// What the owner says, in every conversation.
-    static let ownBubble = adaptive(light: 0x1B4332, dark: 0x1E5A41)
-    static let onOwnBubble = adaptive(light: 0xFFFFFF, dark: 0xF2FBF6)
+    static let ownBubble = adaptive(light: 0xF0F0F0, dark: 0x2E2E2E)
+    static let onOwnBubble = ink
 
     // Status.
     static let green = adaptive(light: 0x1FA35B, dark: 0x3DDC84)
@@ -43,10 +45,6 @@ enum AppStyle {
     static func display(_ size: CGFloat) -> Font {
         .system(size: size, weight: .regular)
     }
-
-    /// Names from before the green palette, for views that still use them.
-    static let coral = brand
-    static let onCoral = onBrand
 
     static func adaptive(light: UInt32, dark: UInt32) -> Color {
         Color(nsColor: NSColor(name: nil) { appearance in
@@ -77,12 +75,11 @@ struct AppCardModifier: ViewModifier {
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
                     .strokeBorder(AppStyle.line, lineWidth: 1)
             }
-            .shadow(color: .black.opacity(0.035), radius: 10, y: 3)
     }
 }
 
 extension View {
-    /// A white, hairline-bordered card with a soft lift.
+    /// A hairline-bordered card.
     func appCard(padding: CGFloat? = 18, radius: CGFloat = AppStyle.cardRadius, fill: Color = AppStyle.surface) -> some View {
         modifier(AppCardModifier(padding: padding, radius: radius, fill: fill))
     }
@@ -90,7 +87,7 @@ extension View {
 
 struct AppIconTile: View {
     let symbol: String
-    var color: Color = AppStyle.accent
+    var color: Color = AppStyle.inkMuted
     var size: CGFloat = 36
 
     var body: some View {
@@ -113,10 +110,10 @@ struct AppPageHeading: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 4) {
             Text(title)
-                .font(AppStyle.display(30))
-                .kerning(-0.8)
+                .font(.system(size: 22, weight: .semibold))
+                .kerning(-0.4)
                 .foregroundStyle(AppStyle.ink)
             if let subtitle {
                 Text(subtitle)
@@ -129,7 +126,7 @@ struct AppPageHeading: View {
     }
 }
 
-/// Small uppercase label that introduces a group of controls.
+/// Small label that introduces a group of controls.
 struct AppSectionLabel: View {
     let text: String
 
@@ -139,10 +136,8 @@ struct AppSectionLabel: View {
 
     var body: some View {
         Text(text)
-            .textCase(.uppercase)
-            .font(.system(size: 10, weight: .semibold))
-            .kerning(0.8)
-            .foregroundStyle(AppStyle.inkFaint)
+            .font(.system(size: 12.5, weight: .medium))
+            .foregroundStyle(AppStyle.inkMuted)
     }
 }
 
@@ -307,12 +302,6 @@ struct AppIconButtonStyle: ButtonStyle {
                 .frame(minWidth: 30, minHeight: 30)
                 .foregroundStyle(prominent ? AppStyle.onGraphite : selected ? AppStyle.ink : AppStyle.inkMuted)
                 .background(background, in: RoundedRectangle(cornerRadius: AppStyle.controlRadius, style: .continuous))
-                .overlay {
-                    if selected && !prominent {
-                        RoundedRectangle(cornerRadius: AppStyle.controlRadius, style: .continuous)
-                            .strokeBorder(AppStyle.line, lineWidth: 1)
-                    }
-                }
                 .scaleEffect(configuration.isPressed ? 0.94 : 1)
                 .opacity(isEnabled ? 1 : 0.35)
                 .contentShape(Rectangle())
@@ -322,7 +311,7 @@ struct AppIconButtonStyle: ButtonStyle {
 
         private var background: Color {
             if prominent { return AppStyle.graphite.opacity(isHovered ? 0.85 : 1) }
-            if selected { return AppStyle.surface }
+            if selected { return AppStyle.inset }
             return isHovered ? AppStyle.hover : .clear
         }
     }
@@ -380,6 +369,11 @@ private struct NativeControl<Style: ToggleStyle>: View {
     }
 }
 
+extension EnvironmentValues {
+    /// Whether a switch sits at the right edge of its row, as in settings, or next to its label.
+    @Entry var switchesAlignRight = false
+}
+
 struct AppSwitchToggleStyle: ToggleStyle {
     func makeBody(configuration: Configuration) -> some View {
         SwitchBody(configuration: configuration)
@@ -388,6 +382,7 @@ struct AppSwitchToggleStyle: ToggleStyle {
     private struct SwitchBody: View {
         let configuration: ToggleStyle.Configuration
         @Environment(\.isEnabled) private var isEnabled
+        @Environment(\.switchesAlignRight) private var alignsRight
 
         var body: some View {
             HStack(spacing: 10) {
@@ -395,12 +390,13 @@ struct AppSwitchToggleStyle: ToggleStyle {
                     .font(.system(size: 13))
                     .foregroundStyle(AppStyle.ink)
                     .accessibilityHidden(true)
+                if alignsRight { Spacer(minLength: 0) }
                 Capsule()
-                    .fill(configuration.isOn ? AppStyle.graphite : AppStyle.line)
+                    .fill(configuration.isOn ? AppStyle.brand : AppStyle.inkFaint.opacity(0.45))
                     .frame(width: 34, height: 20)
                     .overlay(alignment: configuration.isOn ? .trailing : .leading) {
                         Circle()
-                            .fill(configuration.isOn ? AppStyle.onGraphite : Color.white)
+                            .fill(Color.white)
                             .shadow(color: .black.opacity(0.18), radius: 1.5, y: 1)
                             .padding(2.5)
                     }
