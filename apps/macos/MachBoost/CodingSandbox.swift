@@ -158,7 +158,7 @@ struct CodingSandboxMenu: View {
                 Button("Turn the sandbox on") { setActive(true) }
             }
         } label: {
-            BotComposerPill(
+            ComposerPill(
                 text: status.active ? "" : "No sandbox",
                 symbol: status.active ? "lock.shield" : "lock.open",
                 isWarning: !status.active
