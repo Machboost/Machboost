@@ -33,6 +33,7 @@ from .coding_text import (
     Edit,
     EditError,
     apply_edits,
+    as_written,
     changed_lines,
     parse_patch,
     patched_text,
@@ -733,7 +734,7 @@ class CodingWorkspace:
             raise ValueError("missing required argument: content")
         relative = self._relative(path)
         content = arguments["content"]
-        text = content if isinstance(content, str) else json.dumps(content, indent=2) + "\n"
+        text = as_written(content) if isinstance(content, str) else json.dumps(content, indent=2) + "\n"
         if not path.exists():
             return (FileChange(relative, None, text.encode()),), f"Created {relative}."
         if not path.is_file():
