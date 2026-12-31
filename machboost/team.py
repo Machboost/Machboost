@@ -14,7 +14,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterator, Optional, Sequence
 
-from .storage import private_file
+from .storage import private_file, write_ahead
 
 
 DEFAULT_SCOPES = ("inference", "models:read", "workspaces:read")
@@ -111,7 +111,7 @@ class TeamStore:
         )
         self._connection.row_factory = sqlite3.Row
         with self._connection:
-            self._connection.execute("PRAGMA journal_mode=WAL")
+            write_ahead(self._connection)
             self._connection.execute("PRAGMA foreign_keys=ON")
         self._migrate()
 
