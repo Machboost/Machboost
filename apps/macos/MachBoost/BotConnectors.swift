@@ -44,6 +44,15 @@ enum BotConnectorAccess: String, Identifiable {
 
     var id: String { rawValue }
 
+    var shortTitle: String {
+        switch self {
+        case .off: "Off"
+        case .on: "Asks before changes"
+        case .ask: "Asks each time"
+        case .custom: "Some tools"
+        }
+    }
+
     fileprivate func access(to tool: BotTool) -> BotToolAccess {
         switch self {
         case .off, .custom: .off
