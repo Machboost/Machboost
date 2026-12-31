@@ -16,7 +16,9 @@ struct RootView: View {
     @State private var renaming: Conversation?
     @State private var renameValue = ""
     @State private var deleting: Conversation?
-    @State private var mode = SidebarMode.chats
+    @State private var mode = SidebarMode.bots
+    /// The app opens on the main bot, which has to wait for the server.
+    @State private var isOpeningMainBot = true
     /// Where each list was left, so that switching between them loses nothing.
     @State private var lastDestination: [SidebarMode: SidebarDestination] = [:]
     @AppStorage("machboost.sidebar.workspaceCollapsed") private var isWorkspaceCollapsed = true
@@ -74,11 +76,14 @@ struct RootView: View {
             }
         }
         .task {
-            if conversations.isEmpty {
-                newConversation()
-            } else if selection == nil, let first = conversations.first {
-                selection = .conversation(first.id)
+#if DEBUG
+            // Most click-through tests are about chats, and start there.
+            if Self.testsStartWithChats {
+                isOpeningMainBot = false
+                show(.chats)
             }
+#endif
+            openAtStart()
 #if DEBUG
             seedUITestChats()
             if let destination = uiTestDestination {
@@ -87,6 +92,10 @@ struct RootView: View {
             showsPalette = ProcessInfo.processInfo.environment["MACHBOOST_UI_TEST_PALETTE"] == "1"
 #endif
         }
+        .onChange(of: appState.bots.overview == nil) { openAtStart() }
+        .onChange(of: appState.bots.isUnavailable) { openAtStart() }
+        .onChange(of: appState.defaultBotModel) { openAtStart() }
+        .onChange(of: appState.showOnboarding) { openAtStart() }
         .onChange(of: appState.requestedBotID, initial: true) { openRequestedBot() }
         .onChange(of: selection, initial: true) {
             if let selection { history.visit(selection) }
@@ -326,17 +335,31 @@ struct RootView: View {
         .help("Models, connections, extensions, apps, server, and settings")
     }
 
+    /// The two halves of the app, as names to pick from. The one that is open stands out.
     private var modePicker: some View {
-        AppSegmentedPicker(
-            "Chats or bots",
-            selection: Binding(get: { mode }, set: { show($0) }),
-            options: [
-                .init(value: .chats, title: "Chats", symbol: "bubble.left"),
-                .init(value: .bots, title: "Bots", symbol: "face.smiling", badge: botBadge),
-            ]
-        )
-        .padding(.top, 4)
+        HStack(spacing: 16) {
+            modeTab("Bots", .bots, badge: botBadge)
+            modeTab("Chats", .chats)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 8)
+        .padding(.top, 2)
         .padding(.bottom, 10)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Bots or chats")
+    }
+
+    private func modeTab(_ title: String, _ value: SidebarMode, badge: String? = nil) -> some View {
+        Button { show(value) } label: {
+            HStack(alignment: .top, spacing: 3) {
+                Text(title)
+                if badge != nil { Circle().fill(AppStyle.brand).frame(width: 6, height: 6).padding(.top, 3) }
+            }
+        }
+        .buttonStyle(ModeTabStyle(isSelected: mode == value))
+        .accessibilityLabel(title)
+        .accessibilityValue(badge ?? "")
+        .accessibilityAddTraits(mode == value ? .isSelected : [])
     }
 
     private var searchField: some View {
@@ -648,11 +671,36 @@ struct RootView: View {
         selection = .bot(id)
     }
 
+    @ViewBuilder
     private var emptyDetail: some View {
-        ContentUnavailableView(
-            "Select a chat",
-            systemImage: "bubble.left.and.bubble.right"
-        )
+        if isOpeningMainBot {
+            VStack(spacing: 14) {
+                BotFace(name: MainBot.name, size: 84, mood: .asleep, isMain: true)
+                Text(openingNote)
+                    .font(.system(size: 13))
+                    .foregroundStyle(AppStyle.inkMuted)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 360)
+                if !appState.showOnboarding, appState.serverIsRunning, appState.bots.overview != nil {
+                    Button("Get a model") { selection = .models }
+                }
+            }
+        } else {
+            ContentUnavailableView(
+                "Select a chat",
+                systemImage: "bubble.left.and.bubble.right"
+            )
+        }
+    }
+
+    private var openingNote: String {
+        switch appState.daemon.state {
+        case .failed: return "The local server did not start. Open Server at the bottom left to see why."
+        case .stopped, .stopping: return "The local server is off. Start it from Server at the bottom left."
+        default: break
+        }
+        if appState.serverIsRunning, appState.bots.overview != nil { return "\(MainBot.name) needs a model to think with." }
+        return "Waking up \(MainBot.name)…"
     }
 
     @ViewBuilder
@@ -701,6 +749,23 @@ struct RootView: View {
             get: { renaming != nil },
             set: { if !$0 { renaming = nil } }
         )
+    }
+
+    /// Shows the main bot as soon as it can be, unless something else was opened meanwhile.
+    private func openAtStart() {
+        guard isOpeningMainBot else { return }
+        guard selection == nil else {
+            isOpeningMainBot = false
+            return
+        }
+        let bots = appState.bots
+        if bots.isUnavailable {
+            isOpeningMainBot = false
+            show(.chats)
+        } else if bots.overview != nil, bots.mainBot != nil || appState.defaultBotModel != nil || !bots.supportsMainBot {
+            isOpeningMainBot = false
+            show(.bots)
+        }
     }
 
     /// Open what was last used in a list, or a sensible start if nothing was.
@@ -752,9 +817,9 @@ struct RootView: View {
         } else {
             Button(action: openMainBot) {
                 HStack(spacing: 10) {
-                    BotFace(name: "MachBoost", size: 34, isMain: true)
+                    BotFace(name: MainBot.name, size: 34, isMain: true)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("MachBoost")
+                        Text(MainBot.name)
                             .font(.system(size: 13, weight: .medium))
                             .foregroundStyle(AppStyle.ink)
                         Text("Ask me anything")
@@ -767,7 +832,7 @@ struct RootView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(AppRowButtonStyle())
-            .accessibilityLabel("MachBoost, your main bot")
+            .accessibilityLabel("\(MainBot.name), your main bot")
             .accessibilityIdentifier("main-bot")
         }
     }
@@ -785,16 +850,7 @@ struct RootView: View {
         }
         Task {
             var id: String?
-            let isMade = await appState.performBotAction { api in
-                id = try await crew.mainBot(model: model)
-                // It browses like any new bot: freely to read, and only after asking to act.
-                guard appState.botModels.first(where: { $0.name == model })?.toolWarning == nil,
-                      var draft = try await api.bots().bots.first(where: { $0.id == id })?.draft,
-                      draft.browser == .off
-                else { return }
-                draft.browser = .ask
-                try await api.saveBot(draft)
-            }
+            let isMade = await appState.performBotAction { _ in id = try await crew.mainBot(model: model) }
             if isMade, let id, mode == .bots { selection = .bot(id) }
         }
     }
@@ -841,6 +897,11 @@ struct RootView: View {
     }
 
 #if DEBUG
+    private static var testsStartWithChats: Bool {
+        let environment = ProcessInfo.processInfo.environment
+        return environment["MACHBOOST_UI_TESTING"] == "1" && environment["MACHBOOST_UI_TEST_START"] != "main-bot"
+    }
+
     private var uiTestDestination: SidebarDestination? {
         guard ProcessInfo.processInfo.environment["MACHBOOST_UI_TESTING"] == "1" else {
             return nil
@@ -1131,6 +1192,31 @@ private struct ChatSidebarRow<Actions: View>: View {
                 .foregroundStyle(AppStyle.inkFaint)
                 .padding(.trailing, 4)
                 .accessibilityHidden(true)
+        }
+    }
+}
+
+private struct ModeTabStyle: ButtonStyle {
+    let isSelected: Bool
+
+    func makeBody(configuration: Configuration) -> some View { Tab(configuration: configuration, isSelected: isSelected) }
+
+    private struct Tab: View {
+        let configuration: ButtonStyle.Configuration
+        let isSelected: Bool
+        @State private var isHovered = false
+
+        var body: some View {
+            configuration.label
+                .font(.system(size: 17, weight: .semibold))
+                .kerning(-0.2)
+                .foregroundStyle(isSelected ? AppStyle.ink : isHovered ? AppStyle.inkMuted : AppStyle.inkFaint)
+                .frame(height: 30)
+                .contentShape(Rectangle())
+                .opacity(configuration.isPressed ? 0.7 : 1)
+                .onHover { isHovered = $0 }
+                .animation(.easeOut(duration: 0.12), value: isHovered)
+                .animation(.easeOut(duration: 0.16), value: isSelected)
         }
     }
 }
