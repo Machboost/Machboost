@@ -286,9 +286,9 @@ class PageAPITests(api.BotAPITestCase):
 
     def test_the_lead_can_be_created_chosen_and_cleared(self) -> None:
         status, body = self.admin("POST", "/api/bots/lead", {"model": "test-model"})
-        self.assertEqual((status, body["bot"]["name"], body["bot"]["lead"]), (200, "MachBoost", True))
+        self.assertEqual((status, body["bot"]["name"], body["bot"]["lead"]), (200, "Mach", True))
         bots = self.admin("GET", "/api/bots")[1]["bots"]
-        self.assertEqual({bot["name"]: bot["lead"] for bot in bots}, {"Brief": False, "MachBoost": True})
+        self.assertEqual({bot["name"]: bot["lead"] for bot in bots}, {"Brief": False, "Mach": True})
         self.assertIsNone(self.admin("POST", "/api/bots/lead", {"bot_id": None})[1]["bot"])
         self.assertEqual(self.admin("POST", "/api/bots/lead", {"bot_id": "bot_x"})[0], 404)
         # An app that knows nothing of leads sends its bots back without the field.
