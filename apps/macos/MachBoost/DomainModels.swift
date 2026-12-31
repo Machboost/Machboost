@@ -15,6 +15,11 @@ enum SidebarDestination: Hashable {
     case settings
 }
 
+/// The bot that comes with the app. The server uses the same name when it makes it.
+enum MainBot {
+    static let name = "Mach"
+}
+
 /// Which kind of conversation the sidebar lists.
 enum SidebarMode: Hashable {
     case chats
