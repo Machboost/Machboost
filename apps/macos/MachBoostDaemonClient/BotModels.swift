@@ -89,7 +89,8 @@ public struct BotBudget: Codable, Equatable, Sendable {
 
 /// Whether a bot may read public web pages.
 public enum BotWebAccess: String, Codable, CaseIterable, Sendable {
-    case off, ask, allow
+    /// `known` searches freely and opens what its owner or a search named. It asks about any other address.
+    case off, ask, known, allow
 }
 
 /// Whether a bot may use the built-in browser.
