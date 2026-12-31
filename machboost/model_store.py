@@ -8,7 +8,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Optional
 
-from .storage import private_file
+from .storage import private_file, write_ahead
 
 
 @dataclass(frozen=True)
@@ -37,7 +37,7 @@ class ModelStore:
         )
         self._connection.row_factory = sqlite3.Row
         with self._connection:
-            self._connection.execute("PRAGMA journal_mode=WAL")
+            write_ahead(self._connection)
             self._connection.execute(
                 """
                 CREATE TABLE IF NOT EXISTS model_aliases (
