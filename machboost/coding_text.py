@@ -142,6 +142,21 @@ def _loose_block(text: str, old: str, new: str) -> Optional[tuple[int, int, str]
     return None
 
 
+def as_written(text: str) -> str:
+    """A whole file, without line numbers copied from how it was shown.
+
+    Every line has to carry its own number exactly as read_file prints it, so a numbered list
+    or a table that belongs in the file stays.
+    """
+    lines = text.splitlines(keepends=True)
+    if not lines or any(
+        not line.startswith(f"{number:>6}  ") and line.rstrip() != f"{number:>6}"
+        for number, line in enumerate(lines, 1)
+    ):
+        return text
+    return _without_numbers(text)
+
+
 def _without_numbers(text: str) -> str:
     return "".join(LINE_NUMBER.sub("", line) for line in text.splitlines(keepends=True))
 
