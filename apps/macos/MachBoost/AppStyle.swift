@@ -345,8 +345,6 @@ struct AppRowButtonStyle: ButtonStyle {
 
 // MARK: - Toggles
 
-/// Capsule switch. Keeps a native switch as its accessibility representation so
-/// VoiceOver and UI tests still see a standard switch.
 /// The system's own control, too faint to see, lying over the drawn one.
 ///
 /// VoiceOver and other accessibility tools use this one. Offering it only as an
@@ -374,12 +372,11 @@ extension EnvironmentValues {
     @Entry var switchesAlignRight = false
 }
 
+/// The system's own switch in the brand color, with a label that can be clicked too.
 struct AppSwitchToggleStyle: ToggleStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        SwitchBody(configuration: configuration)
-    }
+    func makeBody(configuration: Configuration) -> some View { Row(configuration: configuration) }
 
-    private struct SwitchBody: View {
+    private struct Row: View {
         let configuration: ToggleStyle.Configuration
         @Environment(\.isEnabled) private var isEnabled
         @Environment(\.switchesAlignRight) private var alignsRight
@@ -389,26 +386,16 @@ struct AppSwitchToggleStyle: ToggleStyle {
                 configuration.label
                     .font(.system(size: 13))
                     .foregroundStyle(AppStyle.ink)
+                    .opacity(isEnabled ? 1 : 0.45)
+                    .contentShape(Rectangle())
+                    .onTapGesture { if isEnabled { configuration.isOn.toggle() } }
                     .accessibilityHidden(true)
                 if alignsRight { Spacer(minLength: 0) }
-                Capsule()
-                    .fill(configuration.isOn ? AppStyle.brand : AppStyle.inkFaint.opacity(0.45))
-                    .frame(width: 34, height: 20)
-                    .overlay(alignment: configuration.isOn ? .trailing : .leading) {
-                        Circle()
-                            .fill(Color.white)
-                            .shadow(color: .black.opacity(0.18), radius: 1.5, y: 1)
-                            .padding(2.5)
-                    }
-                    .animation(.snappy(duration: 0.2), value: configuration.isOn)
-                    .accessibilityHidden(true)
-                    .overlay { NativeControl(configuration: configuration, style: .switch) }
-            }
-            .opacity(isEnabled ? 1 : 0.45)
-            .contentShape(Rectangle())
-            .onTapGesture {
-                guard isEnabled else { return }
-                configuration.isOn.toggle()
+                Toggle(configuration)
+                    .toggleStyle(.switch)
+                    .labelsHidden()
+                    .controlSize(.small)
+                    .tint(AppStyle.brand)
             }
         }
     }
