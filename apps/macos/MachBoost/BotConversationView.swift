@@ -369,6 +369,7 @@ struct BotConversationView: View {
 /// The messages and the message box.
 private struct BotChatView: View {
     @Environment(AppState.self) private var appState
+    @AppStorage("machboost.bots.mainBotKeepsFewTools") private var keepsFewTools = false
     @State private var draft = ""
     @State private var isSending = false
     /// How often something was sent, which always scrolls to the end.
@@ -398,6 +399,8 @@ private struct BotChatView: View {
                 pausedNotice
             } else if messages?.isEmpty == true, let modelWarning {
                 BotModelWarning(text: modelWarning)
+            } else if offersEverything {
+                everythingNotice
             }
             composer
         }
@@ -534,12 +537,12 @@ private struct BotChatView: View {
         VStack(spacing: 16) {
             BotFace(name: bot.name, size: 84, isMain: bot.lead == true)
             VStack(spacing: 6) {
-                Text(bot.lead == true ? "What can I get going for you?" : "Talk to \(bot.name)")
+                Text(bot.lead == true ? "What are we doing today?" : "Talk to \(bot.name)")
                     .font(.system(size: 22, weight: .semibold))
                     .kerning(-0.4)
                     .foregroundStyle(AppStyle.ink)
                     .multilineTextAlignment(.center)
-                Text(bot.lead == true ? "Ask me anything. I can also set up other bots, hand them work, and tell you how it went." : bot.instructions)
+                Text(bot.lead == true ? "I can search the web, use a browser and your Mac apps, work on files, and run other bots. I ask before anything risky." : bot.instructions)
                     .font(.system(size: 13))
                     .foregroundStyle(AppStyle.inkMuted)
                     .multilineTextAlignment(.center)
@@ -561,7 +564,7 @@ private struct BotChatView: View {
 
     private var suggestions: [String] {
         bot.lead == true
-            ? ["What can you do?", "Which bots would help me?", "How are my bots doing?"]
+            ? ["What can you do?", "What’s new today?", "Set up a bot for me"]
             : ["What can you do?"]
     }
 
@@ -570,6 +573,30 @@ private struct BotChatView: View {
         guard bot.fileRoot != nil || !bot.grants.isEmpty || (bot.web ?? .off) != .off
             || (bot.browser ?? .off) != .off || (bot.mac ?? .off) != .off else { return nil }
         return appState.botModels.first { $0.name == bot.model }?.toolWarning
+    }
+
+    private var offersEverything: Bool { bot.lead == true && bots.mainBotLacksTools && !keepsFewTools }
+
+    /// For a main bot made by an earlier version: more access is the owner's to give.
+    private var everythingNotice: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "switch.2")
+                .foregroundStyle(AppStyle.accent)
+                .accessibilityHidden(true)
+            Text("\(bot.name) can now use the web, a browser, Mac apps, pictures, and your connectors. It asks before anything risky.")
+                .font(.system(size: 12))
+                .foregroundStyle(AppStyle.ink)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            Button("Not now") { keepsFewTools = true }
+                .controlSize(.small)
+            Button("Turn everything on") {
+                Task { await appState.performBotAction { try await ($0 as? any MachBoostBotCrewAPI)?.openEverything() } }
+            }
+            .controlSize(.small)
+            .accessibilityIdentifier("open-everything")
+        }
+        .modifier(BotComposerNotice())
     }
 
     private var pausedNotice: some View {
@@ -619,8 +646,9 @@ private struct BotChatView: View {
                     change {
                         $0.fileRoot = root
                         // What was allowed for one folder says nothing about another.
-                        $0.files = nil
-                        $0.filesAsk = nil
+                        // The main bot may do everything in it, and asks before each change.
+                        $0.files = bot.lead == true && root != nil ? .run : nil
+                        $0.filesAsk = bot.lead == true && root != nil ? true : nil
                     }
                 },
                 setWeb: { web in change { $0.web = web } },
@@ -643,8 +671,7 @@ private struct BotChatView: View {
                 grants: bot.grants,
                 setGrants: { grants in change { $0.grants = grants } }
             ) {
-                Divider()
-                Button("Schedule, tools, and teammates…", action: edit)
+                Button("Schedule, teammates, and single tools…", action: edit)
             }
         } trailing: {
             BotModelButton(
