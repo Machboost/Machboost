@@ -80,7 +80,7 @@ struct RootView: View {
             // Most click-through tests are about chats, and start there.
             if Self.testsStartWithChats {
                 isOpeningMainBot = false
-                show(.chats)
+                if selection == nil { show(.chats) }
             }
 #endif
             openAtStart()
@@ -202,6 +202,7 @@ struct RootView: View {
                     .foregroundStyle(AppStyle.inkFaint)
             }
             .contentShape(Rectangle())
+            .accessibilityElement(children: .combine)
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
