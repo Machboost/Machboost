@@ -49,20 +49,35 @@ from .documents import DocumentDesk, DocumentError
 from .mac_apps import MAC_MODES, MacApp, allowed_apps
 from .scheduler import RequestAdmissionError
 from .public_fetch import FetchLimits
+from .storage import write_ahead
 from .team import TeamPrincipal
 from .tool_calls import ToolAwareTextStream
 from .tool_schemas import fit_tools
 from .web_pages import PageReader, PublicPageReader, checked_url
+from .web_search import (
+    WEB_SEARCH,
+    DuckDuckGoSearcher,
+    WebSearcher,
+    addresses_in,
+    checked_query,
+    results_text,
+    same_address,
+    search_definition,
+)
 
 LOGGER = logging.getLogger(__name__)
 
 BOT_PRINCIPAL_PREFIX = "bot:"
 SCHEDULE_KINDS = ("manual", "interval", "daily")
 INFERENCE_POLICIES = ("idle", "shared")
-WEB_MODES = ("off", "ask", "allow")
+# `known` searches freely and opens what the owner or a search named. It asks about any other
+# address, because one that a page or the model made up could carry private data out.
+WEB_MODES = ("off", "ask", "known", "allow")
 THINKING_LEVELS = ("off", "low", "medium", "high")
 # Room to think, on top of the room for the reply itself.
 THINKING_TOKENS = {"off": 0, "low": 1_024, "medium": 2_048, "high": 4_096}
+# How far back a search counts as the source of a web address.
+SEARCH_ADDRESS_RUNS = 5
 # How far back a web address counts as something the owner gave.
 OWNER_ADDRESS_MESSAGES = 20
 ACTIVE_STATES = ("queued", "running", "waiting_approval", "waiting_bot")
@@ -978,7 +993,7 @@ class SQLiteBotStore:
         )
         self._connection.row_factory = sqlite3.Row
         with self._connection:
-            self._connection.execute("PRAGMA journal_mode=WAL")
+            write_ahead(self._connection)
             self._connection.execute("PRAGMA foreign_keys=ON")
         try:
             self._migrate()
@@ -1921,6 +1936,8 @@ def _wish(request: dict[str, Any]) -> str:
     tool, arguments = request["tool"], request.get("arguments", {})
     if tool == READ_WEB_PAGE:
         return f"Wants to open {arguments['url']}"
+    if tool == WEB_SEARCH and request.get("server_id") == WEB_SERVER_ID:
+        return f"Wants to search the web for {arguments['query']}"
     if request.get("server_id") != BROWSER_SERVER_ID:
         return f"Wants to use {tool}"
     if tool == ASK_PERSON:
@@ -2069,6 +2086,7 @@ class GrantedBotTools:
         connectors: Any,
         *,
         pages: Optional[PageReader] = None,
+        searcher: Optional[WebSearcher] = None,
         browser: Optional[BrowserDriver] = None,
         documents: Optional[DocumentDesk] = None,
         clock: Callable[[], float] = time.monotonic,
@@ -2077,6 +2095,7 @@ class GrantedBotTools:
         self.store = store
         self.connectors = connectors
         self.pages = pages or PublicPageReader()
+        self.searcher = searcher or DuckDuckGoSearcher()
         self.documents = documents or DocumentDesk(search_tool=SEARCH_TOOL["function"]["name"])
         self.browser = browser
         self.browser_policy = BrowserPolicy(browser) if browser is not None else None
@@ -2120,7 +2139,7 @@ class GrantedBotTools:
             )
             tools.append(SEARCH_TOOL)
         if bot.web != "off":
-            tools.append(WEB_TOOL)
+            tools.extend((search_definition(), WEB_TOOL))
         if bot.browser != "off" and self.browser is not None:
             tools.extend(BROWSER_DEFINITIONS)
         if teammates := self._teammates(bot):
@@ -2150,8 +2169,8 @@ class GrantedBotTools:
             return ToolCheck("allow")
         if name in (*FILE_TOOLS, "search_files") and bot.file_root is not None:
             return ToolCheck("allow")
-        if name == READ_WEB_PAGE and bot.web != "off":
-            return self._check_page(bot, call, arguments)
+        if name in (WEB_SEARCH, READ_WEB_PAGE) and bot.web != "off":
+            return self._check_web(bot, name, call, arguments)
         if name in BROWSER_TOOLS and bot.browser != "off" and self.browser_policy is not None:
             return self._check_browser(bot, call, arguments)[0]
         if name == ASK_TEAMMATE and bot.teammates:
@@ -2174,22 +2193,46 @@ class GrantedBotTools:
         found = (self.store.get(bot_id) for bot_id in bot.teammates)
         return [teammate for teammate in found if teammate is not None]
 
-    @staticmethod
-    def _check_page(bot: BotConfig, call: dict[str, Any], arguments: dict[str, Any]) -> ToolCheck:
+    def _check_web(
+        self, bot: BotConfig, name: str, call: dict[str, Any], arguments: dict[str, Any]
+    ) -> ToolCheck:
         try:
-            url = checked_url(arguments.get("url"))
+            sent = (
+                {"query": checked_query(arguments.get("query"))}
+                if name == WEB_SEARCH
+                else {"url": checked_url(arguments.get("url"))}
+            )
         except ValueError as exc:
             return ToolCheck("deny", str(exc))
         request = {
             "bot_id": bot.id,
             "call_id": str(call.get("id") or ""),
             "server_id": WEB_SERVER_ID,
-            "tool": READ_WEB_PAGE,
+            "tool": name,
             "effect": "read",
             "fingerprint": "",
-            "arguments": {"url": url},
+            "arguments": sent,
         }
-        return ToolCheck("allow" if bot.web == "allow" else "ask", request=request)
+        free = bot.web == "allow" or (
+            bot.web == "known"
+            and (name == WEB_SEARCH or same_address(sent["url"]) in self._known_addresses(bot))
+        )
+        return ToolCheck("allow" if free else "ask", request=request)
+
+    def _known_addresses(self, bot: BotConfig) -> set[str]:
+        """Addresses from the owner's own messages and from this bot's latest searches."""
+        texts = [
+            message.content
+            for message in self.store.messages(bot.id, limit=OWNER_ADDRESS_MESSAGES)
+            if message.role == "user"
+        ]
+        for run in self.store.runs(bot.id, limit=SEARCH_ADDRESS_RUNS):
+            texts += [
+                step.message["content"]
+                for step in self.store.steps(run.id)
+                if step.message["role"] == "tool" and step.message.get("name") == WEB_SEARCH
+            ]
+        return set().union(*map(addresses_in, texts))
 
     def _check_browser(
         self, bot: BotConfig, call: dict[str, Any], arguments: dict[str, Any]
@@ -2254,6 +2297,8 @@ class GrantedBotTools:
                 return ToolResult("Note saved.")
             if name == READ_WEB_PAGE:
                 return self._read_page(check.request["arguments"]["url"], cancel_event)
+            if name == WEB_SEARCH:
+                return self._search_web(check.request["arguments"]["query"], cancel_event)
             if name in BROWSER_TOOLS:
                 return self._browse(bot, call, cancel_event)
             if check.request:
@@ -2288,6 +2333,12 @@ class GrantedBotTools:
         if not finished:
             return ToolResult("The page did not finish loading.", "error")
         return ToolResult(text)
+
+    def _search_web(self, query: str, cancel_event: threading.Event) -> ToolResult:
+        finished, results = self._bounded(lambda: self.searcher.search(query), cancel_event)
+        if not finished:
+            return ToolResult("The search did not finish.", "error")
+        return ToolResult(results_text(query, results))
 
     def _browse(
         self, bot: BotConfig, call: dict[str, Any], cancel_event: threading.Event
