@@ -169,9 +169,9 @@ final class UITestBotFixture: @unchecked Sendable {
         let id = "bot_main"
         lock.withLock {
             bots.append(BotSummary(
-                id: id, name: "MachBoost", instructions: "Run the other bots.", model: model, enabled: true,
+                id: id, name: MainBot.name, instructions: "Run the other bots.", model: model, enabled: true,
                 schedule: BotSchedule(), grants: [], fileRoot: nil, budget: Self.budget, status: BotStatus(),
-                teammates: [], web: .off, notify: true, browser: .ask, thinking: .off, lead: true
+                teammates: [], web: .known, notify: true, browser: .ask, thinking: .off, lead: true
             ))
         }
         return id
@@ -816,6 +816,7 @@ extension UITestMachBoostAPI: MachBoostBotAPI {
 extension UITestMachBoostAPI: MachBoostBotCrewAPI {
     func mainBot(model: String) async throws -> String { try botFixture.makeMainBot(model: model) }
     func setMainBot(id: String?) async throws {}
+    func openEverything() async throws {}
     func botChanges(runID: String?) async throws -> [BotChange] { botFixture.madeChanges() }
     func undoBotChange(id: String) async throws { botFixture.undoChange(id: id) }
     func botPages(botID: String?) async throws -> [BotPage] { botFixture.madePages(botID: botID) }
