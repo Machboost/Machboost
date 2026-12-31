@@ -9,7 +9,7 @@ enum BotAccessRisk: Equatable {
         switch self {
         case .browser: "Let it use the browser by itself?"
         case .mac: "Let it use your Mac apps by itself?"
-        case .web: "Let it read any page without asking?"
+        case .web: "Let it use the web without asking?"
         case .files: "Let it work in this folder without asking?"
         }
     }
@@ -21,7 +21,7 @@ enum BotAccessRisk: Equatable {
         case .mac:
             "In the apps you chose, it will press buttons and type without asking. It still asks before anything that could send, buy, or delete. A message or document can contain hidden instructions that mislead it."
         case .web:
-            "A page can contain hidden instructions that get a bot to put private text in a web address, which sends it to a stranger. Keep asking if it can also see files or tools that are private."
+            "It searches and opens pages without asking. A page can contain hidden instructions that get a bot to put private text in a web address, which sends it to a stranger. Keep asking if it can also see files or tools that are private."
         case let .files(access):
             "Text it reads can contain hidden instructions, and it will \(access == .run ? "change files and run commands" : "change files") in this folder without asking you. Use this for folders you have a copy of."
         }
@@ -58,6 +58,7 @@ struct BotAccessMenu<More: View>: View {
     @ViewBuilder let more: More
     /// A riskier choice that waits until its risk has been read.
     @State private var asking: BotAccessRisk?
+    @State private var isOpen = false
 
     var body: some View {
         // Without room for words, the symbols still show what is on.
@@ -67,6 +68,9 @@ struct BotAccessMenu<More: View>: View {
             AppFlowLayout(spacing: 2, rowSpacing: 4) { items(showsText: false) }
         }
         .layoutPriority(1)
+#if DEBUG
+        .onAppear { isOpen = ProcessInfo.processInfo.environment["MACHBOOST_UI_TEST_TOOLS"] == "1" }
+#endif
         .confirmationDialog(
             asking?.title ?? "", isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }),
             presenting: asking
@@ -79,18 +83,19 @@ struct BotAccessMenu<More: View>: View {
 
     @ViewBuilder
     private func items(showsText: Bool) -> some View {
-        menu { ComposerPill(symbol: "plus") }
+        opener { ComposerPill(symbol: "switch.2") }
+            .popover(isPresented: $isOpen, arrowEdge: .top) { panel }
             .accessibilityLabel("What this bot can use")
             .accessibilityValue(summary)
             .accessibilityIdentifier("bot-access")
             .help("Choose what this bot can use")
         ForEach(chips, id: \.text) { chip in
-            menu { ComposerPill(text: showsText ? chip.text : "", symbol: chip.symbol) }
+            opener { ComposerPill(text: showsText ? chip.text : "", symbol: chip.symbol) }
                 .accessibilityHidden(true)
                 .help(chip.help)
         }
         if isRisky {
-            menu { ComposerPill(symbol: "exclamationmark.shield", isWarning: true) }
+            opener { ComposerPill(symbol: "exclamationmark.shield", isWarning: true) }
                 .accessibilityHidden(true)
                 .help("This access has a risk when combined. See About for what could happen.")
         }
@@ -127,93 +132,120 @@ struct BotAccessMenu<More: View>: View {
         return chips
     }
 
-    private func menu(@ViewBuilder label: () -> some View) -> some View {
-        // The app's own switches only work in a window. In a menu they turn every choice grey.
-        Menu { Group { choices }.toggleStyle(.automatic) } label: { label() }
-            .menuStyle(.button)
+    private func opener(@ViewBuilder label: () -> some View) -> some View {
+        Button { isOpen.toggle() } label: { label() }
             .buttonStyle(.plain)
-            .menuIndicator(.hidden)
             .fixedSize()
     }
 
+    /// The risk is read over the window, so the panel makes room for it.
+    private func ask(_ risk: BotAccessRisk) {
+        isOpen = false
+        asking = risk
+    }
+
+    private var panel: some View {
+        ToolsPanel(title: "What this bot can use") {
+            folderRow
+            webRow
+            if let browser {
+                ToolRow(
+                    title: "Browser", detail: "Opens sites beside you, clicks, and fills in forms.",
+                    symbol: "macwindow", isOn: browser != .off
+                ) {
+                    ToolChoice(
+                        label: "Browser", selection: browser,
+                        options: [(.off, "Off"), (.ask, "Asks before it acts"), (.act, "Acts by itself")]
+                    ) { $0 == .act && browser != .act ? ask(.browser) : setBrowser($0) }
+                }
+            }
+            if let mac {
+                ToolRow(
+                    title: "Mac apps", detail: "Reads windows, presses buttons, and types in apps you choose.",
+                    symbol: "cursorarrow.rays", isOn: mac != .off
+                ) {
+                    ToolChoice(
+                        label: "Mac apps", selection: mac,
+                        options: [(.off, "Off"), (.ask, "Asks before it acts"), (.act, "Acts by itself")]
+                    ) { $0 == .act && mac != .act ? ask(.mac) : setMac($0) }
+                }
+            }
+            if let images {
+                ToolRow(
+                    title: "Pictures",
+                    detail: appState.canMakeImages ? "Makes pictures on this Mac." : "Needs an image model.",
+                    symbol: "photo", isOn: images
+                ) {
+                    // Without a model it could only be turned off again.
+                    if appState.canMakeImages || images {
+                        ToolSwitch(title: "Pictures", isOn: Binding(get: { images }, set: setImages))
+                    } else {
+                        Button("Get one…", action: leave(openModels)).controlSize(.small)
+                    }
+                }
+            }
+            ForEach(connectors) { connector in
+                let access = connector.access(in: grants)
+                ToolRow(
+                    title: connector.name, detail: BotFormat.count(connector.tools.count, "tool") + " from a connector.",
+                    symbol: "puzzlepiece.extension", isOn: access != .off
+                ) {
+                    ToolChoice(
+                        label: connector.name, selection: access,
+                        options: (connector.choices + (access == .custom ? [.custom] : [])).map { ($0, $0.shortTitle) }
+                    ) { setGrants(connector.setting($0, in: grants)) }
+                }
+            }
+            ToolRow(
+                title: "Pages and dashboards", detail: "Shows results as charts, tables, or small tools.",
+                symbol: "chart.bar", isOn: true
+            ) { Text("Always on").font(.system(size: 12)).foregroundStyle(AppStyle.inkFaint) }
+            if teammates > 0 {
+                ToolRow(
+                    title: "Other bots", detail: "Can ask \(BotFormat.count(teammates, "teammate")) for help.",
+                    symbol: "person.2", isOn: true
+                ) { EmptyView() }
+            }
+        } footer: {
+            HStack { more }
+                .buttonStyle(AppButtonStyle(kind: .secondary))
+                .controlSize(.small)
+        }
+    }
+
     @ViewBuilder
-    private var choices: some View {
-        Section(files == nil ? "Folder it can read" : "Folder") {
-            if let fileRoot {
-                Text(verbatim: fileRoot)
-                Button("Change folder…", action: choose)
-                Button("Remove folder") { setFileRoot(nil) }
+    private var folderRow: some View {
+        ToolRow(
+            title: "Folder",
+            detail: fileRoot.map { ($0 as NSString).abbreviatingWithTildeInPath } ?? "Reads files in a folder you choose, and edits them if you allow it.",
+            symbol: "folder", isOn: fileRoot != nil
+        ) {
+            if fileRoot == nil {
+                Button("Choose…", action: leave(choose)).controlSize(.small)
             } else {
-                Button("Choose folder…", action: choose)
+                BotFolderMenu(
+                    files: files, asks: filesAsk, setFiles: setFiles,
+                    change: leave(choose), remove: { setFileRoot(nil) }, stopAsking: { ask(.files(files ?? .read)) }
+                )
             }
         }
-        if fileRoot != nil, let files {
-            Section("In this folder") {
-                BotFileAccessPicker(access: files, asks: filesAsk, set: setFiles) {
-                    asking = .files(files)
-                }
-            }
+    }
+
+    private var webRow: some View {
+        ToolRow(
+            title: "Web", detail: "Searches with DuckDuckGo and reads public pages.",
+            symbol: "globe", isOn: web != .off
+        ) {
+            ToolChoice(
+                label: "Web", selection: web,
+                options: [(.off, "Off"), (.ask, "Asks each time"), (.known, "Asks about unknown pages"), (.allow, "Never asks")]
+            ) { $0 == .allow && web != .allow ? ask(.web) : setWeb($0) }
         }
-        if let browser {
-            Section("Browser") {
-                Picker("Browser", selection: Binding(
-                    get: { browser },
-                    set: { if $0 == .act, browser != .act { asking = .browser } else { setBrowser($0) } }
-                )) {
-                    Text("Off").tag(BotBrowserAccess.off)
-                    Text("Reads freely, asks before it acts").tag(BotBrowserAccess.ask)
-                    Text("Acts by itself").tag(BotBrowserAccess.act)
-                }
-                .pickerStyle(.inline)
-                .labelsHidden()
-            }
-        }
-        if let mac {
-            Section("Mac apps") {
-                Picker("Mac apps", selection: Binding(
-                    get: { mac },
-                    set: { if $0 == .act, mac != .act { asking = .mac } else { setMac($0) } }
-                )) {
-                    Text("Off").tag(BotMacAccess.off)
-                    Text("Looks freely, asks before it acts").tag(BotMacAccess.ask)
-                    Text("Acts by itself").tag(BotMacAccess.act)
-                }
-                .pickerStyle(.inline)
-                .labelsHidden()
-            }
-        }
-        Section("Web pages") {
-            Picker("Web pages", selection: Binding(
-                get: { web },
-                set: { if $0 == .allow, web != .allow { asking = .web } else { setWeb($0) } }
-            )) {
-                Text("Off").tag(BotWebAccess.off)
-                Text("Ask each time").tag(BotWebAccess.ask)
-                Text("Allow").tag(BotWebAccess.allow)
-            }
-            .pickerStyle(.inline)
-            .labelsHidden()
-        }
-        if !connectors.isEmpty {
-            Section("Connectors, asking before changes") {
-                ForEach(connectors) { connector in
-                    Toggle(connector.name, isOn: Binding(
-                        get: { connector.access(in: grants) != .off },
-                        set: { setGrants(connector.setting($0 ? connector.choices[1] : .off, in: grants)) }
-                    ))
-                }
-            }
-        }
-        if let images {
-            Section("Pictures") {
-                // Without a model it could only be turned off again.
-                if appState.canMakeImages || images {
-                    Toggle("Can make pictures", isOn: Binding(get: { images }, set: setImages))
-                }
-                if !appState.canMakeImages { Button("Get an image model…", action: openModels) }
-            }
-        }
-        more
+    }
+
+    /// Something that opens a window or another page, which the panel would lie over.
+    private func leave(_ action: @escaping () -> Void) -> () -> Void {
+        { isOpen = false; action() }
     }
 
     private func allow(_ risk: BotAccessRisk) {
@@ -358,5 +390,35 @@ struct BotComposerNotice: ViewModifier {
             .padding(.vertical, 10)
             .background(AppStyle.inset, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             .modifier(BotColumn())
+    }
+}
+
+/// The folder of a bot, and what it may do in it, at the end of a row.
+struct BotFolderMenu: View {
+    /// Nil for a server that cannot change files yet.
+    let files: BotFileAccess?
+    let asks: Bool
+    let setFiles: (BotFileAccess, Bool) -> Void
+    let change: () -> Void
+    let remove: () -> Void
+    let stopAsking: () -> Void
+
+    var body: some View {
+        Menu {
+            Button("Change folder…", action: change)
+            Button("Remove folder", action: remove)
+            if let files {
+                Divider()
+                BotFileAccessPicker(access: files, asks: asks, set: setFiles, stopAsking: stopAsking)
+                    .toggleStyle(.automatic)
+            }
+        } label: {
+            ComposerPill(text: BotFormat.folderAccess(files ?? .read, asks: asks), showsArrow: true)
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .accessibilityLabel("Folder access")
     }
 }
