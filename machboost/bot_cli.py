@@ -184,7 +184,8 @@ def _add_access_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--web",
         choices=WEB_MODES,
-        help="Reading public web pages: off (default), ask each time, or allow.",
+        help="Searching the web and reading public pages: off (default), ask each time, "
+        "known (ask only about addresses nobody gave it), or allow.",
     )
     parser.add_argument(
         "--files",
