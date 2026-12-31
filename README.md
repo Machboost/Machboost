@@ -365,7 +365,7 @@ It asks before every edit and command, and shows the whole change. `--files-with
 skips that for its folder. Commands of bots always run in the sandbox. You can undo a bot's
 own edits, but not what a command changed.
 
-Talk with a bot, let it ask other bots, or let it read public web pages:
+Talk with a bot, let it ask other bots, or let it search the web and read public pages:
 
 ```sh
 machboost bot chat "Project brief"
@@ -374,13 +374,14 @@ machboost bot set "Project brief" --teammate "Issue triage" --web ask --no-notif
 
 Each bot keeps one conversation. Messages sent while it works are answered next.
 A teammate answers with its own access, never the asker's, and bots treat each
-other's messages as untrusted. `--web ask` shows you each address first; `allow`
-does not. Pages are fetched without cookies or sign-in, and only from public
+other's messages as untrusted. `--web ask` shows you each search and address first;
+`allow` does not. `known` searches freely, opens pages that you or a search named, and
+asks about any other address. Searches go to DuckDuckGo. Pages are fetched without cookies or sign-in, and only from public
 addresses. MachBoost warns when a bot could combine web pages with private data,
 because a malicious page might trick it into leaking that data in an address.
 
-Or let one main bot run the others. It creates bots, gives them work, and checks on
-them when you ask:
+Or talk to Mach, the main bot. It has every tool MachBoost offers, and it runs the
+other bots: it creates them, gives them work, and checks on them when you ask:
 
 ```sh
 machboost bot lead --model qwen3:4b
@@ -389,8 +390,10 @@ machboost bot changes
 machboost bot undo CHANGE_ID
 ```
 
-New bots start without access. The main bot can only ask you to let a bot use a
-folder, read web pages, or use a connector tool, and you see exactly what is granted.
+Mach searches the web and reads by itself. It asks before it acts on a site or in an
+app, changes a file, or runs a command. It has no folder until you approve one. Other
+bots start without access. Mach can only ask you to let a bot, or itself, use a folder,
+the web, or a connector tool, and you see exactly what is granted.
 After it has read text from a bot with access, creating and changing bots needs your
 approval too, because that text might be trying to steer it.
 
