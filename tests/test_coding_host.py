@@ -81,6 +81,7 @@ class HostTests(unittest.TestCase):
         self.assertNotIn("apply_patch", effects)
         self.assertEqual(effects["run_command"], "command")
         self.assertEqual(effects["read_web_page"], "network")
+        self.assertEqual(effects["web_search"], "network")
         self.assertIn("{policy}", opened["prompt"])
 
     def test_nothing_but_a_read_runs_without_its_token(self):
@@ -89,6 +90,7 @@ class HostTests(unittest.TestCase):
         for call in (
             edit, self.call("Write", file_path="b.txt", content="x"), self.call("bash", command="touch b.txt"),
             self.call("read_file", path=".env"), self.call("read_web_page", url="https://example.com"),
+            self.call("web_search", query="private words"),
         ):
             for token in (None, "", "guess"):
                 with self.subTest(call=call["function"]["name"], token=token):
