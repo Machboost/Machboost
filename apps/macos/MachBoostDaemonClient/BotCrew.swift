@@ -5,6 +5,8 @@ import Foundation
 public protocol MachBoostBotCrewAPI: Sendable {
     /// Returns the main bot's ID, creating the built-in one the first time.
     func mainBot(model: String) async throws -> String
+    /// Turns on every tool that is off for the main bot. What could do harm still asks.
+    func openEverything() async throws
     /// Makes an existing bot the main one, or leaves none with nil.
     func setMainBot(id: String?) async throws
     /// What the main bot did to other bots, newest first.
@@ -128,6 +130,10 @@ extension MachBoostAPI: MachBoostBotCrewAPI {
         }
         let response: Response = try await post("/api/bots/lead", jsonObject: ["model": model])
         return response.bot.id
+    }
+
+    public func openEverything() async throws {
+        let _: Accepted = try await post("/api/bots/lead", jsonObject: ["everything": true])
     }
 
     public func setMainBot(id: String?) async throws {
