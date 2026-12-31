@@ -44,10 +44,10 @@ struct WindowCommands: Commands {
                 .keyboardShortcut("]")
                 .disabled(actions?.forward == nil)
             Divider()
-            Button("Chats") { actions?.show(.chats) }
+            Button("Bots") { actions?.show(.bots) }
                 .keyboardShortcut("1")
                 .disabled(actions == nil)
-            Button("Bots") { actions?.show(.bots) }
+            Button("Chats") { actions?.show(.chats) }
                 .keyboardShortcut("2")
                 .disabled(actions == nil)
         }
