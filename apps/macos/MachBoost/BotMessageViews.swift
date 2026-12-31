@@ -266,11 +266,11 @@ struct BotActivityList: View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(activities) { activity in
                 row(activity)
-                if activity.id != activities.last?.id { Divider() }
             }
         }
-        .background(AppStyle.inset.opacity(0.6), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
-        .frame(maxWidth: Self.maximumWidth)
+        .padding(.leading, 12)
+        .overlay(alignment: .leading) { Rectangle().fill(AppStyle.line).frame(width: 1).padding(.vertical, 4) }
+        .frame(maxWidth: Self.maximumWidth, alignment: .leading)
     }
 
     private func row(_ activity: BotActivity) -> some View {
@@ -284,16 +284,15 @@ struct BotActivityList: View {
                         .frame(width: 16)
                         .accessibilityHidden(true)
                     Text(verbatim: activity.title)
-                        .foregroundStyle(AppStyle.ink)
                         .lineLimit(1)
                         .truncationMode(.middle)
-                    Spacer(minLength: 8)
                     mark(activity)
+                    Spacer(minLength: 0)
                 }
-                .font(.system(size: 12))
+                .font(.system(size: 13))
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(QuietLineStyle())
             .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
             if isExpanded {
                 // Plain text: links in tool output must not be live.
@@ -301,8 +300,7 @@ struct BotActivityList: View {
                 if !activity.output.isEmpty { detail(activity.output) }
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
+        .padding(.vertical, 5)
     }
 
     @ViewBuilder
@@ -311,10 +309,7 @@ struct BotActivityList: View {
         case .running:
             ProgressView().controlSize(.mini).accessibilityLabel(activity.status)
         case .done:
-            Image(systemName: "checkmark")
-                .font(.system(size: 9, weight: .bold))
-                .foregroundStyle(AppStyle.green)
-                .accessibilityLabel(activity.status)
+            EmptyView()
         case .denied, .failed, .unknown:
             Text(activity.status).foregroundStyle(AppStyle.amber)
         }
