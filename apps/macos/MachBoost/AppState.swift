@@ -470,6 +470,8 @@ final class AppState {
             }
             hostDiscovery.start()
             updateHostAdvertisement()
+            // The window waits for the main bot, and the next check could be many seconds away.
+            try? await bots.refresh(using: api)
             await refreshAll()
             if inferenceMode == .team {
                 await reconnectTeamHosts()
