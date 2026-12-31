@@ -31,6 +31,7 @@ from .accelerator import Accelerator, DraftSettings, render_chat_prompt
 from .bot_api import BotEndpoints, is_bot_path, local_bot_service, shared_page
 from .bots import BotService
 from .document_api import DOCUMENT_PATH, DocumentEndpoints
+from .web_api import WEB_PATHS, WebEndpoints
 from .chat_prompt import (
     omit_tool_images,
     structured_tool_arguments,
@@ -2299,6 +2300,7 @@ class MachBoostHTTPServer(LocalHTTPServer):
             pool.attach(self)
         self.images = ImageService(self.manager)
         self.documents = DocumentEndpoints()
+        self.web = WebEndpoints()
         self.bots = bot_service or local_bot_service(
             shared_database or (self.workspace_store.home.parent / "bots.sqlite3"),
             runtime=self.manager,
@@ -3365,6 +3367,11 @@ class MachBoostRequestHandler(BaseHTTPRequestHandler):
             if path == DOCUMENT_PATH:
                 if self.require_scope("team:admin"):
                     status, body = self.server.documents.read(payload)  # type: ignore[attr-defined]
+                    self.send_json(body, status=status)
+                return
+            if path in WEB_PATHS:
+                if self.require_scope("team:admin"):
+                    status, body = self.server.web.handle(path, payload)  # type: ignore[attr-defined]
                     self.send_json(body, status=status)
                 return
             if is_bot_path(path):
