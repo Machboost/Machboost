@@ -760,6 +760,14 @@ final class UITestMachBoostAPI: MachBoostAPIProtocol, @unchecked Sendable {
     }
 }
 
+extension UITestMachBoostAPI: MachBoostWebAPI {
+    func searchWeb(_ query: String) async throws -> [WebSearchResult] {
+        [WebSearchResult(title: "Sample result", url: "https://example.com/result", snippet: "About \(query).")]
+    }
+
+    func readWebPage(_ url: String) async throws -> String { "\(url)\n\nSample page." }
+}
+
 extension UITestMachBoostAPI: MachBoostDocumentAPI {
     func readDocument(
         path: String, name: String, question: String, maximumCharacters: Int
