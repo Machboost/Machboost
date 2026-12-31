@@ -435,7 +435,7 @@ struct BotApprovalCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top, spacing: 12) {
-                AppIconTile(symbol: isWeb ? "globe" : "hand.raised", color: AppStyle.amber)
+                AppIconTile(symbol: isWeb || isSearch ? "globe" : "hand.raised", color: AppStyle.amber)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(title)
                         .font(.system(size: 14, weight: .medium))
@@ -475,7 +475,7 @@ struct BotApprovalCard: View {
 
     private var contents: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(isWeb ? "It will open exactly this address:" : request == nil ? "It will send exactly this:" : "Exactly this:")
+            Text(isWeb ? "It will open exactly this address:" : isSearch ? "DuckDuckGo receives exactly these words:" : request == nil ? "It will send exactly this:" : "Exactly this:")
                 .font(.system(size: 12))
                 .foregroundStyle(AppStyle.inkMuted)
             Text(verbatim: covered)
@@ -494,6 +494,7 @@ struct BotApprovalCard: View {
     }
 
     private var isWeb: Bool { BotFormat.isWebPage(approval.call) }
+    private var isSearch: Bool { BotFormat.isWebSearch(approval.call) }
     private var address: String? { BotFormat.webAddress(approval.call) }
     private var warning: String? { request?.warning ?? address.flatMap(BotRisk.address) }
     private var request: (any BotActionRequest)? {
@@ -503,12 +504,15 @@ struct BotApprovalCard: View {
 
     private var title: String {
         if isWeb { return "\(botName) wants to read a web page" }
+        if isSearch { return "\(botName) wants to search the web" }
         if request == nil, let summary = approval.call.summary { return "\(botName): \(BotFormat.visible(summary))" }
         return "\(botName) wants to \(request?.action ?? "use \(approval.call.tool)")"
     }
 
     private var covered: String {
         if let address { return BotFormat.visible(address) }
+        if isSearch, case let .object(values) = approval.call.arguments, values.count == 1,
+           case let .string(query) = values["query"] { return BotFormat.visible(query) }
         return request?.details.map { "\($0.label): \($0.text)" }.joined(separator: "\n")
             ?? (approval.call.summary == nil ? nil : BotFormat.lines(approval.call.arguments))
             ?? BotFormat.arguments(approval.call.arguments)
@@ -519,7 +523,7 @@ struct BotApprovalCard: View {
     }
 
     private var source: String {
-        if isWeb { return "Public web" }
+        if isWeb || isSearch { return "Public web" }
         if BotBrowserRequest.isBuiltIn(approval.call) { return "Browser" }
         if approval.call.serverID == BotFormat.filesServerID { return "Files" }
         if BotMacRequest.isBuiltIn(approval.call) { return "Mac apps" }
