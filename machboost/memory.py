@@ -12,7 +12,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence
 
-from .storage import private_file
+from .storage import private_file, write_ahead
 
 
 MEMORY_KINDS = {
@@ -128,7 +128,7 @@ class TeamMemoryStore:
         )
         self._connection.row_factory = sqlite3.Row
         with self._connection:
-            self._connection.execute("PRAGMA journal_mode=WAL")
+            write_ahead(self._connection)
             self._connection.execute("PRAGMA foreign_keys=ON")
         self._migrate()
 
