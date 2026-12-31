@@ -291,9 +291,13 @@ final class MachBoostUITests: XCTestCase {
     @MainActor
     func testConnectedToolCanBeSearchedAndCalledWithStringifiedArguments() {
         let app = launchApp(environment: ["MACHBOOST_UI_TEST_MCP": "1"])
-        let tools = app.buttons["Connected tools"]
+        let tools = app.buttons["chat-tools"]
         XCTAssertTrue(tools.waitForExistence(timeout: 10))
-        if tools.value as? String != "On" {
+        if (tools.value as? String)?.contains("Connectors") != true {
+            tools.click()
+            let connectors = toggle("chat-tool-Connected tools", in: app)
+            XCTAssertTrue(connectors.waitForExistence(timeout: 3))
+            connectors.click()
             tools.click()
         }
 
@@ -1020,6 +1024,17 @@ final class MachBoostUITests: XCTestCase {
         XCTAssertEqual(String(describing: toggle.value ?? ""), "1")
         toggle.click()
         XCTAssertEqual(String(describing: toggle.value ?? ""), "0")
+    }
+
+    @MainActor
+    func testTheAppOpensOnTheMainBot() throws {
+        let app = launchApp(environment: ["MACHBOOST_UI_TEST_BOTS": "1", "MACHBOOST_UI_TEST_START": "main-bot"])
+        XCTAssertTrue(app.staticTexts["What are we doing today?"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["Bots"].isSelected)
+        app.typeKey("2", modifierFlags: .command)
+        XCTAssertTrue(app.buttons["Chats"].isSelected)
+        app.typeKey("1", modifierFlags: .command)
+        XCTAssertTrue(app.staticTexts["What are we doing today?"].waitForExistence(timeout: 5))
     }
 
     @MainActor
