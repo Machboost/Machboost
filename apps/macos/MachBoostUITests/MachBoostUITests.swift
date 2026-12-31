@@ -223,7 +223,7 @@ final class MachBoostUITests: XCTestCase {
         let app = launchApp()
         send("Remember release code 73", in: app)
         XCTAssertTrue(app.staticTexts["Fixture response."].waitForExistence(timeout: 10))
-        let controls = app.buttons["Generation controls"]
+        let controls = app.buttons["Generation controls"].firstMatch
         focus(controls)
         let usage = app.descendants(matching: .any)["context-usage"]
         XCTAssertTrue(usage.waitForExistence(timeout: 3))
@@ -240,7 +240,7 @@ final class MachBoostUITests: XCTestCase {
     @MainActor
     func testAutomaticSummaryRunsAtThreshold() {
         let app = launchApp(environment: ["MACHBOOST_UI_TEST_SMALL_CONTEXT": "1"])
-        let controls = app.buttons["Generation controls"]
+        let controls = app.buttons["Generation controls"].firstMatch
         XCTAssertTrue(controls.waitForExistence(timeout: 10))
         focus(controls)
         let automatic = app.descendants(matching: .any)["automatic-summary"]
@@ -270,7 +270,7 @@ final class MachBoostUITests: XCTestCase {
         app.buttons["Reset reasoning effort"].click()
         XCTAssertTrue(app.buttons["Reset reasoning effort"].exists)
         effort.click()
-        let controls = app.buttons["Generation controls"]
+        let controls = app.buttons["Generation controls"].firstMatch
         focus(controls)
         XCTAssertTrue(app.staticTexts["Context window"].waitForExistence(timeout: 3))
         XCTAssertFalse(app.sliders["reasoning-effort-slider"].exists)
@@ -343,8 +343,8 @@ final class MachBoostUITests: XCTestCase {
         XCTAssertEqual(developerMode.frame.height, permissionMode.frame.height, accuracy: 2)
         XCTAssertEqual(developerMode.frame.midY, permissionMode.frame.midY, accuracy: 2)
         XCTAssertLessThanOrEqual(developerMode.frame.maxX, permissionMode.frame.minX)
-        let changesToggle = app.buttons["workspace-changes-toggle"]
-        let generationControls = app.buttons["Generation controls"]
+        let changesToggle = app.buttons["workspace-changes-toggle"].firstMatch
+        let generationControls = app.buttons["Generation controls"].firstMatch
         XCTAssertTrue(changesToggle.exists)
         XCTAssertGreaterThan(changesToggle.frame.minX, generationControls.frame.maxX)
 
@@ -392,7 +392,7 @@ final class MachBoostUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Reveal"].exists)
         let patch = app.staticTexts["change-patch-edit-1"]
         XCTAssertTrue(patch.waitForExistence(timeout: 3))
-        let workspaceChanges = app.buttons["workspace-changes-toggle"]
+        let workspaceChanges = app.buttons["workspace-changes-toggle"].firstMatch
         XCTAssertTrue(workspaceChanges.waitForExistence(timeout: 3))
         workspaceChanges.click()
         XCTAssertTrue(
@@ -772,7 +772,7 @@ final class MachBoostUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Bots"].waitForExistence(timeout: 10))
         // The tab opens on the main bot, which is made on first use.
         app.buttons["Bots"].click()
-        XCTAssertTrue(app.staticTexts["What can I get going for you?"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["What are we doing today?"].waitForExistence(timeout: 5))
         let composer = app.textFields["bot-composer"]
         focus(composer)
         composer.typeText("Make me a research bot\r")
@@ -781,7 +781,7 @@ final class MachBoostUITests: XCTestCase {
         XCTAssertTrue(app.buttons["sidebar-bot-Researcher"].waitForExistence(timeout: 5))
         app.buttons["Undo"].click()
         XCTAssertTrue(app.buttons["sidebar-bot-Researcher"].waitForNonExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["sidebar-bot-MachBoost"].exists)
+        XCTAssertTrue(app.buttons["sidebar-bot-Mach"].exists)
     }
 
     @MainActor
@@ -807,14 +807,14 @@ final class MachBoostUITests: XCTestCase {
         let chat = app.staticTexts["sidebar-chat-Dinner ideas 2"]
         let bot = app.buttons["sidebar-bot-Issue triage"]
         XCTAssertTrue(chat.waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["Today"].exists)
+        XCTAssertTrue(app.buttons["Today"].exists)
         XCTAssertFalse(bot.exists)
         chat.click()
 
         app.buttons["Bots"].click()
         XCTAssertTrue(bot.waitForExistence(timeout: 5))
         XCTAssertFalse(chat.exists)
-        XCTAssertFalse(app.staticTexts["Today"].exists)
+        XCTAssertFalse(app.buttons["Today"].exists)
         XCTAssertTrue(app.textFields["Search bots"].exists)
         bot.click()
         XCTAssertTrue(app.staticTexts["Issue triage wants to use add_comment"].waitForExistence(timeout: 5))
