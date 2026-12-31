@@ -38,19 +38,21 @@ final class BotAccessTests: XCTestCase {
         XCTAssertEqual(connector.setting(.on, in: []).map(\.mode), ["ask"])
     }
 
-    /// The app's switch style once turned every choice in this menu grey.
+    /// The app's switch style once turned every choice in these menus grey.
     @MainActor
-    func testEveryChoiceInTheAccessMenuCanBePicked() async throws {
-        let connector = BotConnector.grouped([tool("get", readOnly: true)])[0]
-        let menu = BotAccessMenu(
-            fileRoot: "/tmp", web: .ask, setFileRoot: { _ in }, setWeb: { _ in },
-            browser: .ask, mac: .ask, images: true, files: .edit, connectors: [connector]
-        ) { Button("More") {} }
-        let items = try await opened(menu.environment(AppState()).appControlStyles())
-        for title in [
-            "Change folder…", "Only read", "Edit and run commands", "Ask before each change", "Off", "Acts by itself",
-            "Ask each time", "Allow", "A", "Can make pictures", "More",
-        ] {
+    func testEveryChoiceInTheAccessMenusCanBePicked() async throws {
+        let choice = ToolChoice(
+            label: "Web", selection: BotWebAccess.ask,
+            options: [(.off, "Off"), (.ask, "Asks each time"), (.known, "Asks about unknown pages"), (.allow, "Never asks")]
+        ) { _ in }
+        let web = try await opened(choice.appControlStyles())
+        for title in ["Off", "Asks each time", "Asks about unknown pages", "Never asks"] {
+            XCTAssertEqual(web[title], true, title)
+        }
+
+        let folder = BotFolderMenu(files: .edit, asks: true, setFiles: { _, _ in }, change: {}, remove: {}, stopAsking: {})
+        let items = try await opened(folder.appControlStyles())
+        for title in ["Change folder…", "Remove folder", "Only read", "Edit and run commands", "Ask before each change"] {
             XCTAssertEqual(items[title], true, title)
         }
     }
