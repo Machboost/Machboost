@@ -99,6 +99,7 @@ class CodingWorkspaceTests(unittest.TestCase):
                 "run_command",
                 "background_command",
                 "git_diff",
+                "web_search",
                 "read_web_page",
             ],
         )
