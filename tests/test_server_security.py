@@ -9,6 +9,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 from machboost.http_limits import HTTPLimits
 from machboost.model_trust import DownloadedModelsOnly
@@ -459,6 +460,30 @@ class DocumentRouteTests(ServerCase):
         status, body = self.request("/api/documents/read", {"path": str(page)}, WEBSITE)
         self.assertEqual(status, 403)
         self.assertNotIn("private words", str(body))
+
+
+class WebRouteTests(ServerCase):
+    """Going online costs a shared Mac its address, and a link must never trigger it."""
+
+    def test_only_the_owner_may_go_online_and_never_with_a_link(self) -> None:
+        server = self.start(team=True)
+        server.web = mock.Mock()
+        server.web.handle.return_value = (200, {"results": []})
+        key = server.team_store.create_key("Member", scopes=("inference", "models:read")).token
+        for path, payload in (("/api/web/search", {"query": "x"}), ("/api/web/read", {"url": "https://a.example/"})):
+            for headers, expected in (
+                ({}, 401), ({"Authorization": f"Bearer {key}"}, 403), (ADMIN, 200),
+            ):
+                with self.subTest(path=path, expected=expected):
+                    self.assertEqual(self.request(path, payload, {**headers, "Content-Type": "application/json"})[0], expected)
+            self.assertEqual(self.request(f"{path}?query=x&url=https://a.example/", None, ADMIN)[0], 404)
+        self.assertEqual(server.web.handle.call_count, 2)
+
+    def test_a_website_cannot_use_it_from_a_server_without_a_key(self) -> None:
+        server = self.start()
+        server.web = mock.Mock()
+        self.assertEqual(self.request("/api/web/search", {"query": "x"}, WEBSITE)[0], 403)
+        server.web.handle.assert_not_called()
 
 
 if __name__ == "__main__":
