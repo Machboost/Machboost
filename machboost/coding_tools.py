@@ -58,6 +58,8 @@ TOOL_ALIASES = {
     "todo": "update_plan",
     "todo_write": "update_plan",
     "todowrite": "update_plan",
+    "search_web": "web_search",
+    "internet_search": "web_search",
     "fetch": "read_web_page",
     "webfetch": "read_web_page",
     "web_fetch": "read_web_page",
@@ -251,6 +253,13 @@ TOOLS = (
         "Show Git status and uncommitted changes.",
         {"path": _string()},
         repeatable=True,
+    ),
+    Tool(
+        "web_search",
+        NETWORK,
+        "Search the web for titles, addresses, and short excerpts.",
+        {"query": _string()},
+        ("query",),
     ),
     Tool(
         "read_web_page",
