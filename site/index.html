@@ -29,7 +29,7 @@
     <meta property="og:image:height" content="630" />
     <meta
       property="og:image:alt"
-      content="The words: Run open models on your own Mac, and put them to work as bots. Behind them, a pale green sky, and below them a terminal and the MachBoost app."
+      content="The words: Run open models on your own Mac, and put them to work as bots. Behind them, a pale green sky. Below them, a terminal, and the MachBoost app with a bot called Mach that asks before it edits a file."
     />
     <meta name="twitter:card" content="summary_large_image" />
     <link rel="canonical" href="__MACHBOOST_SITE_URL__/" />
@@ -38,8 +38,8 @@
     <link rel="preload" href="assets/archivo-latin.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="preload" as="image" type="image/webp" media="(min-width: 701px)" imagesrcset="assets/sky-day-1600.webp 1600w, assets/sky-day-2880.webp 2880w" imagesizes="100vw" />
     <link rel="preload" as="image" type="image/webp" media="(max-width: 700px)" href="assets/sky-day-tall-900.webp" />
-    <link rel="stylesheet" href="styles.css?v=20261224c" />
-    <script type="module" src="app.js?v=20261224c"></script>
+    <link rel="stylesheet" href="styles.css?v=20261231a" />
+    <script type="module" src="app.js?v=20261231a"></script>
   </head>
   <body>
     <a class="skip-link" href="#main">Skip to content</a>
@@ -62,10 +62,11 @@
           <img src="assets/sky-day-1600.webp" srcset="assets/sky-day-1600.webp 1600w, assets/sky-day-2880.webp 2880w" sizes="100vw" width="2880" height="1920" fetchpriority="high" alt="" />
         </picture>
         <div class="hero-copy">
-          <h1 id="hero-title">Run open models on your own Mac, <br />and put them to work as bots.</h1>
+          <h1 id="hero-title"><span>Run</span> <span>open</span> <span>models</span> <span>on</span> <span>your</span> <span>own</span> <span>Mac,</span> <br /> <span>and</span> <span>put</span> <span>them</span> <span>to</span> <span>work</span> <span>as</span> <span>bots.</span></h1>
           <p>
             MachBoost is a native MLX engine for Apple Silicon, and a Mac app whose bots run on it.
-            They read your project, use a browser beside you, and ask before they change anything.
+            Mach, the main one, searches the web, works in your files and apps, and asks before it
+            changes anything.
           </p>
           <div class="actions">
             <a class="button" href="https://github.com/Machboost/Machboost/releases/latest" data-repository-path="/releases/latest" data-download>Download for Mac</a>
@@ -83,46 +84,70 @@
 
         <div class="duo">
           <figure>
-            <figcaption><b>The engine</b> keeps a model loaded on your Mac.</figcaption>
-            <div class="window terminal">
+            <figcaption><b>The engine</b> answers at its measured 131 tokens a second.</figcaption>
+            <div class="window terminal" id="terminal">
               <p class="titlebar" aria-hidden="true"><i></i><i></i><i></i></p>
-              <pre tabindex="0" aria-label="A sample chat in the terminal"><code><span class="dim">$</span> machboost run qwen3:4b
-
+              <pre tabindex="0" aria-label="A sample chat in the terminal"><code><span class="dim">$</span> <span data-type>machboost run llama3.2:3b</span>
+<span class="turn">
 <b>You</b>
-<b>&gt;</b> Why did a retry add the row twice?
-
+<b>&gt;</b> <span data-type>Why did a retry add the row twice?</span>
+</span><span class="turn">
 <b>MachBoost</b>
-The first attempt was saved, but its
-reply got lost, so the retry saved it
-again. Give each write an ID, and skip
-IDs you have already seen.
-<span class="more">
-<b>You</b>
-<b>&gt;</b> What would that ID look like?
+<span data-stream>The first attempt was saved, but its reply got lost on the way back. Your code saw no answer, so it tried again and saved the same row a second time.
 
-<b>MachBoost</b>
-Make it before the first attempt, and
-send the same one with every retry:
+Give each write an ID, and skip IDs you have already seen:
 
     write_id = str(uuid4())
-    save(row, write_id)
-</span></code></pre>
+    save(row, write_id)</span>
+</span><span class="turn more">
+<b>You</b>
+<b>&gt;</b> <span data-type>Where do I make the ID?</span>
+</span><span class="turn more">
+<b>MachBoost</b>
+<span data-stream>Before the first attempt. Every retry then sends the same one, and the database can tell that it has seen it.</span></span></code></pre>
             </div>
           </figure>
           <figure>
-            <figcaption><b>The bots</b> use that model to do work, with the access you allow.</figcaption>
-            <div class="window">
-              <picture>
-                <source media="(max-width: 700px)" srcset="assets/app-bot-small.webp" width="500" height="580" />
-                <img src="assets/app-bot-1240.webp" srcset="assets/app-bot-1240.webp 1240w, assets/app-bot-2480.webp 2480w" sizes="(min-width: 1500px) 900px, (min-width: 900px) 60vw, 92vw" width="2480" height="1600" alt="The MachBoost app with sample data. A bot called Morning project brief asks another bot about open issues, then answers its owner with two issue numbers." />
-              </picture>
+            <div class="caption-row">
+              <figcaption><b>Mach</b> puts that model to work.</figcaption>
+              <div class="scenes" role="group" aria-label="What Mach does in the demo" hidden>
+                <button type="button" data-scene="fix" aria-pressed="true">Fix a test</button>
+                <button type="button" data-scene="search" aria-pressed="false">Look it up</button>
+                <button type="button" data-scene="bot" aria-pressed="false">Set up a bot</button>
+                <button type="button" class="pause" data-pause aria-label="Pause the demo"><i></i></button>
+              </div>
+            </div>
+            <div class="window mach" id="mach" role="img" aria-label="The MachBoost app with sample data. Someone asks Mach to fix a failing test. Mach reads two files, shows the change it wants to make, waits for a yes, and explains what was wrong.">
+              <div class="mach-side">
+                <p class="titlebar"><i></i><i></i><i></i></p>
+                <p class="mach-tabs"><b>Bots</b> <span>Chats</span></p>
+                <ul>
+                  <li class="is-open"><i class="face"></i><span><b>Mach</b><small data-status>Ready</small></span></li>
+                  <li class="mach-group">Your bots</li>
+                  <li><i class="face amber"></i><span><b>Morning brief</b><small>Weekdays at 08:30</small></span></li>
+                  <li><i class="face gold"></i><span><b>Weekly sweep</b><small>Fridays at 16:00</small></span></li>
+                  <li class="mach-new" data-new-bot hidden><i class="face amber"></i><span><b>Issue triage</b><small>Weekdays at 08:30</small></span></li>
+                </ul>
+              </div>
+              <div class="mach-main">
+                <p class="mach-top"><i class="face"></i><b>Mach</b> <span data-status>Ready</span></p>
+                <div class="mach-talk" data-talk>
+                  <p class="said">The import test fails. Find out why and fix it.</p>
+                  <ul class="did"><li>Read tests/test_import.py</li><li>Read sync.py</li><li>Edited sync.py, after you approved it</li></ul>
+                  <p class="answer">A retry saved the same row twice. Each write now carries an ID, so <code>sync.py</code> skips the ones it has seen. <strong>Shall I run the tests?</strong></p>
+                </div>
+                <div class="mach-box">
+                  <p data-input>Message Mach</p>
+                  <p class="mach-tools"><span>Web</span><span>Browser</span><span>atlas</span><i data-send></i></p>
+                </div>
+              </div>
             </div>
           </figure>
         </div>
       </section>
 
       <section class="works" aria-labelledby="works-title">
-        <p>The terminal and the app are shown with sample data.</p>
+        <p>The terminal and the app are shown with sample data. The steps Mach takes are shortened.</p>
         <h2 id="works-title">Works with the tools you already use</h2>
         <ul>
           <li>Codex</li>
@@ -189,6 +214,17 @@ send the same one with every retry:
             <p class="caveat">Alone, the first word arrives after 0.03 s with MachBoost and with vLLM.</p>
           </figure>
         </div>
+        <figure class="panel crowd" id="crowd" hidden>
+          <div class="crowd-head">
+            <figcaption>
+              <h3>Sixteen people ask at the same moment</h3>
+              <p>Each tile is one of them getting a 240-token answer, played at the total speed measured above.</p>
+            </figcaption>
+            <div class="engines" role="group" aria-label="Engine to play"></div>
+          </div>
+          <div class="wall" aria-hidden="true"></div>
+          <p class="crowd-foot"><b data-tokens>0</b> tokens written <b data-clock>0.0 s</b> <span class="hint">Pick another engine to compare.</span> <span class="sr-only" role="status" data-result></span></p>
+        </figure>
         <p class="caveat">Llama 3.2 3B, the average of two runs, every engine alone on the same Mac. <a href="https://github.com/Machboost/Machboost/blob/main/docs/serving-benchmark-0.20.0.md" data-repository-path="/blob/main/docs/serving-benchmark-0.20.0.md">Method and limits</a></p>
       </section>
 
@@ -205,7 +241,7 @@ send the same one with every retry:
             <div class="window">
               <picture>
                 <source media="(max-width: 700px)" srcset="assets/app-models-small.webp" width="970" height="650" />
-                <img src="assets/app-models-1240.webp" srcset="assets/app-models-1240.webp 1240w, assets/app-models-2480.webp 2480w" sizes="(min-width: 1200px) 1040px, 88vw" width="2480" height="1600" loading="lazy" alt="The Models screen of the app, listing downloaded models with their size on disk, the memory they need, and what each can do." />
+                <img src="assets/app-models-1240.webp" srcset="assets/app-models-1240.webp 1240w, assets/app-models-2480.webp 2480w" sizes="(min-width: 1200px) 1040px, 88vw" width="2480" height="1600" loading="lazy" alt="The Models screen of the app, listing downloaded models with their size on disk, the memory they need, and what each can do, above models to download." />
               </picture>
             </div>
           </div>
@@ -230,7 +266,7 @@ machboost run qwen3:4b</code></pre>
             <h3>Your code</h3>
             <p>Point an app you already have at your Mac. It speaks the OpenAI Chat Completions and Responses APIs, Anthropic Messages, and Ollama's endpoints.</p>
             <pre tabindex="0"><code>client = OpenAI(
-    base_url="http://127.0.0.1:11435/v1",
+    base_url="<span class="swap" data-from="https://api.openai.com/v1">http://127.0.0.1:11435/v1</span>",
     api_key=key,
 )</code></pre>
           </div>
@@ -249,10 +285,10 @@ machboost launch claude-desktop</code></pre>
 
       <section class="part" id="bots" aria-labelledby="bots-title">
         <div class="lead">
-          <h2 id="bots-title">Give a bot a job, and decide what it may touch.</h2>
+          <h2 id="bots-title">Mach comes with every tool, and you hold the switches.</h2>
           <p>
-            A bot is a model with a job, a schedule and a set of switches. It works when you write to
-            it or on a timetable, and tells you what it did.
+            The app opens on Mach. It does the work itself, and for regular jobs it sets up other
+            bots with a schedule of their own. Whatever could do harm waits for your yes.
           </p>
         </div>
         <figure>
@@ -260,36 +296,53 @@ machboost launch claude-desktop</code></pre>
             <picture class="backdrop">
               <img src="assets/sky-noon-1600.webp" srcset="assets/sky-noon-1600.webp 1600w, assets/sky-noon-2400.webp 2400w" sizes="100vw" width="2400" height="1199" loading="lazy" alt="" />
             </picture>
-            <picture class="ask-card">
-              <source media="(max-width: 700px)" srcset="assets/app-ask-small.webp" width="1150" height="468" />
-              <img src="assets/app-ask-934.webp" srcset="assets/app-ask-934.webp 934w, assets/app-ask-1868.webp 1868w" sizes="(min-width: 1100px) 934px, 88vw" width="1868" height="468" loading="lazy" alt="A card from the app: Issue triage wants to use add_comment. It will send exactly this: Thanks for the report. Which macOS version are you using? Below are two buttons, Deny and Approve." />
-            </picture>
+            <div class="window approval" id="approval">
+              <div class="approval-head">
+                <i class="hand" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 12V5.5a1.5 1.5 0 0 1 3 0V11m0-6.5v-1a1.5 1.5 0 0 1 3 0V11m0-5.5a1.5 1.5 0 0 1 3 0V12m0-3.5a1.5 1.5 0 0 1 3 0V15a6.5 6.5 0 0 1-6.5 6.5c-3 0-4.5-1.2-6-3.5l-3-5a1.5 1.5 0 0 1 2.5-1.6L8 13.5" /></svg></i>
+                <p><b>Issue triage wants to use add_comment</b><span>From your issue tracker</span></p>
+              </div>
+              <p class="approval-note">It will send exactly this:</p>
+              <pre tabindex="0" aria-label="The comment it wants to post"><code>{
+  "issue": 214,
+  "body": "Thanks for the report. Which macOS version are you using?"
+}</code></pre>
+              <div class="approval-foot">
+                <p role="status" data-answer></p>
+                <button type="button" data-deny disabled>Deny</button>
+                <button type="button" class="yes" data-approve disabled>Approve</button>
+                <button type="button" data-again hidden>Ask me again</button>
+              </div>
+            </div>
           </div>
           <figcaption>
-            A bot asking to post a comment, with sample data. You see exactly what it will send before
-            you approve. How well a bot does depends on its model, and small models make more mistakes.
+            Go on, press one. A bot asks before it posts, and you see exactly what it will send. This
+            is sample data, and nothing leaves the page. How well a bot does depends on its model, and small models make more mistakes.
           </figcaption>
         </figure>
         <div class="access">
-          <div>
-            <h3>Your project</h3>
-            <p>Give it one folder. It reads there, and edits files or runs commands only if you allow that as well.</p>
+          <div class="window switches">
+            <h3>What Mach can use</h3>
+            <ul>
+              <li><label><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 18 0 9 9 0 0 0-18 0Zm0 0h18M12 3c5 5.5 5 12.5 0 18-5-5.5-5-12.5 0-18Z" /></svg><span><b>The web</b><small>Searches with DuckDuckGo and reads public pages.</small></span><input type="checkbox" role="switch" id="can-web" checked /></label></li>
+              <li><label><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" /></svg><span><b>Your project</b><small>One folder. It reads there, and asks before it edits a file or runs a command.</small></span><input type="checkbox" role="switch" id="can-files" checked /></label></li>
+              <li><label><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Zm0 3h18M6 7.5h.01M8.5 7.5h.01" /></svg><span><b>A browser</b><small>Opens beside the conversation, where you can watch and take over. Passwords and payments are always yours to type.</small></span><input type="checkbox" role="switch" id="can-browser" checked /></label></li>
+              <li><label><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 4 5.5 15 2.3-6.2L19 10.5Z" /></svg><span><b>Mac apps</b><small>Works in the apps you pick, with a cursor of its own. Use your Mac yourself and it pauses, and Escape stops it.</small></span><input type="checkbox" role="switch" id="can-apps" checked /></label></li>
+              <li><label><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3v5m6-5v5M6 8h12v3a6 6 0 0 1-12 0Zm6 9v4" /></svg><span><b>Connectors</b><small>One switch for a whole MCP connector. Tools that only read run freely, and the ones that change something ask first.</small></span><input type="checkbox" role="switch" id="can-connectors" checked /></label></li>
+              <li><label><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm-5 8a5 5 0 0 1 10 0m2-8.3a3 3 0 1 0-1-5.5M16 14a5 5 0 0 1 5 5" /></svg><span><b>Other bots</b><small>Sets up new bots, hands them work and reports back. Four can work on one job at the same time.</small></span><input type="checkbox" role="switch" id="can-others" checked /></label></li>
+            </ul>
           </div>
-          <div>
-            <h3>A browser</h3>
-            <p>It opens pages beside the conversation, where you can watch and take over. Passwords and payments are always yours to type.</p>
-          </div>
-          <div>
-            <h3>Mac apps</h3>
-            <p>It works in the apps you pick, with a cursor of its own. Use your Mac yourself and it pauses, and Escape stops it.</p>
-          </div>
-          <div>
-            <h3>Connectors</h3>
-            <p>Turn on a whole MCP connector with one switch. Tools that only read run freely, and the ones that change something ask first.</p>
-          </div>
-          <div>
-            <h3>Other bots</h3>
-            <p>The main bot sets up new bots, hands them work and reports back. Four can work on one job at the same time.</p>
+          <div class="reach">
+            <h3>With these on, Mach</h3>
+            <ul>
+              <li class="can-web"><span>searches the web</span></li>
+              <li class="can-files"><span>works in your project</span></li>
+              <li class="can-browser"><span>uses a browser beside you</span></li>
+              <li class="can-apps"><span>works in your Mac apps</span></li>
+              <li class="can-connectors"><span>reads from your connectors</span></li>
+              <li class="can-others"><span>runs a team of bots</span></li>
+              <li class="only-talks"><span>only talks</span></li>
+            </ul>
+            <p>Flip a switch. In the app they sit beside the message box, and a change counts from the next step on.</p>
           </div>
         </div>
       </section>
@@ -302,6 +355,8 @@ machboost launch claude-desktop</code></pre>
         <div>
           <h3>Chat with your files</h3>
           <p>Drop in a PDF, a Word, Excel or PowerPoint file, or a scanned page, and ask about it. Long documents are cut to the parts that fit your question.</p>
+          <h3>Look things up</h3>
+          <p>Turn on the web, and a chat searches and reads pages before it answers.</p>
           <h3>Fix code in a sandbox</h3>
           <p>In Dev mode a model reads your repository, edits files and runs your tests. Commands run in a macOS sandbox that keeps them out of the rest of your home folder, and you see every change.</p>
           <h3>Talk, and make pictures</h3>
@@ -312,11 +367,11 @@ machboost launch claude-desktop</code></pre>
             <div class="window">
               <picture>
                 <source media="(max-width: 700px)" srcset="assets/app-chat-small.webp" width="970" height="580" />
-                <img src="assets/app-chat-1240.webp" srcset="assets/app-chat-1240.webp 1240w, assets/app-chat-2480.webp 2480w" sizes="(min-width: 1000px) 1000px, 88vw" width="2480" height="1600" loading="lazy" alt="A chat in the app. A local model explains why a login redirect fails and shows the corrected Python code." />
+                <img src="assets/app-chat-1240.webp" srcset="assets/app-chat-1240.webp 1240w, assets/app-chat-2480.webp 2480w" sizes="(min-width: 1000px) 1000px, 88vw" width="2480" height="1600" loading="lazy" alt="A chat in the app. A local model explains why a login redirect fails, shows the corrected Python code, and compares two browsers in a table." />
               </picture>
             </div>
           </div>
-          <figcaption>A chat with sample data. The model here is Qwen2.5 3B, running on this Mac.</figcaption>
+          <figcaption>A chat with sample data.</figcaption>
         </figure>
         </div>
       </section>
@@ -332,7 +387,8 @@ machboost launch claude-desktop</code></pre>
         </div>
         <dl class="leaves">
             <div><dt>Downloading a model or an update</dt><dd><p>Contacts the site it comes from.</p></dd></div>
-            <div><dt>Letting a bot use the web</dt><dd><p>Contacts the sites it opens, with whatever it types there.</p></dd></div>
+            <div><dt>Searching the web</dt><dd><p>Sends the words of each search to DuckDuckGo. In a chat this is off until you turn it on.</p></dd></div>
+            <div><dt>Letting a bot open web pages</dt><dd><p>Contacts the sites it opens, with whatever it types there.</p></dd></div>
             <div><dt>Turning on a connector</dt><dd><p>Sends that service what each tool call contains.</p></dd></div>
             <div><dt>Using an online model or a shared Mac</dt><dd><p>Sends it the messages and context for every answer it gives.</p></dd></div>
             <div><dt>Sharing a page a bot made</dt><dd><p>Shows it to anyone with the link who can reach your Mac.</p></dd></div>
