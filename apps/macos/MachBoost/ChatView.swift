@@ -1,4 +1,5 @@
 import AppKit
+import MachBoostDaemonClient
 import SwiftData
 import SwiftUI
 import UniformTypeIdentifiers
@@ -55,6 +56,7 @@ struct ChatView: View {
     @State private var isAddingWorkspace = false
     @State private var showsGenerationControls = false
     @State private var showsReasoningControls = false
+    @State private var showsTools = false
     @State private var showsModelBrowser = false
     @State private var modelSearch = ""
     @State private var modelFilter = ModelBrowserFilter.all
@@ -84,6 +86,7 @@ struct ChatView: View {
     @AppStorage("machboost.chat.temperature") private var temperature = 0.2
     @AppStorage("machboost.chat.reasoningStrength") private var reasoningStrength = "auto"
     @AppStorage("machboost.chat.extensionToolsEnabled") private var extensionToolsEnabled = false
+    @AppStorage("machboost.chat.webEnabled") private var webEnabled = false
     @AppStorage("machboost.chat.picturesEnabled") private var picturesEnabled = false
     @AppStorage("machboost.chat.repositoryContextEnabled") private var repositoryContextEnabled = false
     @AppStorage("machboost.chat.showReasoning") private var showReasoning = true
@@ -164,6 +167,7 @@ struct ChatView: View {
             draft = sessions.draft(for: conversation.id)
 #if DEBUG
             if let words = ProcessInfo.processInfo.environment["MACHBOOST_UI_TEST_DRAFT"] { draft = words }
+            if ProcessInfo.processInfo.environment["MACHBOOST_UI_TEST_TOOLS"] == "1" { showsTools = isOpen }
 #endif
             composerIsFocused = isOpen
             migrateOptionalOutputLimit()
@@ -1003,9 +1007,7 @@ struct ChatView: View {
             contextStrip
         } leading: {
             addMenu
-            if appState.mcpServers.contains(where: \.enabled) { extensionToolsButton }
-            if picturesAvailable { picturesButton }
-            if selectedWorkspace != nil, !codingSessionAvailable { repositoryContextButton }
+            toolControls
         } trailing: {
             modelButton
             if reasoningOptions.isAvailable { reasoningButton }
@@ -1065,8 +1067,9 @@ struct ChatView: View {
         if picturesAvailable {
             commands.append(.init(id: "pictures", title: picturesEnabled ? "Stop making pictures" : "Make pictures", symbol: "photo") { picturesEnabled.toggle() })
         }
-        if appState.mcpServers.contains(where: \.enabled) {
-            commands.append(.init(id: "tools", title: extensionToolsEnabled ? "Turn connected tools off" : "Use connected tools", symbol: "wrench.and.screwdriver") { extensionToolsEnabled.toggle() })
+        commands.append(.init(id: "tools", title: "Choose tools", symbol: "switch.2") { showsTools = true })
+        if canUseTools, webAPI != nil, !codingSessionAvailable {
+            commands.append(.init(id: "web", title: webEnabled ? "Turn the web off" : "Search the web", symbol: "globe") { webEnabled.toggle() })
         }
         if codingSessionAvailable {
             commands.append(.init(id: "changes", title: "Review changes", symbol: "plus.forwardslash.minus") {
@@ -1202,48 +1205,112 @@ struct ChatView: View {
         )
     }
 
-    private var extensionToolsButton: some View {
-        Button {
-            extensionToolsEnabled.toggle()
-        } label: {
-            ComposerPill(text: extensionToolsEnabled ? "Tools" : "", symbol: "wrench.and.screwdriver", isOn: extensionToolsEnabled)
-        }
-        .buttonStyle(.plain)
-        .fixedSize()
-        .accessibilityLabel("Connected tools")
-        .accessibilityValue(extensionToolsEnabled ? "On" : "Off")
-        .help("Allow this chat to search and call enabled MCP connectors")
-    }
-
     /// Pictures are made and kept on this Mac, so only its own models are offered the tool.
     private var picturesAvailable: Bool { appState.inferenceMode == .local && appState.canMakeImages }
     private var makesPictures: Bool { picturesEnabled && picturesAvailable }
 
-    private var picturesButton: some View {
-        Button {
-            picturesEnabled.toggle()
-        } label: {
-            ComposerPill(text: picturesEnabled ? "Pictures" : "", symbol: "photo", isOn: picturesEnabled)
+    /// Going online for a chat is up to this Mac, not to a shared server.
+    private var webAPI: (any MachBoostWebAPI)? {
+        appState.inferenceMode == .local ? appState.api as? any MachBoostWebAPI : nil
+    }
+    private var canUseTools: Bool { selectedModel?.supportsTools == true || uiTestCodingFixtureEnabled }
+    /// Work in a folder brings its own web tools.
+    private var usesWeb: Bool { webEnabled && canUseTools && webAPI != nil && !codingSessionAvailable }
+    private var usesConnectors: Bool { extensionToolsEnabled && appState.mcpServers.contains(where: \.enabled) }
+
+    /// What is on, by name, and the way to everything else.
+    @ViewBuilder
+    private var toolControls: some View {
+        Button { showsTools.toggle() } label: { ComposerPill(symbol: "switch.2") }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Tools")
+            .accessibilityValue(activeTools.isEmpty ? "None" : activeTools.map(\.title).joined(separator: ", "))
+            .accessibilityIdentifier("chat-tools")
+            .help("Choose what this chat can use")
+            .popover(isPresented: $showsTools, arrowEdge: .top) { toolsPanel }
+        ForEach(activeTools, id: \.title) { tool in
+            Button { showsTools.toggle() } label: { ComposerPill(text: tool.title, symbol: tool.symbol, isOn: true) }
+                .buttonStyle(.plain)
+                .accessibilityHidden(true)
+                .help(tool.title + " is on")
         }
-        .buttonStyle(.plain)
-        .fixedSize()
-        .accessibilityLabel("Pictures")
-        .accessibilityValue(picturesEnabled ? "On" : "Off")
-        .accessibilityIdentifier("chat-pictures")
-        .help("Let this chat make pictures on this Mac")
     }
 
-    private var repositoryContextButton: some View {
-        Button {
-            repositoryContextEnabled.toggle()
-        } label: {
-            ComposerPill(text: repositoryContextEnabled ? "Folder search" : "", symbol: "text.magnifyingglass", isOn: repositoryContextEnabled)
+    private var activeTools: [(title: String, symbol: String)] {
+        var tools: [(String, String)] = []
+        if usesWeb { tools.append(("Web", "globe")) }
+        if makesPictures { tools.append(("Pictures", "photo")) }
+        if usesConnectors { tools.append(("Connectors", "puzzlepiece.extension")) }
+        if usesFolderSearch { tools.append(("Folder search", "text.magnifyingglass")) }
+        return tools
+    }
+
+    private var usesFolderSearch: Bool { repositoryContextEnabled && selectedWorkspace != nil && !codingSessionAvailable }
+
+    private var toolsPanel: some View {
+        let connectors = appState.mcpServers.filter(\.enabled).map(\.name)
+        return ToolsPanel(title: "What this chat can use") {
+            ToolRow(
+                title: "Web",
+                detail: codingSessionAvailable
+                    ? "Comes with the folder, and asks each time."
+                    : "Searches with DuckDuckGo and reads public pages. Your searches leave this Mac.",
+                symbol: "globe", isOn: usesWeb || codingSessionAvailable
+            ) {
+                if !codingSessionAvailable { toolSwitch("Web", $webEnabled, isAvailable: canUseTools && webAPI != nil) }
+            }
+            ToolRow(
+                title: "Folder",
+                detail: selectedWorkspace == nil
+                    ? "Read, search and edit files, run commands, and check Git."
+                    : codingSessionAvailable
+                    ? "Reads, edits, runs commands, and checks Git in \(selectedWorkspace?.name ?? "it")."
+                    : "Turn on Dev mode to edit files and run commands.",
+                symbol: "folder", isOn: selectedWorkspace != nil
+            ) {
+                Button(selectedWorkspace == nil ? "Choose…" : "Change…") {
+                    showsTools = false
+                    chooseWorkspace()
+                }
+                .controlSize(.small)
+            }
+            if selectedWorkspace != nil, !codingSessionAvailable {
+                ToolRow(
+                    title: "Folder search", detail: "Adds the parts of the folder that fit your question.",
+                    symbol: "text.magnifyingglass", isOn: usesFolderSearch
+                ) { toolSwitch("Folder search", $repositoryContextEnabled) }
+            }
+            ToolRow(
+                title: "Pictures",
+                detail: picturesAvailable ? "Makes pictures on this Mac." : "Needs an image model. Get one in Models.",
+                symbol: "photo", isOn: makesPictures
+            ) { toolSwitch("Pictures", $picturesEnabled, isAvailable: picturesAvailable) }
+            ToolRow(
+                title: "Connectors",
+                detail: connectors.isEmpty
+                    ? "Use other services, such as an issue tracker. Add them in Extensions."
+                    : "\(connectors.formatted(.list(type: .and))). Asks before each use.",
+                symbol: "puzzlepiece.extension", isOn: usesConnectors
+            ) { toolSwitch("Connected tools", $extensionToolsEnabled, isAvailable: !connectors.isEmpty) }
+        } footer: {
+            VStack(alignment: .leading, spacing: 6) {
+                if !canUseTools {
+                    Label(
+                        "\(selectedModel?.displayName ?? conversation.model) cannot use tools. Choose a model marked Tools.",
+                        systemImage: "exclamationmark.triangle"
+                    )
+                    .foregroundStyle(AppStyle.amber)
+                }
+                Text("Bots can also use a browser and Mac apps, make pages and dashboards, and work on a schedule.")
+            }
+            .fixedSize(horizontal: false, vertical: true)
         }
-        .buttonStyle(.plain)
-        .fixedSize()
-        .accessibilityLabel("Repository context")
-        .accessibilityValue(repositoryContextEnabled ? "On" : "Off")
-        .help("Retrieve relevant repository text for this chat")
+    }
+
+    private func toolSwitch(_ title: String, _ isOn: Binding<Bool>, isAvailable: Bool = true) -> some View {
+        ToolSwitch(title: title, isOn: Binding(get: { isOn.wrappedValue && isAvailable }, set: { isOn.wrappedValue = $0 }))
+            .disabled(!isAvailable)
+            .accessibilityIdentifier("chat-tool-\(title)")
     }
 
     private func sandboxMenu(_ status: CodingSandboxStatus) -> some View {
@@ -1887,10 +1954,12 @@ struct ChatView: View {
         var nudges = 0
         var acted = false
         var forceFinalResponse = false
-        let usesExtensionTools = extensionToolsEnabled
-            && appState.mcpServers.contains { $0.enabled }
+        let web = usesWeb ? webAPI : nil
+        var known = ChatWeb.KnownAddresses()
+        for message in initialMessages where message.role == MessageRole.user.rawValue { known.add(from: message.content) }
         let availableTools = (coding?.toolbox.definitions(for: permissionMode) ?? [])
-            + (usesExtensionTools ? ExtensionTools.definitions : [])
+            + (web == nil ? [] : ChatWeb.definitions)
+            + (usesConnectors ? ExtensionTools.definitions : [])
             + (makesPictures ? [ChatPictures.definition] : [])
         let toolsActive = !availableTools.isEmpty
         defer {
@@ -2156,6 +2225,11 @@ struct ChatView: View {
                                 persist(timeline, to: assistant)
                             }
                         }
+                    } else if ChatWeb.supports(call), let web {
+                        toolName = call.function.name
+                        permission = ChatWeb.permission(for: call, known: known)
+                        approval = ChatWeb.approval(for: call)
+                        run = { try await ChatWeb.execute(call, api: web) { known.add($0) } }
                     } else if ExtensionTools.supports(call) {
                         toolName = call.function.name
                         permission = ExtensionTools.requiresApproval(call) ? .ask : .allow
@@ -2360,6 +2434,9 @@ struct ChatView: View {
                 APIChatMessage(role: MessageRole.system.rawValue, content: codingPrompt)
             )
         }
+        if usesWeb {
+            messages.append(APIChatMessage(role: MessageRole.system.rawValue, content: ChatWeb.prompt()))
+        }
         if let summary = conversation.contextSummary, !summary.isEmpty {
             messages.append(
                 APIChatMessage(
@@ -2452,6 +2529,9 @@ struct ChatView: View {
         }
         if extensionToolsEnabled && appState.mcpServers.contains(where: \.enabled) {
             additionalBytes += (try? JSONEncoder().encode(ExtensionTools.definitions).count) ?? 0
+        }
+        if usesWeb {
+            additionalBytes += (try? JSONEncoder().encode(ChatWeb.definitions).count) ?? 0
         }
         if makesPictures {
             additionalBytes += (try? JSONEncoder().encode(ChatPictures.definition).count) ?? 0
