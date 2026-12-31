@@ -32,6 +32,11 @@ struct ToolApproval: Identifiable, Equatable {
             self.init(title: "Run this command?", action: "Run Command", detail: prepared.description, note: secret)
         case .edit:
             self.init(title: "Allow repository change?", action: "Apply Change", detail: prepared.description, note: secret)
+        case .network where prepared.name == ChatWeb.searchTool:
+            self.init(
+                title: "Search the web?", action: "Search", detail: prepared.description,
+                note: "The search service, DuckDuckGo, receives these words. Check that nothing in them is private."
+            )
         case .network:
             self.init(
                 title: "Read this web page?", action: "Read Page", detail: prepared.description,
