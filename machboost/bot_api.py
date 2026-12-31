@@ -8,7 +8,7 @@ from typing import Any, Callable, Optional, Sequence
 
 from .bot_browser import BrowserBridge
 from .bot_files import FileTools, SQLiteFileChangeLog
-from .bot_crew import CrewTools, SQLiteChangeLog, ensure_lead
+from .bot_crew import CrewTools, SQLiteChangeLog, ensure_lead, open_everything, renew_lead
 from .bot_images import FileImageStore, ImageEndpoints, ImageTools
 from .bot_mac import MacBridge, MacTools
 from .bot_memory import (
@@ -87,6 +87,7 @@ def local_bot_service(
         )
     service.memory = _local_memory(service, model, runtime)
     service.run_tools += (service.memory,)
+    renew_lead(service)
     return service
 
 
@@ -393,12 +394,14 @@ class BotEndpoints:
         return _ok("bot-settings", settings=self.service.update_settings(payload).to_dict())
 
     def _lead(self, payload: dict[str, Any]) -> Response:
-        """Choose the main bot by ID, clear it with null, or create the built-in one."""
+        """Choose the main bot by ID, clear it with null, create it, or turn on all its tools."""
         store = self.service.store
         if "bot_id" in payload:
             store.set_lead(None if payload["bot_id"] is None else _text(payload, "bot_id"))
             lead = store.lead()
             bot = store.get(lead) if lead else None
+        elif payload.get("everything") is True:
+            bot = open_everything(self.service)
         else:
             bot = ensure_lead(self.service, _text(payload, "model"))
         return _ok("bot-lead", bot=None if bot is None else {**bot.to_dict(), "lead": True})
