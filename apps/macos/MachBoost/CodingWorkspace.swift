@@ -229,6 +229,7 @@ enum CodingWorkspace {
         case "apply_patch": return "Applied a patch"
         case "background_command": return "Checked a background command"
         case "read_web_page": return "Read \(string(arguments["url"]) ?? "a web page")"
+        case "web_search": return "Searched the web for \(string(arguments["query"]) ?? "something")"
         case "update_plan": return "Updated the plan"
         case "delete_file": return "Deleted \(path)"
         case "git_diff": return "Reviewed workspace changes"
