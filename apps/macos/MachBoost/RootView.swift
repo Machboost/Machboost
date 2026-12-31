@@ -694,13 +694,14 @@ struct RootView: View {
     }
 
     private var openingNote: String {
+        if appState.serverIsRunning {
+            return appState.bots.overview == nil ? "Waking up \(MainBot.name)…" : "\(MainBot.name) needs a model to think with."
+        }
         switch appState.daemon.state {
         case .failed: return "The local server did not start. Open Server at the bottom left to see why."
         case .stopped, .stopping: return "The local server is off. Start it from Server at the bottom left."
-        default: break
+        default: return "Waking up \(MainBot.name)…"
         }
-        if appState.serverIsRunning, appState.bots.overview != nil { return "\(MainBot.name) needs a model to think with." }
-        return "Waking up \(MainBot.name)…"
     }
 
     @ViewBuilder
