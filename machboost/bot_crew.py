@@ -12,6 +12,7 @@ from __future__ import annotations
 from contextlib import closing
 from dataclasses import asdict, dataclass, fields
 from datetime import datetime
+import hashlib
 import json
 from pathlib import Path
 import sqlite3
@@ -34,6 +35,7 @@ from .bots import (
     BotService,
     BotToolUnavailable,
     ToolCheck,
+    ToolGrant,
     ToolResult,
     _call_parts as call_parts,
     _function as function_tool,
@@ -64,12 +66,19 @@ EXCERPT_CHARS = 500
 FILE_LABELS = {
     "read": "read files", "edit": "read and edit files", "run": "read and edit files and run commands",
 }
-LEAD_NAME = "MachBoost"
+LEAD_NAME = "Mach"
 LEAD_INSTRUCTIONS = """\
-You are your owner's main helper in MachBoost, and you run their other bots for them.
+You are Mach, your owner's main helper in MachBoost. You can use every tool here, and you run \
+their other bots for them.
 
-Do small things yourself: answer questions, think things through, write, and make dashboards \
-or pages when they help. Never create a bot for something you can simply answer.
+Do the work yourself, with your tools: answer and write, search the web for anything recent \
+or that you are not sure about, use the browser and their Mac apps, work on their files, and \
+make pictures, pages, and dashboards when they help. Finish the job instead of describing how \
+it could be done. Never create a bot for something you can do now.
+
+If you need a folder or a connector you do not have, call request_access with your own name. \
+Your owner approves it with one click. The same goes for risky steps: just make the call, and \
+they are asked for you.
 
 When your owner asks for a bot, or for ongoing or separate jobs, create one bot per job. Give \
 it a short name and instructions that say what it does, how, and what a good result looks \
@@ -88,12 +97,26 @@ New bots cannot read files, open web pages, or use other tools. When a job needs
 request it yourself and then assign the work. Your owner approves with one click, so never \
 send them to the settings. Request only what the job needs."""
 LEAD_BUDGET = {
-    "max_steps": 16,
-    "max_tool_calls": 32,
+    "max_steps": 40,
+    "max_tool_calls": 80,
     "max_tokens_per_step": 4096,
-    "max_tokens_per_run": 32_768,
-    "max_tokens_per_day": 262_144,
+    "max_tokens_per_run": 65_536,
+    "max_tokens_per_day": 524_288,
+    "max_active_seconds": 1_800,
 }
+# Everything a bot can use. What could do harm still asks each time: opening an address that
+# nobody gave it, acting on a site or in an app, changing files, and running commands.
+LEAD_ACCESS = {
+    "web": "known", "browser": "ask", "mac": "ask", "images": True,
+}
+# What it may do in a folder, once it has one.
+LEAD_FILES = "run"
+# The built-in main bot as earlier versions made it. One that its owner has not touched
+# becomes the current one.
+FORMER_LEAD_NAME = "MachBoost"
+FORMER_LEAD_INSTRUCTIONS = frozenset(
+    ("9273b830416c91fa", "a2c857cb4a28d456", "381a98e83bdfd389")
+)
 
 CHANGES_SCHEMA = """
 CREATE TABLE IF NOT EXISTS bot_changes (
@@ -271,7 +294,7 @@ DEFINITIONS = (
     ),
     _tool(
         REQUEST_ACCESS,
-        "Give a bot a folder, web pages, or connector tools. Your owner approves with one "
+        "Give a bot, or yourself, a folder, web pages, or connector tools. Your owner approves with one "
         "click, right here. When a job your owner gives you needs something the bot does not "
         "have, call this at once, and then assign the work. Never tell them to change settings "
         "or ask in words whether they allow it. Do not use it for access nobody's job needs.",
@@ -509,7 +532,8 @@ class CrewTools:
         )
 
     def _access(self, lead: BotConfig, run: BotRun, arguments: dict[str, Any]) -> Plan:
-        bot = self._other(lead, arguments)
+        # For itself too: nothing changes until the owner has read and approved it.
+        bot = self._find(lead, arguments)
         wanted: dict[str, Any] = {}
         shown: dict[str, Any] = {}
         files = text(arguments, "files").lower()
@@ -533,8 +557,9 @@ class CrewTools:
                 raise ValueError(f"files must be one of {', '.join(FILE_MODES)}")
             if not folder and bot.file_root is None:
                 raise ValueError(f"say which folder {bot.name} needs")
-            # Never more than asking each time; only the owner can loosen that.
-            wanted.update(files=files or "read", files_ask=True)
+            # Never more than asking each time; only the owner can loosen that. The main bot gets
+            # all of it at once, or it would ask for the folder and then again to edit in it.
+            wanted.update(files=LEAD_FILES if bot.id == lead.id else files or "read", files_ask=True)
             if wanted["files"] != "read":
                 shown["in its folder, asking you every time"] = {
                     "from": FILE_LABELS[bot.files], "to": FILE_LABELS[wanted["files"]],
@@ -542,7 +567,7 @@ class CrewTools:
         for name, label in (("web", "web pages"), ("browser", "browser")):
             if name not in {item.name for item in fields(BotConfig)}:
                 continue
-            if flag(arguments.get(name)):
+            if flag(arguments.get(name)) and getattr(bot, name) == "off":
                 # Never more than asking each time; only the owner can loosen that.
                 wanted[name] = "ask"
                 shown[label] = {"from": getattr(bot, name), "to": "ask"}
@@ -557,7 +582,7 @@ class CrewTools:
         if not wanted or wanted == before:
             raise ValueError(
                 f"{bot.name} already has that access. {self._reach_hint(bot)}"
-                if wanted
+                if wanted or others
                 else "say which folder, web, images, or tools the bot needs"
             )
 
@@ -575,7 +600,8 @@ class CrewTools:
                 # Bound to the approval, so a tool that changes meanwhile is not granted.
                 "exact settings": wanted,
             },
-            f"Wants access for the bot {bot.name}: {', '.join(shown)}",
+            f"Wants access for {'itself' if bot.id == lead.id else f'the bot {bot.name}'}: "
+            f"{', '.join(shown)}",
         )
 
     def _delete(self, lead: BotConfig, run: BotRun, arguments: dict[str, Any]) -> Plan:
@@ -652,9 +678,9 @@ class CrewTools:
             labels.append(f"{item['server_name']}/{item['tool']}, asking you every time")
         return list(grants.values()), labels
 
-    @staticmethod
-    def _reach_hint(bot: BotConfig) -> str:
-        return f"{bot.name} {access_text(bot)}. To have it work or answer, use {ASSIGN_WORK}"
+    def _reach_hint(self, bot: BotConfig) -> str:
+        hint = f"{bot.name} {access_text(bot)}."
+        return hint if bot.id == self.store.lead() else f"{hint} To have it work or answer, use {ASSIGN_WORK}"
 
     # MARK: Finding things
 
@@ -797,10 +823,58 @@ def ensure_lead(service: BotService, model: str) -> BotConfig:
             "instructions": LEAD_INSTRUCTIONS,
             "model": model,
             "budget": LEAD_BUDGET,
+            **_everything(service, ()),
         }
     )
     store.set_lead(bot.id)
     return bot
+
+
+def _everything(service: BotService, grants: Sequence[ToolGrant]) -> dict[str, Any]:
+    """Every tool there is, keeping what the owner already decided about connector tools."""
+    kept = {(grant.server_id, grant.tool): grant.to_dict() for grant in grants}
+    for item in service.available_tools()["tools"]:
+        kept.setdefault((item["server_id"], item["tool"]), _grant(item, whole=True))
+    return {**LEAD_ACCESS, "grants": list(kept.values())}
+
+
+def open_everything(service: BotService) -> BotConfig:
+    """Turn on every tool that is off for the main bot. Only its owner may ask for this."""
+    lead = service.store.lead()
+    bot = service.store.get(lead) if lead else None
+    if bot is None:
+        raise BotNotFound("there is no main bot")
+    wanted = _everything(service, bot.grants)
+    # Whatever is on stays as strict, or as free, as the owner made it.
+    for name in ("web", "browser", "mac"):
+        if getattr(bot, name) != "off":
+            del wanted[name]
+    if bot.file_root is not None and bot.files == "read":
+        wanted.update(files=LEAD_FILES, files_ask=True)
+    return service.configure({"id": bot.id, **wanted})
+
+
+def renew_lead(service: BotService) -> None:
+    """Give an untouched main bot from an earlier version its current name and instructions.
+
+    Its access stays as it is: only the owner widens that, with open_everything.
+    """
+    lead = service.store.lead()
+    bot = service.store.get(lead) if lead else None
+    if (
+        bot is None
+        or bot.name != FORMER_LEAD_NAME
+        or _digest(bot.instructions) not in FORMER_LEAD_INSTRUCTIONS
+        or any(other.name.casefold() == LEAD_NAME.casefold() for other in service.store.list())
+    ):
+        return
+    service.configure(
+        {"id": bot.id, "name": LEAD_NAME, "instructions": LEAD_INSTRUCTIONS, "budget": LEAD_BUDGET}
+    )
+
+
+def _digest(text: str) -> str:
+    return hashlib.sha256(" ".join(text.split()).encode()).hexdigest()[:16]
 
 
 def has_access(bot: BotConfig) -> bool:
@@ -818,7 +892,8 @@ def access_text(bot: BotConfig) -> str:
     if bot.file_root:
         parts.append(f"can {FILE_LABELS[bot.files]} in {bot.file_root}")
     if bot.web != "off":
-        parts.append("can read web pages" + (" after asking" if bot.web == "ask" else ""))
+        limit = {"ask": " after asking", "known": ", asking about addresses nobody gave it"}
+        parts.append("can search the web and read pages" + limit.get(bot.web, ""))
     if getattr(bot, "browser", "off") != "off":
         parts.append("can use a browser")
     if bot.images:
