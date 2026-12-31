@@ -15,7 +15,7 @@ import subprocess
 import threading
 from typing import Any, Iterable, Optional, Sequence
 
-from .storage import private_directory, private_file
+from .storage import private_directory, private_file, write_ahead
 
 
 DEFAULT_MAX_FILE_BYTES = 1_000_000
@@ -370,7 +370,7 @@ class WorkspaceStore:
             skipped_files = 0
 
             with closing(sqlite3.connect(database_path)) as connection:
-                connection.execute("PRAGMA journal_mode=WAL")
+                write_ahead(connection)
                 existing = {
                     row[0]: (int(row[1]), int(row[2]), str(row[3]))
                     for row in connection.execute(
