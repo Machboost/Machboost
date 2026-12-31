@@ -343,10 +343,10 @@ struct BotEditor: View {
     private var webRow: some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
-                Text("Web pages")
+                Text("Web")
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(AppStyle.ink)
-                Text("Reads the text of public pages. It cannot sign in, fill in forms, or use the browser.")
+                Text("Searches with DuckDuckGo and reads public pages. It cannot sign in or fill in forms.")
                     .font(.system(size: 12))
                     .foregroundStyle(AppStyle.inkMuted)
                     .fixedSize(horizontal: false, vertical: true)
@@ -358,6 +358,7 @@ struct BotEditor: View {
             )) {
                 Text("Off").tag(BotWebAccess.off)
                 Text("Ask each time").tag(BotWebAccess.ask)
+                Text("Ask about unknown pages").tag(BotWebAccess.known)
                 Text("Allow").tag(BotWebAccess.allow)
             }
             .labelsHidden()
@@ -693,7 +694,7 @@ enum BotRisk {
 
     static func web(_ draft: BotDraft, teammates: [BotSummary] = []) -> String? {
         guard let web = draft.web, web != .off else { return nil }
-        let asks = web == .ask
+        let asks = web != .allow
         if draft.fileRoot != nil {
             return asks
                 ? "A page can contain hidden instructions, and a web address can carry text from your files. "
