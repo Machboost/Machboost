@@ -167,6 +167,12 @@ final class BotsModel {
     }
 
     /// The bot that runs the others, if there is one yet.
+    /// The main bot of an earlier version, which had almost no tools.
+    var mainBotLacksTools: Bool {
+        guard let bot = mainBot else { return false }
+        return (bot.web ?? .off) == .off && bot.mac == .off && bot.grants.isEmpty
+    }
+
     var mainBot: BotSummary? { overview?.bots.first { $0.lead == true } }
 
     /// Older servers have no main bot.
@@ -363,6 +369,7 @@ struct BotExample: Identifiable, Equatable {
 
 enum BotFormat {
     static let webTool = "read_web_page"
+    static let webSearchTool = "web_search"
     static let filesServerID = "files"
     private static let webServerID = "web"
 
@@ -370,6 +377,11 @@ enum BotFormat {
     static func isWebPage(_ call: BotApproval.Call) -> Bool {
         call.tool == webTool && (call.serverID ?? webServerID) == webServerID
     }
+
+    static func isWebSearch(_ call: BotApproval.Call) -> Bool {
+        call.tool == webSearchTool && (call.serverID ?? webServerID) == webServerID
+    }
+
     static let weekdays = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 
     static func schedule(_ schedule: BotSchedule) -> String {
@@ -396,8 +408,9 @@ enum BotFormat {
     static func web(_ access: BotWebAccess) -> String {
         switch access {
         case .off: "Off"
-        case .ask: "Asks before each page"
-        case .allow: "Reads public pages without asking"
+        case .ask: "Asks before each search and page"
+        case .known: "Searches, and asks about addresses nobody gave it"
+        case .allow: "Searches and reads without asking"
         }
     }
 
@@ -420,7 +433,7 @@ enum BotFormat {
         }
         switch web {
         case .ask: parts.append("Web, asks first")
-        case .allow: parts.append("Web")
+        case .known, .allow: parts.append("Web")
         case .off: break
         }
         switch browser {
@@ -440,6 +453,15 @@ enum BotFormat {
         case .read: "Reads"
         case .edit: asks ? "Asks to edit" : "Edits"
         case .run: asks ? "Asks to edit and run in" : "Edits and runs in"
+        }
+    }
+
+    /// The same in few words, for the end of a row.
+    static func folderAccess(_ access: BotFileAccess, asks: Bool) -> String {
+        switch access {
+        case .read: "Only reads"
+        case .edit: asks ? "Asks to edit" : "Edits"
+        case .run: asks ? "Asks to edit and run" : "Edits and runs"
         }
     }
 
