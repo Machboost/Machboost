@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Optional, Sequence
 from urllib.parse import urlparse
 
-from .storage import private_file
+from .storage import private_file, write_ahead
 
 
 ROUTE_MODES = {"local_only", "local_first", "external_first", "external_only"}
@@ -128,7 +128,7 @@ class ProviderStore:
         )
         self._connection.row_factory = sqlite3.Row
         with self._connection:
-            self._connection.execute("PRAGMA journal_mode=WAL")
+            write_ahead(self._connection)
             self._connection.execute("PRAGMA foreign_keys=ON")
         self._migrate()
 
