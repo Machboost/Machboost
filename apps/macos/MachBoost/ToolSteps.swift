@@ -49,7 +49,7 @@ enum ToolStepSummary {
     }
 
     private enum Kind: Hashable {
-        case read, listed, searched, edited, ran, opened, used
+        case read, listed, searched, edited, ran, browsed, opened, used
 
         init(tool: String) {
             self = switch tool {
@@ -58,6 +58,7 @@ enum ToolStepSummary {
             case "search_code", "search_repository", "search_mcp_tools": .searched
             case "replace_in_file", "create_file", "write_file", "apply_patch", "delete_file": .edited
             case "run_command", "background_command": .ran
+            case "web_search": .browsed
             case "read_web_page": .opened
             default: .used
             }
@@ -70,6 +71,7 @@ enum ToolStepSummary {
             case .searched: count == 1 ? "searched" : "searched \(count) times"
             case .edited: count == 1 ? "edited a file" : "made \(count) edits"
             case .ran: count == 1 ? "ran a command" : "ran \(count) commands"
+            case .browsed: count == 1 ? "searched the web" : "searched the web \(count) times"
             case .opened: count == 1 ? "read a web page" : "read \(count) web pages"
             case .used: count == 1 ? "used a tool" : "used \(count) tools"
             }
