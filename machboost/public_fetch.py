@@ -13,7 +13,7 @@ import socket
 import ssl
 import threading
 import time
-from typing import Any, Callable, Protocol, Sequence
+from typing import Any, Callable, Optional, Protocol, Sequence
 from urllib.parse import urljoin, urlsplit
 
 
@@ -58,10 +58,15 @@ class PublicFetcher:
     """
 
     def __init__(
-        self, *, subject: str = "URL", resolver: Resolver = socket.getaddrinfo
+        self,
+        *,
+        subject: str = "URL",
+        resolver: Resolver = socket.getaddrinfo,
+        user_agent: Optional[str] = None,
     ) -> None:
         self.subject = subject
         self._resolver = resolver
+        self._headers = {"User-Agent": user_agent} if user_agent else {}
 
     def fetch(
         self, url: str, limits: FetchLimits, *, accept: str, keep_partial: bool = False
@@ -77,7 +82,7 @@ class PublicFetcher:
             watchdog.start()
             try:
                 host = urlsplit(url).netloc.rpartition("@")[2]
-                connection.request("GET", target, headers={"Host": host, "Accept": accept})
+                connection.request("GET", target, headers={"Host": host, "Accept": accept, **self._headers})
                 response = connection.getresponse()
                 location = response.getheader("Location")
                 if response.status in REDIRECT_STATUSES and location:
