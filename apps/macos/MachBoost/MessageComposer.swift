@@ -249,5 +249,7 @@ struct ComposerPill: View {
         .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
         .onHover { isHovered = $0 }
         .animation(.easeOut(duration: 0.1), value: isHovered)
+        // In a menu, macOS would otherwise make a button of each picture and text.
+        .accessibilityElement(children: .combine)
     }
 }
