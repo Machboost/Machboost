@@ -1,6 +1,7 @@
 import unittest
 
 from machboost.coding_text import (
+    as_written,
     Edit,
     EditError,
     FilePatch,
@@ -21,6 +22,12 @@ class EditTests(unittest.TestCase):
         text = "def f():\n    return 1\n"
         result, _ = apply_edits(text, [Edit("     2      return 1", "     2      return 2")])
         self.assertEqual(result, "def f():\n    return 2\n")
+
+    def test_a_whole_file_loses_the_numbers_it_was_shown_with(self):
+        self.assertEqual(as_written("     1  1. bank\n     2  \n     3    2. milk\n"), "1. bank\n\n  2. milk\n")
+        self.assertEqual(as_written("     1  a"), "a")
+        for real in ("", "1. bank\n2. milk\n", "1  a\n2  b\n", "     1  a\n     3  b\n", "     1  a\nb\n"):
+            self.assertEqual(as_written(real), real)
 
     def test_wrong_indentation_is_corrected_in_the_new_text_too(self):
         text = "class A:\n    def f(self):\n        return 1\n"
