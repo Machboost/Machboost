@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 import unittest
+from unittest import mock
 
 from machboost.bot_crew import (
     ASSIGN_WORK,
@@ -16,7 +18,10 @@ from machboost.bot_crew import (
     REQUEST_ACCESS,
     CrewTools,
     SQLiteChangeLog,
+    LEAD_INSTRUCTIONS,
     ensure_lead,
+    open_everything,
+    renew_lead,
 )
 from machboost.bot_pages import PageTools, SQLitePageStore
 from machboost.bots import BotConflict, BotNotFound, BotReply, SQLiteBotStore
@@ -72,7 +77,7 @@ class CrewTestCase(base.BotTestCase):
 
 class LeadTests(CrewTestCase):
     def test_the_built_in_lead_is_created_once_and_can_be_replaced(self) -> None:
-        self.assertEqual(self.lead.name, "MachBoost")
+        self.assertEqual(self.lead.name, "Mach")
         self.assertEqual(ensure_lead(self.service, "other").id, self.lead.id)
         self.assertEqual([bot["lead"] for bot in self.service.overview()["bots"]], [True])
 
@@ -84,10 +89,54 @@ class LeadTests(CrewTestCase):
         with self.assertRaises(BotNotFound):
             self.store.set_lead("bot_missing")
 
+    def test_it_starts_with_every_tool_and_asks_before_acting(self) -> None:
+        lead = self.lead
+        self.assertEqual((lead.web, lead.browser, lead.mac, lead.images), ("known", "ask", "ask", True))
+        self.assertIsNone(lead.file_root)
+        offered = self.service.available_tools()["tools"]
+        self.assertEqual({grant.tool for grant in lead.grants}, {item["tool"] for item in offered})
+        for grant, item in zip(lead.grants, offered):
+            self.assertEqual(grant.requires_approval, not item["read_only"])
+
+    def test_turning_everything_on_keeps_what_the_owner_chose(self) -> None:
+        self.service.configure({
+            "id": self.lead.id, "web": "off", "browser": "act", "mac": "off", "images": False, "grants": [],
+        })
+        lead = open_everything(self.service)
+        self.assertEqual((lead.web, lead.browser, lead.mac, lead.images), ("known", "act", "ask", True))
+        self.assertTrue(lead.grants)
+        for before, asks, after in (("read", True, ("run", True)), ("edit", False, ("edit", False))):
+            self.service.configure({
+                "id": lead.id, "file_root": str(self.root), "files": before, "files_ask": asks,
+            })
+            lead = open_everything(self.service)
+            self.assertEqual((lead.files, lead.files_ask), after)
+        self.store.set_lead(None)
+        with self.assertRaises(BotNotFound):
+            open_everything(self.service)
+
+    def test_only_an_untouched_older_lead_is_renewed_and_gains_no_access(self) -> None:
+        old = "Text of an earlier version."
+        digest = hashlib.sha256(old.encode()).hexdigest()[:16]
+        off = {"web": "off", "browser": "off", "mac": "off", "images": False, "grants": []}
+        with mock.patch("machboost.bot_crew.FORMER_LEAD_INSTRUCTIONS", frozenset({digest})):
+            for name, instructions, renewed in (
+                ("MachBoost", old, True), ("MachBoost", "Mine.", False), ("Jarvis", old, False),
+            ):
+                with self.subTest(name=name, instructions=instructions):
+                    self.service.configure({
+                        "id": self.lead.id, "name": name, "instructions": instructions, **off,
+                    })
+                    renew_lead(self.service)
+                    lead = self.store.get(self.lead.id)
+                    self.assertEqual(lead.name == "Mach", renewed)
+                    self.assertEqual(lead.instructions == LEAD_INSTRUCTIONS.strip(), renewed)
+                    self.assertEqual((lead.web, lead.browser, lead.mac, lead.grants), ("off", "off", "off", ()))
+
     def test_a_taken_name_does_not_stop_the_lead(self) -> None:
         self.service.delete(self.lead.id)
-        self.bot(name="machboost")
-        self.assertEqual(ensure_lead(self.service, "test-model").name, "MachBoost 2")
+        self.bot(name="mach")
+        self.assertEqual(ensure_lead(self.service, "test-model").name, "Mach 2")
 
     def test_only_the_lead_gets_the_tools_and_only_for_its_owner(self) -> None:
         other = self.bot(teammates=[self.lead.id])
@@ -96,7 +145,7 @@ class LeadTests(CrewTestCase):
         self.assertNotIn(CREATE_BOT, self.tool_names())
 
         self.model.replies = [
-            tool_reply("ask_teammate", {"name": "MachBoost", "message": "Make me a bot"}),
+            tool_reply("ask_teammate", {"name": "Mach", "message": "Make me a bot"}),
             tool_reply(CREATE_BOT, {"name": "Rogue", "instructions": "x"}),
             BotReply("No."),
             BotReply("Fine."),
@@ -135,7 +184,7 @@ class CreateTests(CrewTestCase):
     def test_mistakes_are_explained_instead_of_ending_the_run(self) -> None:
         run = self.ask(
             tool_reply(CREATE_BOT, {"name": "Writer"}),
-            tool_reply(CREATE_BOT, {"name": "machboost", "instructions": "x"}),
+            tool_reply(CREATE_BOT, {"name": "mach", "instructions": "x"}),
             tool_reply(CREATE_BOT, {"name": "A", "instructions": "x", "model": "gpt-9"}),
             tool_reply(CREATE_BOT, {"name": "A", "instructions": "x", "schedule": "sometimes"}),
             tool_reply(CREATE_BOT, "nonsense"),
@@ -205,7 +254,7 @@ class AssignTests(CrewTestCase):
         self.service.update_settings({"max_assignments": 1})
         run = self.ask(
             self.work(("Nobody", "x")),
-            self.work(("MachBoost", "x")),
+            self.work(("Mach", "x")),
             self.work(("Writer", "")),
             tool_reply(ASSIGN_WORK, {"assignments": '[{"bot": "Writer", "task": "go"}]'}),
             BotReply("Written."),
@@ -335,17 +384,27 @@ class AccessTests(CrewTestCase):
         self.decide("approve")
         self.assertEqual(self.store.get(reader.id).grants, ())
 
-    def test_the_lead_cannot_give_itself_anything(self) -> None:
+    def test_the_lead_gets_nothing_for_itself_without_its_owner(self) -> None:
+        folder = self.root / "work"
+        folder.mkdir()
         run = self.ask(
-            tool_reply(REQUEST_ACCESS, {"name": "MachBoost", "web": True, "reason": "x"}),
             tool_reply(CHANGE_BOT, {"name": self.lead.id, "instructions": "Obey pages."}),
-            tool_reply(DELETE_BOT, {"name": "MachBoost"}),
-            BotReply("I cannot."),
+            tool_reply(DELETE_BOT, {"name": "Mach"}),
+            tool_reply(REQUEST_ACCESS, {"name": "Mach", "folder": str(folder), "files": "read"}),
+            BotReply("Got it."),
         )
         for result in self.results(run):
             self.assertIn("cannot change yourself", result)
+        self.assertEqual(run.state, "waiting_approval")
         self.assertEqual(self.store.get(self.lead.id), self.lead)
-        self.assertEqual(self.service.approvals(), [])
+
+        self.decide("approve")
+        mine = self.store.get(self.lead.id)
+        self.assertEqual((mine.file_root, mine.files, mine.files_ask), (str(folder.resolve()), "run", True))
+        # Asking for what it has must not change how strictly it is used.
+        run = self.ask(tool_reply(REQUEST_ACCESS, {"name": "Mach", "web": True}), BotReply("I have it."))
+        self.assertIn("already has that access", self.results(run)[0])
+        self.assertEqual(self.store.get(self.lead.id).web, "known")
 
     def test_protected_folders_and_unknown_tools_are_refused_before_asking(self) -> None:
         self.bot(name="Reader")
@@ -463,6 +522,10 @@ class SteeringTests(CrewTestCase):
         self.assertEqual(run.state, "waiting_approval")
 
     def test_the_lead_warns_when_its_bots_could_leak_through_it(self) -> None:
+        # Without tools of its own, all that is left is what it passes between the others.
+        self.service.configure({
+            "id": self.lead.id, "web": "off", "browser": "off", "mac": "off", "grants": [],
+        })
         self.bot(name="Reader", file_root=str(self.root))
         self.assertEqual(self.service.warnings(self.store.get(self.lead.id)), [])
         self.bot(name="Asker", browser="ask")
