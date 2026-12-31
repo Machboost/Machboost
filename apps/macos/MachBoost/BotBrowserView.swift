@@ -133,6 +133,7 @@ struct BotBrowserView: View {
             .font(.system(size: 11.5))
             .foregroundStyle(access == .act ? AppStyle.amber : AppStyle.inkMuted)
             .contentShape(Rectangle())
+            .accessibilityElement(children: .combine)
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
