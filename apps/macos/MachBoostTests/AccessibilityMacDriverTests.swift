@@ -1,5 +1,6 @@
 import AppKit
 import MachBoostDaemonClient
+import SwiftUI
 import XCTest
 @testable import MachBoost
 
@@ -60,6 +61,16 @@ final class AccessibilityMacDriverTests: XCTestCase {
         for secret in ["hunter2", "4111", "Gone"] { XCTAssertFalse(page.text.contains(secret), page.text) }
         XCTAssertEqual(Set(page.elements.values.filter(\.isProtected).map(\.name)), ["Password", "Card number"])
         XCTAssertFalse(page.elements.values.contains { $0.name == "Later" })
+    }
+
+    /// macOS makes a button of every part of a menu's label: the picture, the text, and the arrow.
+    func testAMenuInTheMessageBoxIsOneButton() async throws {
+        add([NSHostingView(rootView: BotFolderMenu(
+            files: .edit, asks: true, setFiles: { _, _ in }, change: {}, remove: {}, stopAsking: {}
+        ))])
+        try await Task.sleep(for: .milliseconds(300))
+        let page = try await driver.read(appID)
+        XCTAssertEqual(page.elements.values.filter { $0.name == "Folder access" }.count, 1, page.text)
     }
 
     func testButtonIsPressedOnce() async throws {
