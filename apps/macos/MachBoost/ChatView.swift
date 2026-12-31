@@ -100,7 +100,28 @@ struct ChatView: View {
     @AppStorage("machboost.chat.providerID") private var providerID = ""
     @AppStorage("machboost.chat.providerModel") private var providerModel = ""
 
+    // In parts, because older compilers give up on one long chain.
     var body: some View {
+        observedSurface
+        .onDisappear {
+            stop()
+            cancelCodingPrefixPreparation()
+            workspaceChangesTask?.cancel()
+            hubSearchTask?.cancel()
+        }
+        .task(id: selectedWorkspace?.path) {
+            codingToolbox = nil
+            guard codingSessionAvailable, let selectedWorkspace else { return }
+            // Problems are reported when the tools are needed.
+            _ = try? await openCodingTools(selectedWorkspace)
+        }
+        .task(id: codingWarmupKey) {
+            await prepareCodingPrefixIfNeeded()
+        }
+    }
+
+    /// The chat with everything that can open over it.
+    private var surfaceWithDialogs: some View {
         responsiveChatSurface
         .fileImporter(
             isPresented: $isImporting,
@@ -159,6 +180,10 @@ struct ChatView: View {
             Text("MachBoost will approve every tool automatically: file changes, commands, and web pages. File tools and commands stay inside the selected repository, unless you turned the sandbox off. Then a command can do anything you can do in Terminal.")
         }
         .toolbar { if isOpen { chatTools } }
+    }
+
+    private var openedSurface: some View {
+        surfaceWithDialogs
         .onChange(of: isGenerating) { sessions.setWorking(isGenerating, chat: conversation.id) }
         .onChange(of: sessions.stopping.contains(conversation.id)) { _, isStopping in if isStopping { stop() } }
         .onChange(of: draft) { sessions.keep(draft, for: conversation.id) }
@@ -182,6 +207,10 @@ struct ChatView: View {
             }
 #endif
         }
+    }
+
+    private var observedSurface: some View {
+        openedSurface
         .onChange(of: selectableModels.map(\.name)) {
             selectAvailableModelIfNeeded()
         }
@@ -207,21 +236,6 @@ struct ChatView: View {
             if showsWorkspaceChanges {
                 refreshWorkspaceChanges()
             }
-        }
-        .onDisappear {
-            stop()
-            cancelCodingPrefixPreparation()
-            workspaceChangesTask?.cancel()
-            hubSearchTask?.cancel()
-        }
-        .task(id: selectedWorkspace?.path) {
-            codingToolbox = nil
-            guard codingSessionAvailable, let selectedWorkspace else { return }
-            // Problems are reported when the tools are needed.
-            _ = try? await openCodingTools(selectedWorkspace)
-        }
-        .task(id: codingWarmupKey) {
-            await prepareCodingPrefixIfNeeded()
         }
     }
 
