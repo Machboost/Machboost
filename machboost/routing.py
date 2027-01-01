@@ -48,6 +48,8 @@ class HostProbe:
     capacity: int = 1
     service_seconds: float = 0.75
     generation_tokens_per_second: float = 0.0
+    # Part of the service time that a machine skips when it still has the conversation.
+    prompt_seconds: float = 0.0
     score: float = float("inf")
     error: Optional[str] = None
 
@@ -286,10 +288,16 @@ class _HostState:
     answered_at: float = 0.0
     failures: int = 0
     cooldown_until: float = 0.0
+    # Until `full_until`, this host accepts no more than `room` of our requests.
+    room: int = 0
+    full_until: float = 0.0
     denied: dict[str, float] = field(default_factory=dict)
     leases: dict[int, float] = field(default_factory=dict)
     # Own requests that the latest snapshot counted and that have since ended.
     finished_since_snapshot: int = 0
+
+    def is_full(self, now: float) -> bool:
+        return now < self.full_until and len(self.leases) >= self.room
 
     def demand(self, active: int, queued: int) -> int:
         """Combine the host's own count with reservations it has not seen yet."""
@@ -312,6 +320,7 @@ class ScoredHostRouter(HostRouter):
         self.clock = clock
         self._choose = choose
         self._lock = threading.RLock()
+        self._room_made = threading.Condition(self._lock)
         self._hosts: dict[str, _HostState] = {}
         self._next_lease = 0
         self._affinity: OrderedDict[str, tuple[str, float]] = OrderedDict()
@@ -390,6 +399,9 @@ class ScoredHostRouter(HostRouter):
             ]
             if not usable:
                 return None
+            usable = [item for item in usable if not self._hosts[item.target.id].is_full(now)]
+            if not usable:
+                return None
             ready = [
                 probe
                 for probe in usable
@@ -407,6 +419,27 @@ class ScoredHostRouter(HostRouter):
             self._hosts[selected.target.id].leases[lease.id] = now
             self._remember(request.remember_keys, selected.target.id, now)
             return lease
+
+    def wait_for_room(
+        self, request: RouteRequest, seconds: float, *, exclude: Sequence[str] = ()
+    ) -> bool:
+        """Wait until a full host may have room. False when no host is merely full."""
+        with self._lock:
+            now = self.clock()
+            full = [
+                state.full_until - now
+                for probe in self.ranked(request)
+                for state in (self._hosts[probe.target.id],)
+                if probe.target.id not in exclude
+                and probe.online
+                and (probe.supports_model or not request.require_support)
+                and state.denied.get(request.model or "", 0.0) <= now
+                and state.is_full(now)
+            ]
+            if not full:
+                return False
+            self._room_made.wait(max(0.0, min(seconds, *full)))
+            return True
 
     def report(self, lease: HostLease, outcome: Outcome) -> None:
         with self._lock:
@@ -426,8 +459,11 @@ class ScoredHostRouter(HostRouter):
                     self.settings.cooldown_seconds * 2 ** min(16, state.failures - 1),
                 )
             elif outcome is Outcome.BUSY:
-                state.cooldown_until = max(
-                    state.cooldown_until, now + self.settings.busy_cooldown
+                # It is healthy, and took as many requests as it has of ours right now. The
+                # refused one may still hold its lease here.
+                state.room = len(state.leases.keys() - {lease.id})
+                state.full_until = now + (
+                    self.settings.full_ttl if state.room else self.settings.busy_cooldown
                 )
             elif outcome is Outcome.DENIED:
                 state.denied[lease.model or ""] = now + self.settings.denied_ttl
@@ -442,6 +478,7 @@ class ScoredHostRouter(HostRouter):
                 and started < state.snapshot.started_at
             ):
                 state.finished_since_snapshot += 1
+            self._room_made.notify_all()
 
     def silent_seconds(self, target_id: str) -> float:
         with self._lock:
@@ -490,11 +527,8 @@ class ScoredHostRouter(HostRouter):
             probe = next((item for item in ready if item.target.id == host_id), None)
             if probe is None:
                 return None
-            prompt_tokens = request.prompt_characters / self.settings.characters_per_token
-            margin = (
-                self.settings.affinity_margin
-                + prompt_tokens / self.settings.prefill_tokens_per_second
-            )
+            # It does not have to read the conversation again, and the others do.
+            margin = self.settings.affinity_margin + probe.prompt_seconds
             return probe if probe.score <= ready[0].score + margin else None
         return None
 
@@ -507,16 +541,38 @@ class ScoredHostRouter(HostRouter):
 
     def _score(self, request: RouteRequest) -> list[HostProbe]:
         views = [
-            _HostView.build(state, request, self.settings) for state in self._hosts.values()
+            _HostView.build(state, request, self.settings, same_as)
+            for state, same_as in self._with_duplicates()
         ]
-        known = [
-            view.service_seconds
-            for view in views
-            if view.service_seconds is not None and view.online
-        ]
+
         # A host without history is assumed typical, not fast.
-        typical = statistics.median(known) if known else self.settings.default_service_seconds
-        return [view.probe(typical, self.settings) for view in views]
+        def typical(values: Iterator[Optional[float]], default: float) -> float:
+            known = [value for value in values if value is not None]
+            return statistics.median(known) if known else default
+
+        online = [view for view in views if view.online]
+        writing = typical(
+            (view.service_seconds for view in online), self.settings.default_service_seconds
+        )
+        reading = typical(
+            (view.prompt_tokens_per_second for view in online),
+            self.settings.prefill_tokens_per_second,
+        )
+        tokens = request.prompt_characters / self.settings.characters_per_token
+        return [view.probe(writing, tokens, reading, self.settings) for view in views]
+
+    def _with_duplicates(self) -> Iterator[tuple[_HostState, Optional[str]]]:
+        """Each host, and the name of an earlier one that leads to the same server.
+
+        A Mac saved by name and by address would otherwise get twice its share.
+        """
+        seen: dict[str, str] = {}
+        for state in self._hosts.values():
+            snapshot = state.snapshot
+            instance = snapshot.metrics.get("instance") if snapshot and snapshot.online else None
+            yield state, seen.get(instance) if instance else None
+            if instance:
+                seen.setdefault(instance, state.target.name)
 
 
 @dataclass(frozen=True)
@@ -534,10 +590,16 @@ class _HostView:
     capacity: int
     service_seconds: Optional[float]
     tokens_per_second: float
+    prompt_tokens_per_second: Optional[float]
+    same_as: Optional[str]
 
     @classmethod
     def build(
-        cls, state: _HostState, request: RouteRequest, settings: PoolSettings
+        cls,
+        state: _HostState,
+        request: RouteRequest,
+        settings: PoolSettings,
+        same_as: Optional[str] = None,
     ) -> _HostView:
         snapshot = state.snapshot
         metrics = snapshot.metrics if snapshot is not None else {}
@@ -567,10 +629,10 @@ class _HostView:
             max(1, _integer(item.get("capacity") or item.get("replicas") or row.get("replicas")))
             for item, row in zip(schedulers, loaded)
         )
-        service, rate = _service_estimate(metrics, names, request, settings)
+        service, rate, reading = _service_estimate(metrics, names, request, settings)
         return cls(
             state=state,
-            online=bool(snapshot is not None and snapshot.online),
+            online=bool(snapshot is not None and snapshot.online and same_as is None),
             supported=supported,
             loaded=bool(loaded),
             active=active,
@@ -580,14 +642,25 @@ class _HostView:
             capacity=max(1, capacity),
             service_seconds=service,
             tokens_per_second=rate,
+            prompt_tokens_per_second=reading,
+            same_as=same_as,
         )
 
-    def probe(self, typical_service: float, settings: PoolSettings) -> HostProbe:
+    def probe(
+        self,
+        typical_service: float,
+        prompt_tokens: float,
+        typical_reading: float,
+        settings: PoolSettings,
+    ) -> HostProbe:
+        reading = prompt_tokens / (self.prompt_tokens_per_second or typical_reading)
         service = typical_service if self.service_seconds is None else self.service_seconds
         round_trip = self.state.round_trip or 0.0
         snapshot = self.state.snapshot
+        # Reading this prompt delays only this request, not the ones already waiting.
         score = (
-            expected_delay_score(
+            reading
+            + expected_delay_score(
                 round_trip_seconds=round_trip,
                 service_seconds=service,
                 active_requests=self.state.demand(self.active, self.queued),
@@ -615,8 +688,13 @@ class _HostView:
             capacity=self.capacity,
             service_seconds=service,
             generation_tokens_per_second=self.tokens_per_second,
+            prompt_seconds=reading,
             score=score,
-            error=snapshot.error if snapshot is not None else "not checked yet",
+            error=(
+                f"the same server as {self.same_as}"
+                if self.same_as is not None
+                else snapshot.error if snapshot is not None else "not checked yet"
+            ),
         )
 
 
@@ -625,14 +703,15 @@ def _service_estimate(
     names: set[str],
     request: RouteRequest,
     settings: PoolSettings,
-) -> tuple[Optional[float], float]:
+) -> tuple[Optional[float], float, Optional[float]]:
+    """Seconds to write a typical answer, and the tokens a second for writing and reading."""
     operations = dict(metrics.get("operations") or {})
     by_model = operations.get("by_model")
     if not isinstance(by_model, dict):
         # Older hosts report one latency for all of their work.
         latency = dict(operations.get("latency_seconds") or {}).get("p50")
         rate = float(operations.get("generation_tokens_per_second") or 0.0)
-        return (float(latency) if latency else None), rate
+        return (float(latency) if latency else None), rate, None
     rows = [
         dict(row)
         for name, row in by_model.items()
@@ -640,12 +719,13 @@ def _service_estimate(
     ]
     rows = [row for row in rows if float(row.get("tokens_per_second") or 0.0) > 0]
     if not rows:
-        return None, 0.0
-    rate = float(max(rows, key=lambda row: _integer(row.get("requests")))["tokens_per_second"])
+        return None, 0.0, None
+    row = max(rows, key=lambda row: _integer(row.get("requests")))
+    rate = float(row["tokens_per_second"])
     tokens = settings.expected_output_tokens
     if request.max_tokens is not None and request.max_tokens > 0:
         tokens = min(tokens, request.max_tokens)
-    return max(1, tokens) / rate, rate
+    return max(1, tokens) / rate, rate, float(row.get("prompt_tokens_per_second") or 0.0) or None
 
 
 def equivalent_model_names(
@@ -884,9 +964,12 @@ class MachBoostHostPool:
         attempted: list[str] = []
         suspects: list[HostLease] = []
         last_error: Optional[Exception] = None
+        deadline = self.clock() + self.settings.busy_wait
         while True:
             self.refresh()
             lease = self.router.select(request, exclude=attempted)
+            if lease is None and self._waited(request, attempted, deadline):
+                continue
             if lease is None:
                 if last_error is not None:
                     raise last_error
@@ -915,6 +998,8 @@ class MachBoostHostPool:
                 outcome = self._failed(lease, exc, suspects)
                 if emitted or not outcome.retry_elsewhere:
                     raise
+                if outcome is Outcome.BUSY:
+                    attempted.remove(lease.target.id)
             finally:
                 self.router.release(lease)
 
@@ -930,10 +1015,13 @@ class MachBoostHostPool:
         attempted: list[str] = []
         suspects: list[HostLease] = []
         last_error: Optional[Exception] = None
+        deadline = self.clock() + self.settings.busy_wait
         request = RouteRequest(model=model, require_support=require_support)
         while True:
             self.refresh()
             lease = self.router.select(request, exclude=attempted)
+            if lease is None and self._waited(request, attempted, deadline):
+                continue
             if lease is None:
                 raise last_error or MachBoostAPIError(
                     "no healthy MachBoost host is reachable", code="no_host"
@@ -947,10 +1035,19 @@ class MachBoostHostPool:
                 return value
             except Exception as exc:
                 last_error = exc
-                if not self._failed(lease, exc, suspects).retry_elsewhere:
+                outcome = self._failed(lease, exc, suspects)
+                if not outcome.retry_elsewhere:
                     raise
+                if outcome is Outcome.BUSY:
+                    attempted.remove(lease.target.id)
             finally:
                 self.router.release(lease)
+
+    def _waited(
+        self, request: RouteRequest, attempted: Sequence[str], deadline: float
+    ) -> bool:
+        remaining = deadline - self.clock()
+        return remaining > 0 and self.router.wait_for_room(request, remaining, exclude=attempted)
 
     def _succeeded(self, lease: HostLease, suspects: Sequence[HostLease]) -> None:
         self.router.report(lease, Outcome.SUCCESS)
