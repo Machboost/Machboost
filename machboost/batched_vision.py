@@ -21,6 +21,7 @@ from machboost.batching import (
     ThinkingBudget,
 )
 from machboost.detokenizers import new_detokenizer
+from machboost.guided import guide_for
 
 
 GEMMA_TYPES = frozenset({"gemma3", "gemma3n", "gemma4"})
@@ -120,6 +121,7 @@ def stream_text_rows(
         generation_options=generation_options,
         prompt_cache=prompt_cache,
         thinking_budget=budget,
+        guide=guide_for(tokenizer, generation_options, prompt_ids, stops),
     )
     if detokenizer is None:
         from mlx_vlm.tokenizer_utils import make_streaming_detokenizer
