@@ -16,6 +16,7 @@ import unittest
 from unittest import mock
 
 from machboost.bots import (
+    _owes_action,
     BotBudget,
     BotCancelled,
     BotConfig,
@@ -768,6 +769,11 @@ class TalkingTests(BotTestCase):
         chat, job = (item["tools"] for item in self.model.requests)
         self.assertEqual(chat, [])
         self.assertEqual([tool["function"]["name"] for tool in job], ["save_note"])
+
+    def test_asking_the_owner_for_something_is_an_answer(self) -> None:
+        for text in ("I'll need you to open the Mac tab and allow it.", "Let me know when to look again."):
+            self.assertFalse(_owes_action([{"role": "user", "content": "x"}, {"role": "assistant", "content": text}]), text)
+        self.assertTrue(_owes_action([{"role": "user", "content": "x"}, {"role": "assistant", "content": "I'll look at it now."}]))
 
     def test_a_bot_that_only_promises_is_reminded_once(self) -> None:
         promise = BotReply("I need to look at the files. Let me do that now.")
