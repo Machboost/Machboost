@@ -256,6 +256,13 @@ class GenerationLanes:
         self.lanes = [lane for lane in self.lanes if len(lane)]
 
 
+def _with_processor_lists(prompts: Any) -> Any:
+    """mlx-lm notes None for a prompt without processors, and then fails to go through it
+    once another reply in the batch has some."""
+    prompts.logits_processors = [row or [] for row in prompts.logits_processors]
+    return prompts
+
+
 class StartedReplies:
     """Replies that leave prompt reading together, in the order they were asked for."""
 
@@ -333,7 +340,7 @@ class PromptLanes:
             if len(rows) < len(lane):
                 kept.append(lane)
                 lane = lane.split(rows)
-            batches.append(end.start(lane, scores, last))
+            batches.append(end.start(_with_processor_lists(lane), scores, last))
         self.lanes = kept
         started = [uid for uid in self.uids if uid in ending]
         self.uids = [uid for uid in self.uids if uid not in ending]
@@ -371,7 +378,10 @@ class PromptLanes:
         by_uid = dict(zip(self.uids, last_tokens))
         return StartedReplies(
             self.uids,
-            [lane.generate([by_uid[uid] for uid in lane.uids]) for lane in self.lanes],
+            [
+                _with_processor_lists(lane).generate([by_uid[uid] for uid in lane.uids])
+                for lane in self.lanes
+            ],
         )
 
     def filter(self, keep: Sequence[int]) -> None:
