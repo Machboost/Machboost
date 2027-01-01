@@ -610,6 +610,20 @@ machboost launch codex
 machboost launch codex -- --cd ./my-repo --sandbox workspace-write
 ```
 
+Claude Code, OpenCode, and Copilot CLI start the same way, each in the folder you
+are in:
+
+```sh
+machboost launch claude
+machboost launch opencode --model qwen3:4b
+machboost launch copilot --connection studio
+```
+
+MachBoost gives these three their model through environment variables of the
+session it starts, so their own settings stay as they are. Without `--model`, the
+first downloaded model that can use tools is chosen. A coding agent sends long
+instructions, so choose a model with a context window of 32K tokens or more.
+
 The Codex launcher writes a separate `machboost-launch` profile and model
 catalog under `~/.codex`; it does not replace the user's normal Codex provider.
 The ChatGPT launcher changes only the root model, catalog, and base-URL values
