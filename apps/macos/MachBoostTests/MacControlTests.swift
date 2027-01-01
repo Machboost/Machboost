@@ -138,10 +138,21 @@ final class MacControlTests: XCTestCase {
         permission.isGranted = false
         let outcome = await control.perform(Self.press())
         XCTAssertEqual(outcome.status, .error)
-        XCTAssertTrue(outcome.message.contains("Mac tab"))
+        XCTAssertTrue(outcome.message.contains("press Allow"))
         XCTAssertNil(control.session)
         XCTAssertEqual(permission.opened, 0)
         await assertNothingDone()
+    }
+
+    func testAnAppOpensWithoutPermissionButIsNotRead() async throws {
+        permission.isGranted = false
+        control.invite("a")
+        let outcome = await control.perform(BotMacAction(id: "1", botID: "a", kind: .open, app: "com.apple.Notes"))
+        XCTAssertEqual(outcome.status, .done)
+        XCTAssertNil(outcome.page)
+        XCTAssertTrue(outcome.message.contains("It is open now"))
+        let log = await driver.log
+        XCTAssertEqual(log, ["launch com.apple.Notes"])
     }
 
     func testBlockedAppsAreRefusedWhateverTheServerSays() async throws {
@@ -287,7 +298,11 @@ final class MacControlTests: XCTestCase {
         let keys = BotMacRequest(Self.call("mac_keys", ["app": .string("Notes"), "keys": .string("shift+command+s")]))
         XCTAssertEqual(keys?.details.last?.text, "Shift-Command-S")
         let open = BotMacRequest(Self.call("mac_open", ["app": .string("Mail"), "adds": .string("com.apple.mail")]))
-        XCTAssertNotNil(open?.warning)
+        XCTAssertTrue(open?.warning?.contains("still asks") == true)
+        let alone = BotMacRequest(Self.call("mac_open", [
+            "app": .string("Mail"), "adds": .string("com.apple.mail"), "acts": .boolean(true),
+        ]))
+        XCTAssertTrue(alone?.warning?.contains("without asking") == true)
         // Something this cannot show is never presented as if it were complete.
         XCTAssertNil(BotMacRequest(Self.call("mac_press", [
             "app": .string("Notes"), "control": .string("button"), "extra": .string("surprise"),
@@ -417,6 +432,7 @@ private actor FakeMacDriver: MacDriver {
     func fail(with problem: MacProblem) { self.problem = problem }
 
     func apps() -> [BotMacScreen.ListedApp] { [] }
+    func launch(_ appID: String) { log.append("launch \(appID)") }
     func open(_ appID: String, window: String?) { log.append("open \(appID) \(window ?? "")") }
     func read(_ appID: String) -> BotMacScreen {
         BotMacScreen(
