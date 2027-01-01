@@ -9,6 +9,7 @@ from typing import Any, Callable, Iterable, Optional, Sequence, Tuple
 
 from machboost.core import Token, TokenSeq
 from machboost.generation import output_token_limit
+from machboost.guided import guide_for
 from machboost.models import cached_repo_path
 from machboost.model_trust import (
     is_trusted,
@@ -382,6 +383,9 @@ class MLXCausalLMService:
                 ),
                 frequency_context_size=repetition_context_size,
             )
+            guide = guide_for(self.tokenizer, generation_options, full_prompt, tuple(stop_set))
+            if guide is not None:
+                processors = [*processors, guide]
             if processors:
                 stream_kwargs["logits_processors"] = processors
             if generation_options.get("seed") is not None:
