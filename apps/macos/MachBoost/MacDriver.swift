@@ -13,6 +13,8 @@ typealias BotMacOutcome = BotActionOutcome<BotMacScreen>
 protocol MacDriver: Sendable {
     func apps() async -> [BotMacScreen.ListedApp]
     func open(_ appID: String, window: String?) async throws
+    /// Opens an app without looking at it, which needs no permission.
+    func launch(_ appID: String) async throws
     func read(_ appID: String) async throws -> BotMacScreen
     /// Where something is, in points from the top left of the main screen. Fails unless
     /// it still is what was agreed to.
@@ -105,6 +107,13 @@ struct AccessibilityPermission: MacPermission {
 
 /// The apps on this Mac that a person could choose.
 enum MacAppCatalog {
+    static func launch(_ id: String) async throws {
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) else {
+            throw MacProblem("That app is not on this Mac any more.")
+        }
+        _ = try await NSWorkspace.shared.openApplication(at: url, configuration: .init())
+    }
+
     private static let folders = ["/Applications", "/System/Applications", "/System/Applications/Utilities"]
 
     static func apps() -> [BotMacScreen.ListedApp] {
