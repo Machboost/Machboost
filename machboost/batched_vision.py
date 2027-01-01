@@ -1,8 +1,8 @@
-"""Shared decoding for text-only turns on vision-language models.
+"""Shared decoding for turns on vision-language models.
 
-A vision model's language half is an ordinary decoder, so text turns can join
-the same continuous batch that text models use. Turns with images still run
-alone, because their inputs are embeddings rather than tokens.
+A vision model's language half is an ordinary decoder, so its turns can join the same
+continuous batch that text models use. Pictures are read on their own first, for the
+model types in ``batched_pictures``. On others, a turn with pictures still runs alone.
 """
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ from machboost.batching import (
     PromptCacheSettings,
     ThinkingBudget,
 )
+from machboost.batched_pictures import PicturePrompt
 from machboost.detokenizers import new_detokenizer
 from machboost.guided import guide_for
 
@@ -89,10 +90,11 @@ def stream_text_rows(
     cancel_event: Optional[threading.Event] = None,
     clock: Callable[[], float] = time.perf_counter,
     detokenizer: Any = None,
+    picture: Optional[PicturePrompt] = None,
 ) -> Iterator[GenerationRow]:
     tokenizer = getattr(processor, "tokenizer", processor)
     model_type = getattr(model.config, "model_type", "")
-    prompt_ids = tuple(
+    prompt_ids = picture.tokens if picture is not None else tuple(
         tokenizer.encode(
             prompt,
             add_special_tokens=model_type not in GEMMA_TYPES
@@ -122,6 +124,7 @@ def stream_text_rows(
         prompt_cache=prompt_cache,
         thinking_budget=budget,
         guide=guide_for(tokenizer, generation_options, prompt_ids, stops),
+        picture=picture,
     )
     if detokenizer is None:
         from mlx_vlm.tokenizer_utils import make_streaming_detokenizer
