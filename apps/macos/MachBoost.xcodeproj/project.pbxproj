@@ -61,6 +61,7 @@
 		5AC1F02692E2B09D65EFCD7A /* ChatWeb.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B8EEAB5B42CF4ADAD4377A5 /* ChatWeb.swift */; };
 		5D338DB8EEBB4A4EDBA60748 /* ServerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3915A2BFBF1C814FE0FD65D4 /* ServerView.swift */; };
 		5DD9B55F557ACFA7AAF581A1 /* ModelsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0EFA8AE4D369703004BF4868 /* ModelsView.swift */; };
+		603ABAD8B3A4736F4B3D3A03 /* TerminalAgent.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A57684AA65DDFD152809150 /* TerminalAgent.swift */; };
 		60AFE9741DA55629BD84772E /* PictureTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 413CAE48429425A21C268E2B /* PictureTests.swift */; };
 		62465861BCFFAEA08CA9DEC6 /* MessageContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C62A9D5540E53785741BB3B /* MessageContentView.swift */; };
 		629EA48B6D9E94F56668EBE3 /* BotCrew.swift in Sources */ = {isa = PBXBuildFile; fileRef = 98F0855D730944E657077D12 /* BotCrew.swift */; };
@@ -194,6 +195,7 @@
 		06D077CBE12CDCDED0EBBCE4 /* BotConversationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BotConversationView.swift; sourceTree = "<group>"; };
 		070EE93D860C005A5747A304 /* BotsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BotsView.swift; sourceTree = "<group>"; };
 		08662D966344930B649A4955 /* BotActionLoop.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BotActionLoop.swift; sourceTree = "<group>"; };
+		0A57684AA65DDFD152809150 /* TerminalAgent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalAgent.swift; sourceTree = "<group>"; };
 		0C4D2A3DF2FD4B28BCB71020 /* MessageComposer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MessageComposer.swift; sourceTree = "<group>"; };
 		0DA60789F9548ACA567C1C07 /* MacControl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacControl.swift; sourceTree = "<group>"; };
 		0EFA8AE4D369703004BF4868 /* ModelsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelsView.swift; sourceTree = "<group>"; };
@@ -468,6 +470,7 @@
 				2436F81998E2D43F6056D376 /* RootView.swift */,
 				3915A2BFBF1C814FE0FD65D4 /* ServerView.swift */,
 				87B97748332FB15E03C019A8 /* SettingsView.swift */,
+				0A57684AA65DDFD152809150 /* TerminalAgent.swift */,
 				E924EA0BF96A1A7E499AC8CA /* ToolApprovalView.swift */,
 				31175F3CA6AE999AF9482318 /* ToolsPanel.swift */,
 				747DF644DB6E5A041F40E724 /* ToolSteps.swift */,
@@ -797,6 +800,7 @@
 				4CABF47F885FDD74C37117E1 /* RootView.swift in Sources */,
 				5D338DB8EEBB4A4EDBA60748 /* ServerView.swift in Sources */,
 				D31D40691C5E9FFEBE04703E /* SettingsView.swift in Sources */,
+				603ABAD8B3A4736F4B3D3A03 /* TerminalAgent.swift in Sources */,
 				0CA8E6C63B30CE97454C2CA7 /* ToolApprovalView.swift in Sources */,
 				8B628EC97D24C09C78DAF064 /* ToolSteps.swift in Sources */,
 				AE2414DD05935F76138A2D4D /* ToolsPanel.swift in Sources */,
