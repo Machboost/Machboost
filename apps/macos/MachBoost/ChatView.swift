@@ -1232,31 +1232,23 @@ struct ChatView: View {
     private var usesWeb: Bool { webEnabled && canUseTools && webAPI != nil && !codingSessionAvailable }
     private var usesConnectors: Bool { extensionToolsEnabled && appState.mcpServers.contains(where: \.enabled) }
 
-    /// What is on, by name, and the way to everything else.
+    /// One button for everything a chat can use. It lights up while something is on.
     @ViewBuilder
     private var toolControls: some View {
-        Button { showsTools.toggle() } label: { ComposerPill(symbol: "switch.2") }
+        Button { showsTools.toggle() } label: {
+            ComposerPill(text: "Tools", symbol: "switch.2", isOn: !activeTools.isEmpty)
+        }
             .buttonStyle(.plain)
             .accessibilityLabel("Tools")
-            .accessibilityValue(activeTools.isEmpty ? "None" : activeTools.map(\.title).joined(separator: ", "))
+            .accessibilityValue(activeTools.isEmpty ? "None" : activeTools.joined(separator: ", "))
             .accessibilityIdentifier("chat-tools")
-            .help("Choose what this chat can use")
+            .help(activeTools.isEmpty ? "Choose what this chat can use" : "On: " + activeTools.joined(separator: ", "))
             .popover(isPresented: $showsTools, arrowEdge: .top) { toolsPanel }
-        ForEach(activeTools, id: \.title) { tool in
-            Button { showsTools.toggle() } label: { ComposerPill(text: tool.title, symbol: tool.symbol, isOn: true) }
-                .buttonStyle(.plain)
-                .accessibilityHidden(true)
-                .help(tool.title + " is on")
-        }
     }
 
-    private var activeTools: [(title: String, symbol: String)] {
-        var tools: [(String, String)] = []
-        if usesWeb { tools.append(("Web", "globe")) }
-        if makesPictures { tools.append(("Pictures", "photo")) }
-        if usesConnectors { tools.append(("Connectors", "puzzlepiece.extension")) }
-        if usesFolderSearch { tools.append(("Folder search", "text.magnifyingglass")) }
-        return tools
+    private var activeTools: [String] {
+        [(usesWeb, "Web"), (makesPictures, "Pictures"), (usesConnectors, "Connectors"), (usesFolderSearch, "Folder search")]
+            .filter(\.0).map(\.1)
     }
 
     private var usesFolderSearch: Bool { repositoryContextEnabled && selectedWorkspace != nil && !codingSessionAvailable }
@@ -1694,7 +1686,8 @@ struct ChatView: View {
         do {
             for try await _ in try appState.streamChat(
                 request,
-                preferredHostID: conversation.preferredInferenceHostID
+                preferredHostID: conversation.preferredInferenceHostID,
+                conversationID: conversation.id
             ) {}
             _ = appState.consumeInferenceRoute(requestID: requestID)
         } catch is CancellationError {
@@ -2071,7 +2064,8 @@ struct ChatView: View {
             var isLooping = false
             for try await event in try appState.streamChat(
                 request,
-                preferredHostID: conversation.preferredInferenceHostID
+                preferredHostID: conversation.preferredInferenceHostID,
+                conversationID: conversation.id
             ) {
                 if let error = event.error { throw MachBoostAPIError.stream(error) }
                 if let thinking = event.message?.thinking, !thinking.isEmpty {
@@ -2659,7 +2653,8 @@ struct ChatView: View {
         do {
             for try await event in try appState.streamChat(
                 request,
-                preferredHostID: conversation.preferredInferenceHostID
+                preferredHostID: conversation.preferredInferenceHostID,
+                conversationID: conversation.id
             ) {
                 try Task.checkCancellation()
                 try stream.absorb(event)
