@@ -442,7 +442,7 @@ class ChangeTests(CrewTestCase):
     def test_a_bot_cannot_move_another_one_online(self) -> None:
         local = self.service.configure({"name": "Reader", "instructions": "Read.", "model": "test-model"})
         self.service.configure({"name": "Writer", "instructions": "Write.", "model": "online:p1:maker/large"})
-        for model in ("online:p1:maker/large", "large"):
+        for model in ("online:p1:maker/large", "maker"):
             run = self.ask(tool_reply(CHANGE_BOT, {"name": "Reader", "model": model}), BotReply("No."))
             self.assertIn("no single installed model matches", self.results(run)[-1])
             self.assertNotIn("online:", self.results(run)[-1].partition("Installed")[2])
