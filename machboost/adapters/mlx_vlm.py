@@ -16,7 +16,7 @@ from typing import Any, Callable, Iterable, Optional, Sequence
 
 from ..accelerator import StopStringFilter, truncate_at_stop_strings
 from .mlx import _load_source
-from ..batched_vision import stream_text_rows, vision_batch_backend
+from ..batched_vision import GEMMA_THINKING, stream_text_rows, vision_batch_backend
 from ..batching import BatchEngine, PromptCacheSettings
 from ..draft_catalog import draft_pair_for
 from ..drafting import DraftModel
@@ -438,7 +438,9 @@ class MLXVLMAccelerator:
             reasoning_echoes=_user_texts(normalized),
             cache_key=cache_key,
             thinking_budget=(
-                _thinking_budget(reasoning_strength) if enable_thinking else None
+                _thinking_budget(reasoning_strength, self.model.config)
+                if enable_thinking
+                else None
             ),
             prompt_cache=prompt_cache,
             cancel_event=cancel_event,
@@ -574,7 +576,9 @@ class MLXVLMAccelerator:
             reasoning_echoes=(prompt,),
             cache_key=cache_key,
             thinking_budget=(
-                _thinking_budget(reasoning_strength) if enable_thinking else None
+                _thinking_budget(reasoning_strength, self.model.config)
+                if enable_thinking
+                else None
             ),
             prompt_cache=prompt_cache,
             cancel_event=cancel_event,
@@ -738,7 +742,13 @@ class MLXVLMAccelerator:
                     pass
             if thinking_budget is not None:
                 stream_options["thinking_budget"] = thinking_budget
-                if config_value(self.model.config, "model_type", "") == "muse_glimmer":
+                model_type = config_value(self.model.config, "model_type", "")
+                if model_type == "gemma4":
+                    # Gemma marks its thinking in its own way, so the usual end would
+                    # never be found and the budget never apply.
+                    stream_options["thinking_start_token"] = GEMMA_THINKING[0]
+                    stream_options["thinking_end_token"] = GEMMA_THINKING[2]
+                elif model_type == "muse_glimmer":
                     # Muse generates `to=self` after the prompt, while mlx-vlm
                     # only enables its budget when the configured start token is
                     # already in the uncached suffix. Every new user turn ends in
@@ -1311,12 +1321,15 @@ def _call_now(function: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
     return function(*args, **kwargs)
 
 
-def _thinking_budget(reasoning_strength: Optional[str]) -> Optional[int]:
-    return {
-        "low": 64,
-        "medium": 256,
-        "high": 768,
-    }.get(str(reasoning_strength or "").lower())
+THINKING_BUDGETS = {"low": 64, "medium": 256, "high": 768}
+# Gemma works an answer out in full. Stopped early, it goes on thinking in its answer.
+GEMMA_THINKING_BUDGETS = {"low": 256, "medium": 1_024, "high": 3_072}
+
+
+def _thinking_budget(reasoning_strength: Optional[str], config: Any) -> Optional[int]:
+    is_gemma = config_value(config, "model_type", "") == "gemma4"
+    budgets = GEMMA_THINKING_BUDGETS if is_gemma else THINKING_BUDGETS
+    return budgets.get(str(reasoning_strength or "").lower())
 
 
 def _effective_reasoning(
