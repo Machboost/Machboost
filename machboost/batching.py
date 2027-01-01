@@ -20,6 +20,7 @@ import time
 from typing import Any, Callable, Iterable, NamedTuple, Optional, Protocol, Sequence
 
 from machboost.accelerator import Accelerator, DraftSettings
+from machboost.batched_pictures import PicturePrompt
 from machboost.detokenizers import new_detokenizer
 from machboost.drafting import (
     DraftModel,
@@ -285,6 +286,8 @@ class BatchRequest:
     guide: Optional[ReplyGuide] = None
     # What an earlier batch wrote of this reply before it failed.
     written: tuple[int, ...] = ()
+    # For a prompt with pictures, whose tokens do not say what is in them.
+    picture: Optional[PicturePrompt] = None
 
 
 @dataclass(frozen=True)
@@ -478,6 +481,8 @@ class BatchEngine:
             block = False
             if not self._take(item):
                 return False
+            if self._active and not isinstance(item, _Submission):
+                return True  # Running replies get a step before the next piece of work.
 
     def _take(self, item: Any) -> bool:
         """Accept one item from the inbox. False means the engine was closed."""
@@ -508,8 +513,10 @@ class BatchEngine:
         Reading their prompts in one go starts all of them sooner than reading the
         first one alone while the others queue behind it.
         """
+        if self._active:
+            return True
         deadline = time.monotonic() + self._gather_seconds
-        while not self._active and self._waiting and self._arrivals.expected():
+        while self._waiting and self._arrivals.expected():
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
@@ -546,6 +553,8 @@ class BatchEngine:
                 continue
             self._active[uid] = submission
             self._peak = max(self._peak, len(self._active))
+            if submission.request.picture is not None and len(self._active) > 1:
+                return  # Reading it took a while, so the others go on before the next one.
 
     def _step(self) -> None:
         self._worked = True
@@ -811,6 +820,9 @@ class MLXBatchBackend:
                 else:
                     cache, rest = None, prompt
         cached = len(prompt) - len(rest)
+        if request.picture is not None and cached < request.picture.text_start:
+            cached = 0
+            cache, rest = self._read_pictures(request, prompt)
         segments = [rest]
         tail = request.prompt_cache.tail_tokens
         if (
@@ -831,7 +843,7 @@ class MLXBatchBackend:
             segments=[segments],
             max_tokens=[request.max_tokens - len(request.written)],
             caches=[cache],
-            all_tokens=[prompt[:cached]],
+            all_tokens=[prompt[: len(prompt) - len(rest)]],
             samplers=[sampler],
             logits_processors=[processors],
             state_machines=[machine],
@@ -840,6 +852,15 @@ class MLXBatchBackend:
         if checkpointed:
             self._checkpoints.add(uid)
         return uid
+
+    def _read_pictures(self, request: BatchRequest, prompt: list[int]) -> tuple[Any, list[int]]:
+        """Read the start of a prompt with its pictures. Replies pause meanwhile."""
+        count = request.picture.split(request.prompt_cache.tail_tokens)
+        with self._mx.stream(self._stream):
+            cache = request.picture.read(count)
+            # The batch goes on in this memory, so a next turn needs its own.
+            self._keep(request, prompt[:count], copy.deepcopy(cache))
+        return cache, prompt[count:]
 
     def step(self) -> list[tuple[int, BatchToken]]:
         self._file_finished()
