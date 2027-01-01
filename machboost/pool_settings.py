@@ -31,6 +31,10 @@ class PoolSettings:
     cooldown_seconds: float = 10.0
     cooldown_max: float = 60.0
     busy_cooldown: float = 1.0
+    # How long a machine counts as full at the number of requests it accepted.
+    full_ttl: float = 30.0
+    # How long a request waits for room when every machine is full.
+    busy_wait: float = 120.0
     denied_ttl: float = 60.0
     # Scoring
     default_service_seconds: float = 0.75
