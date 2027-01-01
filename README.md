@@ -1507,7 +1507,8 @@ preserving system content and the latest user turn while dropping older turns
 when truncation is enabled.
 
 With a `format` or `response_format`, MLX models can only write tokens that fit
-the schema, so an answer always parses. Thinking is not restricted. Objects have
+the schema, so an answer always parses. Thinking is not restricted, and nothing is
+added to the prompt: describe there what the fields mean. Objects have
 no properties beyond those the schema names, unless it sets
 `additionalProperties`. `json` means any JSON object. An answer that reaches
 its token limit is returned as far as it got, with `done_reason` `length`. Other
