@@ -264,7 +264,7 @@ def structured_output_instruction(format_value: Any) -> str:
         return "Return only valid JSON. Do not wrap it in Markdown fences."
     return (
         "Return only JSON matching this JSON Schema. Do not wrap it in Markdown fences.\n"
-        + json.dumps(normalized, sort_keys=True, separators=(",", ":"))
+        + json.dumps(normalized, separators=(",", ":"))
     )
 
 
