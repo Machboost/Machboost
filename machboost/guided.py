@@ -23,8 +23,9 @@ ANSWER_HEADERS = ("final<|message|>", "to=user<|message|>")
 # How much of the prompt's end, and of the reply so far, can hold such a marker.
 MARKER_TOKENS = 24
 MARKER_CHARS = 64
-# Schemas are written without needless space. Small models may otherwise never stop it.
-COMPACT = {"whitespace_flexible": False, "item_separator": ", ", "key_separator": ": "}
+# Models lay out JSON in their own way. Made to write it compactly, a small one went on
+# with its lists forever in 4 of 49 answers, and in none when it could choose.
+LAYOUT = {"whitespace_flexible": True}
 ANY_OBJECT = {"type": "object"}
 
 
@@ -41,7 +42,7 @@ class OutputFormat:
 
     def grammar(self) -> str:
         schema = ANY_OBJECT if self.schema == "json" else closed_objects(self.schema)
-        return json.dumps({**schema, "x-guidance": COMPACT})
+        return json.dumps({**schema, "x-guidance": LAYOUT})
 
 
 class TokenRules(Protocol):
@@ -52,6 +53,9 @@ class TokenRules(Protocol):
 
     def accept(self, token: int) -> bool:
         """Go on with a token. False if there is nothing to follow any more."""
+
+    def restart(self) -> None:
+        """Forget the reply so far."""
 
 
 class ReplyGuide:
@@ -67,22 +71,30 @@ class ReplyGuide:
         openers: Sequence[int] = (),
         markers: Sequence[str] = (*THOUGHT_CLOSERS, *ANSWER_HEADERS),
     ) -> None:
-        self._rules: Optional[TokenRules] = rules
+        self._rules = rules
         self._mask = mask
         self._decode = decode
-        self._waits = waits
-        self._openers = tuple(openers)
+        self._beginning = (waits, tuple(openers))
         self._markers = tuple(markers)
+        self.restart()
+
+    def restart(self, written: Sequence[int] = ()) -> None:
+        """Start the reply again, or go on after the part of it that was written."""
+        self._rules.restart()
+        self._waits, self._openers = self._beginning
         self._recent = ""
+        self._done = False
         self._started = False
+        for token in written:
+            self._read(token)
 
     def __call__(self, tokens: Any, logits: Any) -> Any:
-        if self._rules is None:
+        if self._done:
             return logits
         if self._started:
             self._read(int(tokens.reshape(-1)[-1].item()))
         self._started = True
-        if self._waits or self._rules is None:
+        if self._waits or self._done:
             return logits
         words = self._rules.allowed()
         for token in self._openers:
@@ -96,8 +108,8 @@ class ReplyGuide:
             self._waits = not self._recent.endswith(self._markers)
         elif token in openers:
             self._waits = True
-        elif not self._rules.accept(token):
-            self._rules = None
+        else:
+            self._done = self._done or not self._rules.accept(token)
 
 
 class GuideFactory(Protocol):
@@ -168,6 +180,9 @@ class _GrammarRules:
         # Once the JSON is complete, this leaves only the tokens that end the reply.
         self._fill(self._matcher, self._words, 0)
         return self._words[0].view("uint32")
+
+    def restart(self) -> None:
+        self._matcher.reset()
 
     def accept(self, token: int) -> bool:
         # The engine looks one token past the end. What comes there is never used.
