@@ -76,6 +76,7 @@ class StreamTextRowsTests(unittest.TestCase):
         closed, _ = self.rows([BatchToken(1, "stop")], thinking_start_token="q", **options)
         self.assertEqual((opened.thinking_budget.limit, opened.thinking_budget.end_token), (8, ord("z")))
         self.assertIsNone(closed.thinking_budget)
+        self.assertIsNone(opened.thinking_budget.start_token)
 
 
 class LanguageModelViewTests(unittest.TestCase):
