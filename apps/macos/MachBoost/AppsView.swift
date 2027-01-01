@@ -119,25 +119,12 @@ struct AppsView: View {
 
     private var terminalSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            sectionHeading("Terminal", detail: "Launch commands")
+            sectionHeading("Terminal", detail: "Copy a command and run it in your project")
             VStack(spacing: 0) {
-                terminalRow(
-                    app: .chatGPT,
-                    title: "Codex CLI",
-                    subtitle: "OpenAI's coding agent with local or shared inference",
-                    command: "machboost launch codex",
-                    badge: "Verified",
-                    badgeColor: AppStyle.accent
-                )
-                Divider().padding(.leading, 72)
-                terminalRow(
-                    app: .claude,
-                    title: "Claude Code",
-                    subtitle: "Anthropic-compatible agent connection",
-                    command: claudeCodeCommand,
-                    badge: "Preview",
-                    badgeColor: .orange
-                )
+                ForEach(TerminalAgent.all) { agent in
+                    if agent != TerminalAgent.all.first { Divider().padding(.leading, 72) }
+                    terminalRow(agent)
+                }
             }
             .background(AppStyle.surface, in: RoundedRectangle(cornerRadius: AppStyle.cardRadius, style: .continuous))
             .overlay {
@@ -221,23 +208,17 @@ struct AppsView: View {
         .padding(18)
     }
 
-    private func terminalRow(
-        app: InstalledAgentApp,
-        title: String,
-        subtitle: String,
-        command: String,
-        badge: String,
-        badgeColor: Color
-    ) -> some View {
-        HStack(spacing: 14) {
-            InstalledApplicationIcon(app: app)
+    private func terminalRow(_ agent: TerminalAgent) -> some View {
+        let command = agent.command(device: selectedDevice?.hostName, endpoint: selectedEndpoint)
+        return HStack(spacing: 14) {
+            AppIconTile(symbol: "terminal", size: 42)
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 8) {
-                    Text(title)
+                    Text(agent.title)
                         .font(.headline)
-                    AppBadge(badge, color: badgeColor)
+                    AppBadge(agent.badge, color: AppStyle.accent)
                 }
-                Text(subtitle)
+                Text(agent.subtitle)
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
@@ -255,34 +236,17 @@ struct AppsView: View {
             }
             .buttonStyle(.appSecondary)
             .help("Copy command")
+            .accessibilityIdentifier("launch-\(agent.id)")
         }
         .padding(18)
     }
 
+    private var selectedDevice: TeamHostProfile? {
+        appState.teamHosts.first { $0.id.uuidString == selectedSource }
+    }
+
     private var selectedEndpoint: URL {
-        guard
-            selectedSource != "local",
-            let id = UUID(uuidString: selectedSource),
-            let host = appState.teamHosts.first(where: { $0.id == id })
-        else {
-            return appState.configuration.endpoint
-        }
-        return host.endpoint
-    }
-
-    private var claudeCodeCommand: String {
-        if selectedSource == "local" {
-            return "ANTHROPIC_BASE_URL=\(selectedEndpoint.absoluteString) claude"
-        }
-        return "machboost use \(selectedHostName) && claude"
-    }
-
-    private var selectedHostName: String {
-        guard
-            let id = UUID(uuidString: selectedSource),
-            let host = appState.teamHosts.first(where: { $0.id == id })
-        else { return "local" }
-        return host.hostName
+        selectedDevice?.endpoint ?? appState.configuration.endpoint
     }
 
     private func refreshStatus() {
