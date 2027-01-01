@@ -138,7 +138,7 @@ class UpstreamExchange:
             if client is None:
                 self._closed.wait(self._interval)
             else:
-                state = _client_state(client, self._interval)
+                state = client_state(client, self._interval)
                 if state is None:
                     client = None  # Unread input hides a later disconnect.
                 elif not state:
@@ -151,7 +151,7 @@ class UpstreamExchange:
                 return
 
 
-def _client_state(client: socket.socket, timeout: float) -> Optional[bool]:
+def client_state(client: socket.socket, timeout: float) -> Optional[bool]:
     """Return False when the client left, None when it can no longer be watched."""
     try:
         # poll() has no limit on descriptor numbers, unlike select().
