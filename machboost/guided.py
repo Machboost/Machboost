@@ -24,7 +24,7 @@ ANSWER_HEADERS = ("final<|message|>", "to=user<|message|>")
 MARKER_TOKENS = 24
 MARKER_CHARS = 64
 # Models lay out JSON in their own way. Made to write it compactly, a small one went on
-# with its lists forever in 4 of 49 answers, and in none when it could choose.
+# with its lists forever in 8 of 49 answers, and in 1 when it could choose.
 LAYOUT = {"whitespace_flexible": True}
 ANY_OBJECT = {"type": "object"}
 
@@ -43,6 +43,16 @@ class OutputFormat:
     def grammar(self) -> str:
         schema = ANY_OBJECT if self.schema == "json" else closed_objects(self.schema)
         return json.dumps({**schema, "x-guidance": LAYOUT})
+
+
+def can_follow(output: OutputFormat) -> bool:
+    """Whether replies can be kept within this format, whatever the model."""
+    try:
+        from llguidance import LLMatcher
+
+        return not LLMatcher.validate_grammar(LLMatcher.grammar_from_json_schema(output.grammar()))
+    except (ImportError, TypeError, ValueError):
+        return False
 
 
 class TokenRules(Protocol):
