@@ -24,6 +24,8 @@ from machboost.detokenizers import new_detokenizer
 
 
 GEMMA_TYPES = frozenset({"gemma3", "gemma3n", "gemma4"})
+# What allows Gemma 4 to think in the prompt, and what starts and ends it in the reply.
+GEMMA_THINKING = ("<|think|>", "<|channel>", "<channel|>")
 
 
 @dataclass(frozen=True)
@@ -101,7 +103,15 @@ def stream_text_rows(
         start = tokenizer.encode(thinking_start_token, add_special_tokens=False)[-1]
         end = tokenizer.encode(thinking_end_token, add_special_tokens=False)[-1]
         if start in prompt_ids:
-            budget = ThinkingBudget(limit=thinking_budget, end_token=end)
+            budget = ThinkingBudget(
+                limit=thinking_budget,
+                end_token=end,
+                start_token=(
+                    tokenizer.encode(GEMMA_THINKING[1], add_special_tokens=False)[0]
+                    if thinking_start_token == GEMMA_THINKING[0]
+                    else None
+                ),
+            )
     stops = tuple(sorted(int(token) for token in tokenizer.stopping_criteria.eos_token_ids))
     request = BatchRequest(
         prompt=prompt_ids,
