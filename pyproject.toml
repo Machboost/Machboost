@@ -47,10 +47,13 @@ mlx = [
   # mlx-vlm needs it. Pip 25.1 cannot install 0.6.9 and later: it takes the name of
   # their "v2a" extra for a version number.
   "mlx-audio>=0.4.4,<0.6.9",
+  # Keeps replies within a JSON schema. mlx-vlm installs it as well.
+  "llguidance>=1.7,<2",
 ]
 vision = [
   "mlx-vlm>=0.6.13,<0.7",
   "mlx-audio>=0.4.4,<0.6.9",
+  "llguidance>=1.7,<2",
   "Pillow",
 ]
 dflash = [
@@ -71,6 +74,7 @@ all = [
   "mlx-lm>=0.31.3,<0.32",
   "mlx-vlm>=0.6.13,<0.7",
   "mlx-audio>=0.4.4,<0.6.9",
+  "llguidance>=1.7,<2",
   "dflash-mlx>=0.1.8",
   "Pillow",
   "pypdfium2>=5.16,<6",
