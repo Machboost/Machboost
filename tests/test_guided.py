@@ -5,9 +5,10 @@ from __future__ import annotations
 import importlib.util
 import json
 import unittest
+from unittest import mock
 
-from machboost.guided import OUTPUT_FORMAT, OutputFormat, ReplyGuide, closed_objects, guide_for
-from machboost.server import structured_answer, text_generation_options
+from machboost.guided import OUTPUT_FORMAT, OutputFormat, ReplyGuide, can_follow, closed_objects, guide_for
+from machboost.server import format_instruction_for, structured_answer, text_generation_options
 
 HAS_RULES = importlib.util.find_spec("llguidance") and importlib.util.find_spec("transformers")
 TEXTS = {1: "<think>", 2: "hm", 3: "</think>", 4: "{", 5: "}", 6: "<|message|>", 7: "to=", 8: "user"}
@@ -112,6 +113,18 @@ class FormatTests(unittest.TestCase):
         self.assertNotIn(OUTPUT_FORMAT, text_generation_options({**options, "_tools": [{}]}))
         self.assertNotIn(OUTPUT_FORMAT, text_generation_options({"temperature": 0}))
 
+    def test_the_prompt_is_left_alone_when_the_format_is_enforced(self) -> None:
+        options = {"_format": {"type": "object"}}
+        with mock.patch("machboost.server.can_follow", return_value=True):
+            self.assertEqual(format_instruction_for("mlx", options), "")
+            self.assertEqual(format_instruction_for("mlx-vlm", options), "")
+            self.assertIn("JSON Schema", format_instruction_for("hf", options))
+            # A turn with tools is free to call one, so nothing enforces the format.
+            self.assertIn("JSON Schema", format_instruction_for("mlx", {**options, "_tools": [{}]}))
+            self.assertEqual(format_instruction_for("mlx", {}), "")
+        with mock.patch("machboost.server.can_follow", return_value=False):
+            self.assertIn("JSON Schema", format_instruction_for("mlx", options))
+
     def test_a_reply_that_was_cut_off_is_returned_as_it_is(self) -> None:
         cut = type("Stats", (), {"done_reason": "length"})()
         self.assertEqual(structured_answer('{"a": [1', {"_format": "json"}, cut), '{"a": [1')
@@ -168,6 +181,8 @@ class LLGuidanceTests(unittest.TestCase):
 
     def test_a_schema_that_cannot_be_followed_is_checked_afterwards(self) -> None:
         options = {OUTPUT_FORMAT: OutputFormat({"type": "nonsense"})}
+        self.assertFalse(can_follow(options[OUTPUT_FORMAT]))
+        self.assertTrue(can_follow(OutputFormat("json")))
         with self.assertLogs("machboost.guided", "WARNING"):
             self.assertIsNone(guide_for(self.tokenizer, options, [1], (self.end,)))
         self.assertIsNone(guide_for(self.tokenizer, {"temperature": 0}, [1], (self.end,)))
