@@ -87,6 +87,8 @@ class ThinkingStreamSplitter:
         "<|start|>assistant<|message|>",
         "assistant to=user<|message|>",
         "to=user<|message|>",
+        # Gemma sometimes closes a thought that it never opened.
+        "<channel|>",
         "<|START_TEXT|>",
         "<|END_TEXT|>",
         "<|eot|>",
