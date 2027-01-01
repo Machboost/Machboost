@@ -71,6 +71,7 @@ from .models import (
 )
 from .pool import STATUS_PATH, ConnectionHostSource, PoolGateway
 from .protocols import note_repeated_tool_calls
+from .quiet_exit import exit_quietly_on_crash
 from .routing import HostTarget, MachBoostHostPool
 from .repetition import RepetitionGuard
 from .relay import start_claude_gateway_relay, stop_claude_gateway_relay
@@ -2960,6 +2961,9 @@ def run_serve(args: argparse.Namespace, *, output_stream=None, error_stream=None
             team_store.close()
         print(f"machboost serve error: {exc}", file=error_stream)
         return 2
+    # Everything is closed. Libraries such as PyTorch may still crash while Python ends, which
+    # macOS would report as if the server had.
+    exit_quietly_on_crash()
     return 0
 
 
