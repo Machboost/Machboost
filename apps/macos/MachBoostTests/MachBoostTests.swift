@@ -77,14 +77,14 @@ final class MachBoostTests: XCTestCase {
         let options = ReasoningOptions(supportsReasoning: true, requiresReasoning: false)
         XCTAssertTrue(options.isAvailable)
         XCTAssertEqual(options.levels, [.off, .low, .medium, .high])
-        XCTAssertEqual(options.defaultLevel, .low)
-        XCTAssertEqual(options.selection("auto"), .low)
+        XCTAssertEqual(options.defaultLevel, .off)
+        XCTAssertEqual(options.selection("auto"), .off)
         XCTAssertNil(options.strength("off"))
         for level in options.levels {
             XCTAssertEqual(options.selection(level.rawValue), level)
         }
-        XCTAssertEqual(options.selection("xhigh"), .low)
-        XCTAssertEqual(options.strength("xhigh"), "low")
+        XCTAssertEqual(options.selection("xhigh"), .off)
+        XCTAssertNil(options.strength("xhigh"))
     }
 
     func testRequiredReasoningNormalizesOffAndInvalidPreferencesToLow() {
@@ -97,11 +97,11 @@ final class MachBoostTests: XCTestCase {
         XCTAssertEqual(options.strength("high"), "high")
     }
 
-    func testInvalidOptionalReasoningPreferenceDefaultsToLow() {
+    func testWithoutAValidChoiceAModelAnswersWithoutThinking() {
         let options = ReasoningOptions(supportsReasoning: true, requiresReasoning: false)
-        XCTAssertEqual(options.selection(""), .low)
-        XCTAssertEqual(options.selection("unsupported"), .low)
-        XCTAssertEqual(options.strength("unsupported"), "low")
+        XCTAssertEqual(options.selection(""), .off)
+        XCTAssertEqual(options.selection("unsupported"), .off)
+        XCTAssertNil(options.strength("unsupported"))
     }
 
     #if !SWIFT_PACKAGE
@@ -328,9 +328,51 @@ final class MachBoostTests: XCTestCase {
         XCTAssertEqual(decoded[2].activities.first?.call.function.name, "read_file")
     }
 
+    private func host(_ speed: ServerMetrics.Operations.Speed?, latency: Double = 9) -> ServerMetrics {
+        ServerMetrics(
+            schema: "machboost.metrics.v1",
+            operations: .init(
+                activeCount: 0,
+                totals: .init(started: 0, completed: 0, cancelled: 0, failed: 0, generatedTokens: 0),
+                latencySeconds: .init(p50: latency, p95: latency), generationTokensPerSecond: 0,
+                byModel: speed.map { ["org/coder": $0] } ?? [:]
+            ),
+            models: [], scheduler: .init(activeRequests: 0, queuedRequests: 0, rejectedRequests: 0),
+            process: .init(peakResidentMemoryBytes: 0)
+        )
+    }
+
+    /// The same cases as `tests/test_routing.py`, because both routers have to agree.
+    func testHostsAreComparedByHowFastTheyWriteAndRead() {
+        let names: Set = ["coder", "org/coder"]
+        // Its other work took long, which says nothing about this model.
+        let fast = host(.init(tokensPerSecond: 60, promptTokensPerSecond: 200), latency: 300)
+        let reader = host(.init(tokensPerSecond: 40, promptTokensPerSecond: 2_000))
+        func score(_ metrics: ServerMetrics, _ characters: Int) -> Double {
+            HostRoutingPolicy.score(
+                metrics: metrics, modelLoaded: true, names: names,
+                promptSeconds: HostRoutingPolicy.promptSeconds(metrics, names: names, characters: characters)
+            )
+        }
+        XCTAssertLessThan(score(fast, 100), score(reader, 100))
+        XCTAssertGreaterThan(score(fast, 40_000), score(reader, 40_000))
+        XCTAssertNil(HostRoutingPolicy.serviceSeconds(host(nil), names: names), "Nothing known is not zero")
+        XCTAssertEqual(HostRoutingPolicy.typicalServiceSeconds([4, 2]), 3)
+        XCTAssertEqual(HostRoutingPolicy.typicalServiceSeconds([]), 0.75)
+    }
+
+    func testOnlineModelsAreNamedAsTheServerReadsThem() throws {
+        let model = OnlineModel(providerID: "p1", providerName: "Router", model: "maker/large:free")
+        XCTAssertEqual(model.id, "online:p1:maker/large:free")
+        let read = try XCTUnwrap(OnlineModel(model.id))
+        XCTAssertEqual([read.providerID, read.model], ["p1", "maker/large:free"])
+        XCTAssertNil(OnlineModel("qwen3:4b"))
+        XCTAssertTrue(model.matches("LARGE") && model.matches("router") && !model.matches("small"))
+    }
+
     func testHostRoutingPrefersResidentModelUntilQueuePressureRequiresSpillover() {
         let availableResident = serverMetrics(active: 1, queued: 2, p50: 0.2)
-        let saturatedResident = serverMetrics(active: 1, queued: 20, p50: 0.2)
+        let saturatedResident = serverMetrics(active: 1, queued: 60, p50: 0.2)
         let idleColdHost = serverMetrics(active: 0, queued: 0, p50: 0.1)
 
         XCTAssertLessThan(
@@ -345,7 +387,7 @@ final class MachBoostTests: XCTestCase {
             HostRoutingPolicy.score(
                 metrics: availableResident,
                 modelLoaded: true,
-                reservedRequests: 8
+                reservedRequests: 60
             ),
             HostRoutingPolicy.score(metrics: idleColdHost, modelLoaded: false)
         )
