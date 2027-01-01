@@ -524,6 +524,18 @@ class MLXVLMAcceleratorTests(unittest.TestCase):
         )
         self.assertEqual(self.stream.calls[0]["kwargs"]["thinking_end_token"], "<|eom|>")
 
+    def test_gemma_is_bounded_by_its_own_markers(self):
+        self.accelerator.model.config = {"model_type": "gemma4"}
+        self.accelerator.generate_chat(
+            [{"role": "user", "content": "Say hello."}],
+            max_tokens=128, enable_thinking=True, reasoning_strength="low",
+        )
+        options = self.stream.calls[0]["kwargs"]
+        self.assertEqual(
+            [options[f"thinking_{name}"] for name in ("budget", "start_token", "end_token")],
+            [256, "<|think|>", "<channel|>"],
+        )
+
     def test_muse_defaults_to_bounded_low_reasoning(self):
         self.accelerator.model.config = {"model_type": "muse_glimmer"}
         self.accelerator.generate_chat(
