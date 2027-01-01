@@ -73,6 +73,20 @@ final class MachBoostTests: XCTestCase {
         }
     }
 
+    func testTerminalAgentsGetACommandThatIsSafeToPaste() throws {
+        let agent = try XCTUnwrap(TerminalAgent.all.first { $0.id == "claude" })
+        let usual = try XCTUnwrap(URL(string: "http://127.0.0.1:11435"))
+        let other = try XCTUnwrap(URL(string: "http://127.0.0.1:12000"))
+        XCTAssertEqual(agent.command(device: nil, endpoint: usual), "machboost launch claude")
+        XCTAssertEqual(
+            agent.command(device: nil, endpoint: other), "machboost launch claude --endpoint http://127.0.0.1:12000"
+        )
+        XCTAssertEqual(
+            agent.command(device: "Ana's Mac; rm x\n", endpoint: usual),
+            "machboost launch claude --connection 'Ana'\\''s Mac; rm x'"
+        )
+    }
+
     func testOptionalReasoningOffersOffAndPreservesSupportedEfforts() {
         let options = ReasoningOptions(supportsReasoning: true, requiresReasoning: false)
         XCTAssertTrue(options.isAvailable)
