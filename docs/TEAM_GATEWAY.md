@@ -136,13 +136,13 @@ For a remote HTTP host, the ChatGPT launcher creates a loopback bridge and
 injects the saved team credential upstream. ChatGPT receives a localhost base
 URL and does not store the team key in its model catalog.
 
-Claude Code can use the Anthropic Messages route as a compatibility preview:
+Claude Code, OpenCode, and Copilot CLI start on a model of a saved host with one
+command. Their own settings are not changed:
 
 ```sh
-export ANTHROPIC_BASE_URL="http://TEAM-MAC:11435"
-export ANTHROPIC_AUTH_TOKEN="mbk_employee_key"
-export ANTHROPIC_MODEL="muse-glimmer:30b"
-claude
+machboost launch claude --connection studio --model muse-glimmer:30b
+machboost launch opencode --connection studio
+machboost launch copilot --connection studio
 ```
 
 Claude Desktop has a separate third-party inference gateway. It is not
