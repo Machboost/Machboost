@@ -155,8 +155,17 @@ enum HostPoolSettings {
     static let cooldown: TimeInterval = 10
     static let maximumCooldown: TimeInterval = 60
     static let busyCooldown: TimeInterval = 1
+    static let deniedFor: TimeInterval = 60
     /// How much each request sharing a batch slows the others.
     static let batchSlowdown = 0.12
+    // The same assumptions as `pool_settings.py`, so that both routers choose alike.
+    static let typicalAnswerTokens = 256.0
+    static let assumedServiceSeconds = 0.75
+    static let assumedReadingRate = 1_000.0
+    static let charactersPerToken = 4.0
+    static let coldLoadSeconds = 8.0
+    /// What a conversation is worth to the host that already has it, beyond reading it again.
+    static let affinityMargin = 0.25
 }
 
 /// Who is responsible for a request that failed.
@@ -178,13 +187,7 @@ enum HostRoutingPolicy {
         loaded: [ModelInstance],
         catalog: [CatalogModel]
     ) -> ModelInstance? {
-        var names: Set = [model]
-        for entry in catalog where entry.name == model || entry.repository == model {
-            names.insert(entry.name)
-            if let repository = entry.repository {
-                names.insert(repository)
-            }
-        }
+        let names = names(of: model, catalog: catalog)
         return loaded.first { names.contains($0.model) }
     }
 
@@ -204,19 +207,58 @@ enum HostRoutingPolicy {
         replicas: Int = 1,
         capacity: Int? = nil,
         activeRequests: Int? = nil,
-        queuedRequests: Int? = nil
+        queuedRequests: Int? = nil,
+        names: Set<String> = [],
+        typicalServiceSeconds: Double = HostPoolSettings.assumedServiceSeconds,
+        promptSeconds: Double = 0
     ) -> Double {
         let active = max(0, activeRequests ?? metrics?.scheduler.activeRequests ?? 0)
         let queued = max(0, queuedRequests ?? metrics?.scheduler.queuedRequests ?? 0)
         let slots = max(1, capacity ?? replicas)
-        let service = max(0.05, metrics?.operations.latencySeconds.p50 ?? 0.75)
+        let service = max(0.05, serviceSeconds(metrics, names: names) ?? typicalServiceSeconds)
         let demand = active + queued + max(0, reservedRequests)
         let sharing = min(demand, slots - 1)
         let perRequest = service * (1 + HostPoolSettings.batchSlowdown * Double(sharing))
         let waiting = max(0, demand - slots + 1)
         let queueDelay = Double(waiting) * perRequest / Double(slots)
-        let coldLoadPenalty = modelLoaded ? 0 : max(2, service * 4)
-        return max(0, roundTripSeconds) + perRequest + queueDelay + coldLoadPenalty
+        let coldLoadPenalty = modelLoaded ? 0 : HostPoolSettings.coldLoadSeconds
+        return max(0, roundTripSeconds) + promptSeconds + perRequest + queueDelay + coldLoadPenalty
+    }
+
+    /// Every name one host uses for a model.
+    static func names(of model: String, catalog: [CatalogModel]) -> Set<String> {
+        catalog.filter { $0.name == model || $0.repository == model }
+            .reduce(into: [model]) { names, entry in
+                names.insert(entry.name)
+                if let repository = entry.repository { names.insert(repository) }
+            }
+    }
+
+    private static func speed(_ metrics: ServerMetrics?, names: Set<String>) -> ServerMetrics.Operations.Speed? {
+        metrics?.operations.byModel?.first { names.contains($0.key) && $0.value.tokensPerSecond > 0 }?.value
+    }
+
+    /// Seconds to write a typical answer, or nil while nothing is known about this model there.
+    static func serviceSeconds(_ metrics: ServerMetrics?, names: Set<String>) -> Double? {
+        guard let operations = metrics?.operations else { return nil }
+        if operations.byModel != nil {
+            return speed(metrics, names: names).map { HostPoolSettings.typicalAnswerTokens / $0.tokensPerSecond }
+        }
+        let latency = operations.latencySeconds.p50
+        return latency > 0 ? latency : nil
+    }
+
+    static func promptSeconds(_ metrics: ServerMetrics?, names: Set<String>, characters: Int) -> Double {
+        let rate = speed(metrics, names: names)?.promptTokensPerSecond ?? HostPoolSettings.assumedReadingRate
+        return Double(characters) / HostPoolSettings.charactersPerToken / max(1, rate)
+    }
+
+    /// A host without history is assumed typical, not fast.
+    static func typicalServiceSeconds(_ known: [Double]) -> Double {
+        let sorted = known.sorted()
+        guard !sorted.isEmpty else { return HostPoolSettings.assumedServiceSeconds }
+        let middle = sorted.count / 2
+        return sorted.count.isMultiple(of: 2) ? (sorted[middle - 1] + sorted[middle]) / 2 : sorted[middle]
     }
 
     static func canFailOver(error: Error, emittedOutput: Bool) -> Bool {
