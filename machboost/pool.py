@@ -12,9 +12,10 @@ from abc import ABC, abstractmethod
 from collections import Counter
 from dataclasses import dataclass, field
 import json
+from pathlib import Path
 import threading
 import time
-from typing import Any, Callable, Iterable, Optional, Sequence
+from typing import Any, Callable, Iterable, Iterator, Optional, Sequence
 from urllib.parse import quote
 import uuid
 
@@ -40,9 +41,13 @@ from .scheduler import RequestAdmissionError
 from .server import RequestCancelled, ollama_model_rows
 from .streams import StreamGuard, stream_protocol
 from .team import TeamAccessError
-from .upstream import CLIENT_GONE, UpstreamAborted, UpstreamError, UpstreamExchange
+from .upstream import CLIENT_GONE, UpstreamAborted, UpstreamError, UpstreamExchange, client_state
 
 
+# Options that make a host load a model other than the one the request is for.
+MODEL_OPTIONS = ("draft_model",)
+# A longer text is content, not the name of a file.
+MAX_PATH_CHARS = 1_024
 FORWARDED_HEADER = "X-MachBoost-Forwarded"
 HOST_HEADER = "X-MachBoost-Host"
 LOCAL_HOST_ID = "local"
@@ -59,6 +64,8 @@ class InferenceRoute:
     handler: str
     request_prefix: str
     applies_skills: bool = True
+    # Where the instructions saved on this Mac go when a peer runs the request.
+    instructions: str = "messages"
 
 
 ROUTES = {
@@ -66,17 +73,57 @@ ROUTES = {
     "/api/generate": InferenceRoute("handle_ollama_generate", "generate", False),
     "/v1/chat/completions": InferenceRoute("handle_openai_chat", "chatcmpl"),
     "/v1/completions": InferenceRoute("handle_openai_completion", "cmpl", False),
-    "/v1/responses": InferenceRoute("handle_openai_response", "resp"),
-    "/v1/messages": InferenceRoute("handle_anthropic_message", "msg"),
+    "/v1/responses": InferenceRoute("handle_openai_response", "resp", instructions="instructions"),
+    "/v1/messages": InferenceRoute("handle_anthropic_message", "msg", instructions="system"),
 }
+
+
+def _option(payload: dict[str, Any], *names: str) -> Iterator[Any]:
+    """The values a request gives for an option, in any of the places that allow it."""
+    extension = payload.get("machboost")
+    extension = extension if isinstance(extension, dict) else {}
+    for place in (payload, payload.get("options"), extension, extension.get("options")):
+        if isinstance(place, dict):
+            yield from (place[name] for name in names if place.get(name))
+
+
+def names_local_files(payload: dict[str, Any]) -> bool:
+    """Whether a request names a file on this Mac, which a peer could not open."""
+    return any(_is_file(value) for value in _option(payload, *PATH_OPTIONS)) or any(
+        _is_file(value)
+        for name in ("images", "messages", "input", "prompt")
+        for value in _images(payload.get(name), named=name == "images")
+    )
+
+
+def _is_file(value: Any) -> bool:
+    if isinstance(value, (list, tuple)):
+        return any(map(_is_file, value))
+    if not isinstance(value, str) or len(value) > MAX_PATH_CHARS:
+        return False
+    try:
+        return Path(value.removeprefix("file://")).expanduser().exists()
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def _images(value: Any, *, named: bool = False) -> Iterator[Any]:
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            yield from _images(item, named=named)
+    elif isinstance(value, dict):
+        kind = str(value.get("type") or "")
+        for name in ("images", "image_url", "image", "url", "path", "data"):
+            if name == "images" or named or kind in IMAGE_PART_TYPES:
+                yield from _images(value.get(name), named=True)
+        yield from _images(value.get("content"))
+    elif named and value:
+        yield value
 
 
 def names_server_inputs(payload: dict[str, Any]) -> bool:
     """Whether a request carries context or images that could name a file or URL."""
-    extension = payload.get("machboost")
-    extension = extension if isinstance(extension, dict) else {}
-    places = (payload, payload.get("options"), extension, extension.get("options"))
-    if any(place.get(name) for place in places if isinstance(place, dict) for name in PATH_OPTIONS):
+    if any(_option(payload, *PATH_OPTIONS)):
         return True
     return bool(payload.get("images")) or any(
         _has_image(payload.get(name)) for name in ("messages", "input", "prompt")
@@ -257,6 +304,8 @@ class _InFlight:
     principal_id: str
     model: str
     cancelled: bool = False
+    # The client closed its connection while it waited for a host.
+    left: bool = False
     target: Optional[HostTarget] = None
     exchange: Optional[UpstreamExchange] = None
 
@@ -399,15 +448,16 @@ class PoolGateway:
         # private URLs. This Mac's checks must decide what a team key can name.
         if handler.principal.kind != "admin" and names_server_inputs(payload):
             return "restricted_input"
+        # For the same reason, only this Mac knows that the key may not fetch models.
+        if any(_option(payload, *MODEL_OPTIONS)) and not handler.principal.permits("models:write"):
+            return "restricted_input"
+        if names_local_files(payload):
+            return "local_file"
         model = str(payload.get("model") or "").strip()
         if not model or not (payload.get("messages") or payload.get("prompt") or payload.get("input")):
             return "no_prompt"  # Ollama uses these to load and unload models.
         if handler.models.resolve(model)[1] is not None:
             return "model_alias"
-        if route.applies_skills and extension.get("skills") not in (False, "off"):
-            requested = extension.get("skills")
-            if requested not in (None, "enabled") or handler.extensions.skill_prompt(None):
-                return "skills"
         return None
 
     def _serve(
@@ -419,8 +469,12 @@ class PoolGateway:
                 str(payload["model"]), handler.claude_gateway_model_names
             )
         request = _route_request(payload)
+        instructions = (
+            _instructions(handler.extensions, payload) if route.applies_skills else None
+        )
         lease = self.router.select(request)
-        if lease is None:
+        full = lease is None and self.router.wait_for_room(request, 0.0)
+        if lease is None and not full:
             if known := self._known_offline(request):
                 handler.send_error_json(
                     503,
@@ -432,20 +486,27 @@ class PoolGateway:
         try:
             entry = self._register(handler, route, payload)
         except Exception:
-            self.router.release(lease)
+            if lease is not None:
+                self.router.release(lease)
             raise
         attempted: list[str] = []
         suspects: list[HostLease] = []
         failure: Optional[_Attempt] = None
+        give_up_at = time.monotonic() + self.settings.busy_wait
         try:
-            while lease is not None:
+            while lease is not None or (
+                lease := self._wait_for_host(handler, request, entry, attempted, give_up_at)
+            ):
                 attempted.append(lease.target.id)
                 entry.target = lease.target
                 try:
                     if lease.target.id == LOCAL_HOST_ID:
                         attempt = self._run_local(handler, route, path, payload)
                     else:
-                        attempt = self._run_remote(handler, path, payload, lease, entry)
+                        attempt = self._run_remote(
+                            handler, path, _with_instructions(payload, route, instructions),
+                            lease, entry,
+                        )
                 finally:
                     self.router.release(lease)
                 self.router.report(lease, attempt.outcome)
@@ -461,16 +522,46 @@ class PoolGateway:
                     failure = attempt
                 if not attempt.outcome.retry_elsewhere or entry.cancelled:
                     break
+                if attempt.outcome is Outcome.BUSY:
+                    attempted.remove(lease.target.id)  # It may have room in a moment.
                 lease = self.router.select(request, exclude=attempted)
-                if lease is not None:
+                if lease is not None and attempt.outcome is not Outcome.BUSY:
                     self._count("failovers")
-            assert failure is not None and failure.replay is not None
+            if entry.left:
+                return True
+            if entry.cancelled and (failure is None or failure.outcome is Outcome.BUSY):
+                failure = _refusal(handler, 409, "request cancelled", "request_cancelled")
+            if failure is None:
+                failure = _refusal(handler, 429, "every host is full", "queue_timeout")
+            assert failure.replay is not None
             self._count("failed")
             failure.replay()
             return True
         finally:
             with self._lock:
                 self._in_flight.pop(entry.request_id, None)
+
+    def _wait_for_host(
+        self,
+        handler: Any,
+        request: RouteRequest,
+        entry: _InFlight,
+        attempted: Sequence[str],
+        give_up_at: float,
+    ) -> Optional[HostLease]:
+        """Hold a request while every host is full, and hand it to the first with room."""
+        entry.target = entry.exchange = None
+        while not entry.cancelled and (remaining := give_up_at - time.monotonic()) > 0:
+            pause = min(remaining, self.settings.watch_interval)
+            if not self.router.wait_for_room(request, pause, exclude=attempted):
+                return self.router.select(request, exclude=attempted)
+            if client_state(handler.connection, 0.0) is False:
+                self._count("client_left")
+                entry.left = True
+                return None
+            if lease := self.router.select(request, exclude=attempted):
+                return lease
+        return None
 
     def _register(
         self, handler: Any, route: InferenceRoute, payload: dict[str, Any]
@@ -736,9 +827,10 @@ class PoolGateway:
             return False
         entry.cancelled = True
         target, exchange = entry.target, entry.exchange
-        if target is None or target.id == LOCAL_HOST_ID:
+        if target is not None and target.id == LOCAL_HOST_ID:
             return False
-        if not self._send_cancel(target, request_id) and exchange is not None:
+        # Without a target it still waits for a host, and stops as soon as it looks up.
+        if target is not None and not self._send_cancel(target, request_id) and exchange is not None:
             exchange.abort(CANCELLED)
         handler.send_json(
             {"status": "cancelling", "request_id": request_id, "cancelled": True}, status=202
@@ -887,6 +979,39 @@ def _forwarded_payload(payload: dict[str, Any]) -> dict[str, Any]:
     extension = dict(extension) if isinstance(extension, dict) else {}
     extension["skills"] = "off"
     return {**payload, "machboost": extension}
+
+
+def _refusal(handler: Any, status: int, message: str, code: str) -> _Attempt:
+    return _Attempt(
+        Outcome.BUSY, replay=lambda: handler.send_error_json(status, message, code=code)
+    )
+
+
+def _instructions(extensions: Any, payload: dict[str, Any]) -> Optional[str]:
+    """The instructions saved on this Mac that a request asks for, if any."""
+    extension = payload.get("machboost")
+    requested = extension.get("skills") if isinstance(extension, dict) else None
+    if requested in (False, "off"):
+        return None
+    if requested in (None, "enabled"):
+        return extensions.skill_prompt(None)
+    return extensions.skill_prompt(
+        [requested] if isinstance(requested, str) else [str(item) for item in requested]
+    )
+
+
+def _with_instructions(
+    payload: dict[str, Any], route: InferenceRoute, instructions: Optional[str]
+) -> dict[str, Any]:
+    """Put them first, where this Mac would have put them."""
+    if not instructions:
+        return payload
+    given = payload.get(route.instructions)
+    if route.instructions == "messages":
+        return {**payload, "messages": [{"role": "system", "content": instructions}, *(given or ())]}
+    if isinstance(given, list):
+        return {**payload, route.instructions: [{"type": "text", "text": instructions}, *given]}
+    return {**payload, route.instructions: f"{instructions}\n\n{given}" if given else instructions}
 
 
 def _classify_local(error: Exception) -> Outcome:
