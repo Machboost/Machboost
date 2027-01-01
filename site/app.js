@@ -437,6 +437,61 @@ function initializeMach() {
   whenSeen(stage, () => open(scenes[0].dataset.scene), 0.35);
 }
 
+// Coding agents
+
+const AGENTS = {
+  claude: { name: "Claude Code", steps: ["Read stock.txt", "Wrote answer.txt"] },
+  opencode: { name: "OpenCode", steps: ["Found stock.txt", "Read stock.txt", "Wrote answer.txt"] },
+  copilot: { name: "Copilot CLI", steps: ["Read stock.txt", "Wrote answer.txt", "Checked answer.txt"] },
+};
+
+async function playAgent(show, lines, { name, steps }, command) {
+  const { starting, job, result } = lines;
+  const texts = { starting: `Starting ${name} with Gemma 4 26B.`, job: job.dataset.text, result: result.dataset.text };
+  [starting, job, lines.steps, result].forEach((line) => (line.textContent = ""));
+  await show.type(lines.command, command);
+  await show.wait(200);
+  starting.textContent = texts.starting;
+  await show.wait(450);
+  await show.stream(job, texts.job, TERMINAL_SPEED / 2);
+  for (const [index, step] of steps.entries()) {
+    await show.wait(420);
+    lines.steps.textContent += `${index ? "\n" : ""}  ${step}`;
+  }
+  await show.wait(420);
+  await show.stream(result, texts.result, MACH_SPEED);
+}
+
+function initializeAgents() {
+  const stage = find("#agents");
+  const buttons = findAll("[data-agent]", stage);
+  const screen = find("pre", stage);
+  const lines = Object.fromEntries(
+    ["command", "starting", "job", "steps", "result"].map((name) => [name, find(`[data-${name}]`, screen)]),
+  );
+  [lines.job, lines.result].forEach((line) => (line.dataset.text = line.textContent));
+  // Room for the longest job, so that the page below stays where it is.
+  screen.style.minHeight = `calc(${screen.offsetHeight}px + 1lh)`;
+  let show = new Show();
+
+  const open = async (id) => {
+    show.stopped = true;
+    show = new Show();
+    const agent = AGENTS[id];
+    const command = `machboost launch ${id}`;
+    buttons.forEach((button) => button.setAttribute("aria-pressed", String(button.dataset.agent === id)));
+    screen.setAttribute("aria-label", `${agent.name} doing a small job, started with ${command}`);
+    if (!reducedMotion.matches) return playAgent(show, lines, agent, command).catch(stoppedQuietly);
+    lines.command.textContent = command;
+    lines.starting.textContent = `Starting ${agent.name} with Gemma 4 26B.`;
+    lines.steps.textContent = agent.steps.map((step) => `  ${step}`).join("\n");
+  };
+
+  buttons[0].parentElement.hidden = false;
+  buttons.forEach((button) => button.addEventListener("click", () => open(button.dataset.agent)));
+  if (!reducedMotion.matches) whenSeen(screen, () => open("claude"));
+}
+
 // Sixteen people at once
 
 const REPLIES = [
@@ -570,6 +625,7 @@ initializeCounts();
 initializeCrowd();
 initializeSwap();
 initializeApproval();
+initializeAgents();
 if (!reducedMotion.matches) {
   playTerminal();
   initializeMach();
