@@ -48,6 +48,8 @@ class Batch:
     def __init__(self, rows=()):
         self.uids = [uid for uid, _ in rows]
         self.tokens = [[0] * length for _, length in rows]
+        # As mlx-lm notes them once a prompt without any joins others.
+        self.logits_processors = [None] * len(self.uids)
         self.prompt_cache = [Layer(self)]
         self.read = []
 
@@ -341,6 +343,7 @@ class PromptLanesTests(unittest.TestCase):
         for row in ((2, 5_000), (3, 100), (4, 100)):
             reading.extend(prompts(row))
         started = reading.split([0, 1, 3]).generate([[10], [20], [40]])
+        self.assertTrue(all(row == [] for batch in started.batches for row in batch.logits_processors))
         self.assertEqual(started.uids, [1, 2, 4])
         self.assertEqual(
             [(batch.uids, batch.last_tokens) for batch in started.batches],
