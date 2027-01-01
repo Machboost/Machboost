@@ -8,6 +8,8 @@ import MachBoostDaemonClient
 /// It performs an element's own action rather than moving the person's pointer. Calls
 /// into another app can take a while, so they run away from the main thread.
 actor AccessibilityMacDriver: MacDriver {
+    func launch(_ appID: String) async throws { try await MacAppCatalog.launch(appID) }
+
     private struct Snapshot {
         let window: AXUIElement
         let elements: [Int: AXUIElement]
