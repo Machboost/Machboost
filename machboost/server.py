@@ -115,6 +115,7 @@ from .access import (
     visible_metrics,
     visible_models,
 )
+from .guided import OUTPUT_FORMAT, OutputFormat
 from .http_limits import (
     ConnectionLimiter,
     DisconnectWatcher,
@@ -1256,7 +1257,7 @@ class RuntimeManager:
                 )
             if options.get("_format") is not None:
                 finish_emit()
-                text = structured_answer(text, options)
+                text = structured_answer(text, options, stats)
             check_cancelled(cancel_event)
             with entry.lock:
                 entry.requests += 1
@@ -1479,7 +1480,7 @@ class RuntimeManager:
                 )
             if options.get("_format") is not None:
                 finish_emit()
-                text = structured_answer(text, options)
+                text = structured_answer(text, options, stats)
             check_cancelled(cancel_event)
             with entry.lock:
                 entry.requests += 1
@@ -2335,8 +2336,9 @@ class MachBoostHTTPServer(LocalHTTPServer):
         if self.require_auth and not self.api_token:
             raise ValueError("secured serving requires MACHBOOST_API_TOKEN")
         self.connections = ConnectionLimiter(usable_connections(self.limits.max_connections))
-        super().__init__(server_address, MachBoostRequestHandler)
+        # Closed by server_close, which also runs when the address turns out to be taken.
         self.disconnects = disconnects or PollingDisconnectWatcher(self.limits)
+        super().__init__(server_address, MachBoostRequestHandler)
         self.audio_decoder = audio_decoder or SystemAudioDecoder()
         self.voice = voice or SystemVoice()
         self.pool = pool
@@ -6672,8 +6674,10 @@ def structured_emit(
     return forward, lambda: forward("", final=True)
 
 
-def structured_answer(text: str, options: dict[str, Any]) -> str:
+def structured_answer(text: str, options: dict[str, Any], stats: Any = None) -> str:
     """Validate a JSON answer. A turn that calls a tool has no answer to check."""
+    if getattr(stats, "done_reason", None) == "length":
+        return text  # The reply says that it was cut off, and where is worth seeing.
     if options.get("_tools") and extract_tool_calls(text, options["_tools"])[1]:
         return text
     answer = strip_json_fence(text)
@@ -6747,7 +6751,11 @@ def text_generation_options(options: dict[str, Any]) -> dict[str, Any]:
         "presence_penalty",
         "frequency_penalty",
     )
-    return {key: options[key] for key in keys if key in options}
+    result = {key: options[key] for key in keys if key in options}
+    # A turn with tools may call one of them instead of answering.
+    if options.get("_format") is not None and not options.get("_tools"):
+        result[OUTPUT_FORMAT] = OutputFormat(options["_format"], bool(options.get("_think")))
+    return result
 
 
 def ollama_mlx_generation_options(options: dict[str, Any]) -> dict[str, Any]:
