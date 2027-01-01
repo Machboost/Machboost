@@ -273,6 +273,13 @@ class ActiveOperation:
     principal_id: Optional[str] = None
 
 
+# Shorter answers and prompts say more about overhead than about the machine.
+SPEED_MIN_TOKENS = 16
+SPEED_MIN_PROMPT_TOKENS = 128
+# Recent work counts, so a Mac that was busy with something else is not slow forever.
+SPEED_SAMPLES = 32
+
+
 class OperationRegistry:
     def __init__(
         self,
@@ -321,7 +328,15 @@ class OperationRegistry:
         *,
         status: str,
         generated_tokens: int = 0,
+        generation_seconds: float = 0.0,
+        prompt_tokens: int = 0,
+        prompt_seconds: float = 0.0,
     ) -> None:
+        """Record the end of an operation.
+
+        The seconds cover only writing and only reading the prompt. Waiting in line, loading
+        a model, and a prompt served from the cache would make a fast machine look slow.
+        """
         finished_at = self.clock()
         with self._lock:
             self._active.pop(operation.request_id, None)
@@ -337,6 +352,12 @@ class OperationRegistry:
                     "status": status,
                     "duration_seconds": max(0.0, finished_at - operation.started_at),
                     "generated_tokens": max(0, int(generated_tokens)),
+                    "writing_rate": _rate(
+                        generated_tokens, generation_seconds, SPEED_MIN_TOKENS
+                    ),
+                    "reading_rate": _rate(
+                        prompt_tokens, prompt_seconds, SPEED_MIN_PROMPT_TOKENS
+                    ),
                 }
             )
 
@@ -389,11 +410,11 @@ class OperationRegistry:
             if item["status"] == "completed" and int(item["generated_tokens"]) > 0
         ]
         generation_duration = sum(float(item["duration_seconds"]) for item in generations)
-        rates_by_model: dict[str, list[float]] = {}
+        speeds: dict[str, dict[str, list[float]]] = {}
         for item in generations:
-            rates_by_model.setdefault(str(item["model"]), []).append(
-                int(item["generated_tokens"]) / max(0.001, float(item["duration_seconds"]))
-            )
+            for name in ("writing_rate", "reading_rate"):
+                if item[name]:
+                    speeds.setdefault(str(item["model"]), {}).setdefault(name, []).append(item[name])
         return {
             "active": active,
             "active_count": len(active),
@@ -408,15 +429,34 @@ class OperationRegistry:
                 if generation_duration > 0
                 else 0.0
             ),
-            # Pool routers compare hosts by the speed one request experiences.
+            # Pool routers compare hosts by these. A model without a usable sample is left
+            # out, because no number is better than a wrong one.
             "by_model": {
                 model: {
-                    "requests": len(rates),
-                    "tokens_per_second": percentile(sorted(rates), 0.50),
+                    "requests": len(rates["writing_rate"]),
+                    "tokens_per_second": _typical(rates["writing_rate"]),
+                    "prompt_tokens_per_second": _typical(rates.get("reading_rate", ())),
                 }
-                for model, rates in rates_by_model.items()
+                for model, rates in speeds.items()
+                if "writing_rate" in rates
             },
         }
+
+
+def _rate(tokens: int, seconds: float, enough: int) -> Optional[float]:
+    return tokens / seconds if tokens >= enough and seconds > 0 else None
+
+
+def _prompt_tokens_read(stats: dict[str, Any]) -> int:
+    """What had to be read, without the part that was in the cache."""
+    if stats.get("prompt_eval_tokens") is not None:
+        return int(stats["prompt_eval_tokens"])
+    cached = stats.get("prompt_cache_prefix_tokens") or 0
+    return max(0, int(stats.get("prompt_tokens") or 0) - int(cached))
+
+
+def _typical(rates: Sequence[float]) -> Optional[float]:
+    return percentile(sorted(rates[-SPEED_SAMPLES:]), 0.50) if rates else None
 
 
 def select_backend(model: str, backend: str = "auto") -> str:
@@ -736,6 +776,7 @@ class RuntimeManager:
             raise ValueError("queue_timeout cannot be NaN")
         self.max_queue = max_queue
         self.queue_timeout = queue_timeout
+        self.instance = uuid.uuid4().hex
         self._models: dict[ModelConfig, LoadedModel] = {}
         self._loading: dict[ModelConfig, PendingLoad] = {}
         self._closing = False
@@ -771,14 +812,15 @@ class RuntimeManager:
         except Exception:
             self.operations.finish(operation, status="failed")
             raise
-        generated_tokens = 0
         stats = getattr(result, "stats", None)
-        if isinstance(stats, dict):
-            generated_tokens = int(stats.get("generated_tokens") or 0)
+        stats = stats if isinstance(stats, dict) else {}
         self.operations.finish(
             operation,
             status="completed",
-            generated_tokens=generated_tokens,
+            generated_tokens=int(stats.get("generated_tokens") or 0),
+            generation_seconds=float(getattr(result, "eval_duration_s", 0.0) or 0.0),
+            prompt_tokens=_prompt_tokens_read(stats),
+            prompt_seconds=float(getattr(result, "prompt_eval_duration_s", 0.0) or 0.0),
         )
         return result
 
@@ -1791,6 +1833,8 @@ class RuntimeManager:
         schedulers = [item["scheduler"] for item in models]
         return {
             "schema": "machboost.metrics.v1",
+            # Tells routers when two saved addresses lead to one server.
+            "instance": self.instance,
             "timestamp": utc_timestamp(),
             "operations": self.operations.snapshot(),
             "models": models,
@@ -2309,6 +2353,7 @@ class MachBoostHTTPServer(LocalHTTPServer):
             teams=self.team_store,
             own_ports=[self.server_address[1]],
             images=self.images,
+            providers=self.provider_store,
         )
         self._reaper_stop = threading.Event()
         self._reaper = threading.Thread(
