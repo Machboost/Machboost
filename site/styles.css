@@ -905,6 +905,37 @@ code {
   color: var(--on-dark);
 }
 
+.agents {
+  margin-top: 72px;
+}
+
+.agents .caption-row {
+  margin-bottom: 20px;
+}
+
+.agents h3 {
+  font-size: 1.25rem;
+  text-wrap: balance;
+}
+
+.agents .scenes {
+  flex-wrap: wrap;
+}
+
+.agents .scenes button {
+  min-height: 44px;
+  background: var(--plain);
+}
+
+.agents .scenes button:not([aria-pressed="true"]):hover {
+  background: color-mix(in oklch, var(--plain), var(--text) 8%);
+}
+
+.agents .scenes [aria-pressed="true"] {
+  background: var(--window);
+  color: var(--on-dark);
+}
+
 /* The bots */
 
 .ask {
@@ -1795,11 +1826,11 @@ progress::-moz-progress-bar {
   }
 
   /* The app's window sets the height, and a longer terminal is cut there. */
-  .terminal {
+  .duo .terminal {
     position: relative;
   }
 
-  .terminal pre {
+  .duo .terminal pre {
     position: absolute;
     inset: 26px 0 0;
     overflow: hidden;
@@ -1838,7 +1869,7 @@ progress::-moz-progress-bar {
 
   /* Kept out of sight until the script plays them, or for a moment if it never comes. */
   @media (scripting: enabled) {
-    .terminal:not(.is-live) code,
+    #terminal:not(.is-live) code,
     .mach:not(.is-live) .mach-talk {
       animation: wait 0s 3s backwards;
     }
