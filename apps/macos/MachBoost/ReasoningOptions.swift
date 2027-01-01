@@ -24,7 +24,8 @@ struct ReasoningOptions {
             : []
     }
 
-    var defaultLevel: ReasoningLevel? { levels.contains(.low) ? .low : levels.first }
+    /// Thinking makes every answer wait, so it starts off wherever the model allows that.
+    var defaultLevel: ReasoningLevel? { [.off, .low].first(where: levels.contains) ?? levels.first }
     var isAvailable: Bool { !levels.isEmpty }
 
     func selection(_ storedValue: String) -> ReasoningLevel? {
