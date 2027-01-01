@@ -75,6 +75,14 @@ class VisionCacheTests(unittest.TestCase):
 
 
 class VisualAssetStoreTests(unittest.TestCase):
+    def test_raw_base64_longer_than_a_file_name_is_not_taken_for_one(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = VisualAssetStore(Path(directory))
+            # Every JPEG starts with these bytes, which read "/9j/" in base64.
+            picture = b"\xff\xd8\xff\xe0" + bytes(9_000)
+            path = store.materialize(base64.b64encode(picture).decode("ascii"))
+            self.assertEqual(Path(path).read_bytes(), picture)
+
     def test_data_url_and_raw_base64_share_content_addressed_path(self):
         encoded = base64.b64encode(PNG_A).decode("ascii")
         with tempfile.TemporaryDirectory() as directory:
