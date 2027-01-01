@@ -1479,8 +1479,26 @@ public struct ServerMetrics: Decodable, Sendable {
             }
         }
 
+        /// How fast a model writes and reads on this host, without waiting or loading.
+        public struct Speed: Decodable, Sendable {
+            public let tokensPerSecond: Double
+            public let promptTokensPerSecond: Double?
+
+            public init(tokensPerSecond: Double, promptTokensPerSecond: Double? = nil) {
+                self.tokensPerSecond = tokensPerSecond
+                self.promptTokensPerSecond = promptTokensPerSecond
+            }
+
+            enum CodingKeys: String, CodingKey {
+                case tokensPerSecond = "tokens_per_second"
+                case promptTokensPerSecond = "prompt_tokens_per_second"
+            }
+        }
+
         public let activeCount: Int
         public let totals: Totals
+        /// Nil on hosts that report one latency for all of their work.
+        public let byModel: [String: Speed]?
         public let latencySeconds: Latency
         public let generationTokensPerSecond: Double
 
@@ -1488,8 +1506,10 @@ public struct ServerMetrics: Decodable, Sendable {
             activeCount: Int,
             totals: Totals,
             latencySeconds: Latency = .init(p50: 0, p95: 0),
-            generationTokensPerSecond: Double
+            generationTokensPerSecond: Double,
+            byModel: [String: Speed]? = nil
         ) {
+            self.byModel = byModel
             self.activeCount = activeCount
             self.totals = totals
             self.latencySeconds = latencySeconds
@@ -1499,6 +1519,7 @@ public struct ServerMetrics: Decodable, Sendable {
         enum CodingKeys: String, CodingKey {
             case activeCount = "active_count"
             case totals
+            case byModel = "by_model"
             case latencySeconds = "latency_seconds"
             case generationTokensPerSecond = "generation_tokens_per_second"
         }
@@ -1535,6 +1556,8 @@ public struct ServerMetrics: Decodable, Sendable {
     }
 
     public let schema: String
+    /// The same for every address that leads to one server. Nil on older ones.
+    public let instance: String?
     public let operations: Operations
     public let models: [ModelInstance]
     public let scheduler: Scheduler
@@ -1545,8 +1568,10 @@ public struct ServerMetrics: Decodable, Sendable {
         operations: Operations,
         models: [ModelInstance],
         scheduler: Scheduler,
-        process: ProcessInfo
+        process: ProcessInfo,
+        instance: String? = nil
     ) {
+        self.instance = instance
         self.schema = schema
         self.operations = operations
         self.models = models
