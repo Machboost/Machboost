@@ -68,6 +68,8 @@ enum BotBrowserScript {
     }
     const labelOf = (node) => [...(node.labels ?? [])].map(labelText).join(" ");
 
+    const REDRAWN = "a[href], button, summary, input, select, textarea, [role], [contenteditable]";
+
     function kindOf(node) {
       const name = tag(node), role = attribute(node, "role").toLowerCase();
       if (name === "INPUT") {
@@ -304,11 +306,23 @@ enum BotBrowserScript {
 
     /// Finds what a bot saw, and makes sure it still is what the bot, or its owner, agreed to.
     function find(ref, expect) {
-      const node = state.nodes.get(ref)?.deref();
-      const stale = "This part of the page has changed since you last read it. Nothing was done.";
-      if (!node?.isConnected || location.host !== expect.site) return { problem: stale };
+      const stale = "This part of the page has changed since you last read it. Nothing was done yet. The page was read again: find it there and use its new number.";
+      if (location.host !== expect.site) return { problem: stale };
+      const isAsAgreed = (node) => {
+        const item = describe(node);
+        return item.role === expect.role && item.name === expect.name && item.sends_to === expect.sends_to;
+      };
+      let node = state.nodes.get(ref)?.deref();
+      if (!node?.isConnected || !isAsAgreed(node)) {
+        // Many sites draw a part of the page again all the time. The same thing in its new
+        // place will do, as long as there is no doubt which one it is.
+        const same = expect.name ? [...document.querySelectorAll(REDRAWN)].filter((other) => kindOf(other) && isVisible(other) && isAsAgreed(other)) : [];
+        // Two links to one address, such as in a menu and in the text, are no doubt either.
+        const isOnePlace = same.length > 0 && same.every((other) => kindOf(other) === "link" && linkTarget(other) === linkTarget(same[0]));
+        if (same.length !== 1 && !isOnePlace) return { problem: stale };
+        node = same[0];
+      }
       const item = describe(node);
-      if (item.role !== expect.role || item.name !== expect.name || item.sends_to !== expect.sends_to) return { problem: stale };
       if (item.protected) return { problem: "That is for your owner only. Nothing was done." };
       if (node.disabled || attribute(node, "aria-disabled") === "true") return { problem: `${item.role} “${item.name}” is disabled. Nothing was done.` };
       const surface = isVisible(node) ? node : [...(node.labels ?? [])].find(isVisible);
