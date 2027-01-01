@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import os
 import queue
 import subprocess
 import threading
@@ -296,7 +297,7 @@ class OllamaMLXAccelerator:
                 data = data_url[1]
             else:
                 path = Path(value).expanduser()
-                if path.is_file():
+                if os.path.isfile(path):
                     data = path.read_bytes()
                 elif value.startswith(("http://", "https://")):
                     with request.urlopen(value, timeout=120) as response:
