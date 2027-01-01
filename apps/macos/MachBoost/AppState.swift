@@ -3,6 +3,19 @@ import Foundation
 import MachBoostDaemonClient
 import Observation
 
+/// One host as a request finds it.
+private struct PoolMember {
+    let api: any MachBoostAPIProtocol
+    let profile: TeamHostProfile?
+    let hostID: UUID
+    let hostName: String
+    let metrics: ServerMetrics?
+    let catalog: [CatalogModel]
+    let instance: ModelInstance?
+    var roundTripSeconds = 0.0
+    let reportedAt: Date
+}
+
 private struct InferenceCandidate: Sendable {
     let score: Double
     let api: any MachBoostAPIProtocol
@@ -98,6 +111,10 @@ final class AppState {
     private var reservedRequests: [UUID: [String: Date]] = [:]
     private var hostFailureCounts: [UUID: Int] = [:]
     private var hostCooldownUntil: [UUID: Date] = [:]
+    /// Hosts whose key may not use a model, by model.
+    private var hostDeniedUntil: [String: [UUID: Date]] = [:]
+    /// The host that still has a conversation in memory, and when that was last so.
+    private var conversationHosts: [UUID: (host: UUID, at: Date)] = [:]
     private var lastPresenceAt: [UUID: Date] = [:]
     private(set) var lastRoutedHostID: UUID?
     private(set) var lastRouteExpectedDelay: Double?
@@ -1094,12 +1111,15 @@ final class AppState {
 
     func streamChat(
         _ request: ChatRequest,
-        preferredHostID: String? = nil
+        preferredHostID: String? = nil,
+        conversationID: UUID? = nil
     ) throws -> AsyncThrowingStream<ChatEvent, Error> {
         let candidates = try inferenceCandidates(
             for: request.model,
             preferredHostID: preferredHostID,
-            route: request.machboost?.route
+            route: request.machboost?.route,
+            promptCharacters: request.messages.reduce(0) { $0 + $1.content.count },
+            conversationID: conversationID
         )
         // Reserve now so that another request sees this one before it starts.
         beginRequestRoute(requestID: request.requestID, candidate: candidates[0])
@@ -1136,8 +1156,9 @@ final class AppState {
                             }
                         }
                         self.markRouteSuccessful(selected)
+                        if let conversationID { self.remember(conversationID, on: selected.hostID) }
                         // The same request worked here, so the earlier host was at fault.
-                        suspects.forEach { self.markRouteFailed($0, outcome: .hostFailed) }
+                        suspects.forEach { self.markRouteFailed($0, outcome: .hostFailed, model: request.model) }
                         self.recordCompletedRoute(
                             requestID: request.requestID,
                             candidate: selected
@@ -1151,7 +1172,7 @@ final class AppState {
                             return
                         }
                         let outcome = HostRoutingPolicy.outcome(of: error)
-                        self.markRouteFailed(selected, outcome: outcome)
+                        self.markRouteFailed(selected, outcome: outcome, model: request.model)
                         if outcome == .suspect {
                             suspects.append(selected)
                         }
@@ -1552,7 +1573,9 @@ final class AppState {
     private func inferenceCandidates(
         for model: String,
         preferredHostID: String? = nil,
-        route: ChatRequest.Extensions.Route? = nil
+        route: ChatRequest.Extensions.Route? = nil,
+        promptCharacters: Int = 0,
+        conversationID: UUID? = nil
     ) throws -> [InferenceCandidate] {
         // Provider IDs belong to this daemon, not to a remote host's registry.
         // API-only requests do not need locally cached model weights.
@@ -1570,74 +1593,65 @@ final class AppState {
         let now = coolingHostsAreTheOnlyChoice(for: model) ? Date.distantFuture : Date()
         let prefersLocal = preferredHostID == InferenceHostOption.localID
         let preferredRemoteID = preferredHostID.flatMap { UUID(uuidString: $0) }
-        var candidates: [InferenceCandidate] = []
-        let hasEligibleRemote = teamHostSnapshots.values.contains { snapshot in
-            snapshot.isOnline
-                && snapshot.supports(model: model)
-                && hostCooldownUntil[snapshot.id, default: .distantPast] <= now
+        let denied = hostDeniedUntil[model, default: [:]].filter { $0.value > Date() }
+        func isEligible(_ id: UUID) -> Bool {
+            hostCooldownUntil[id, default: .distantPast] <= now && denied[id] == nil
         }
+        // An address that leads to this Mac, or to a host listed already, is not another host.
+        var seen = Set([metrics?.instance].compactMap(\.self))
+        let remotes = teamHostSnapshots.values
+            .filter { $0.isOnline && $0.supports(model: model) && isEligible($0.id) }
+            .sorted { $0.id.uuidString < $1.id.uuidString }
+            .filter { $0.metrics?.instance.map { seen.insert($0).inserted } ?? true }
+        var members: [PoolMember] = []
         if HostRoutingPolicy.shouldIncludeLocal(
             includeLocalInPool: includeLocalInHostPool,
             prefersLocal: prefersLocal,
-            hasOnlineRemote: hasEligibleRemote
-        ),
-           hostCooldownUntil[Self.localPoolID, default: .distantPast] <= now,
-           catalog.contains(where: {
-               ($0.name == model || $0.repository == model) && $0.cached && $0.support == "ready"
-           }) {
-            let instance = HostRoutingPolicy.instance(
-                of: model,
-                loaded: loadedModels,
-                catalog: catalog
-            )
-            let score = HostRoutingPolicy.score(
-                metrics: metrics,
-                modelLoaded: instance != nil,
-                reservedRequests: unseenRequests(
-                    on: Self.localPoolID,
-                    since: metricsUpdatedAt
-                ),
-                replicas: instance?.scheduler.replicas ?? 1,
-                capacity: instance?.scheduler.capacity,
-                activeRequests: instance?.scheduler.activeRequests,
-                queuedRequests: instance?.scheduler.queuedRequests
-            )
-            candidates.append(
-                InferenceCandidate(
-                    score: score,
-                    api: api,
-                    profile: nil,
-                    hostID: Self.localPoolID,
-                    hostName: Host.current().localizedName ?? "This Mac"
-                )
-            )
+            hasOnlineRemote: !remotes.isEmpty
+        ), isEligible(Self.localPoolID), catalog.contains(where: {
+            ($0.name == model || $0.repository == model) && $0.cached && $0.support == "ready"
+        }) {
+            members.append(PoolMember(
+                api: api, profile: nil, hostID: Self.localPoolID,
+                hostName: Host.current().localizedName ?? "This Mac", metrics: metrics, catalog: catalog,
+                instance: HostRoutingPolicy.instance(of: model, loaded: loadedModels, catalog: catalog),
+                reportedAt: metricsUpdatedAt
+            ))
         }
-        for snapshot in teamHostSnapshots.values
-        where snapshot.isOnline
-            && snapshot.supports(model: model)
-            && hostCooldownUntil[snapshot.id, default: .distantPast] <= now {
-            guard let remote = teamAPIs[snapshot.id] else { continue }
-            let scheduler = snapshot.scheduler(model: model)
-            candidates.append(
-                InferenceCandidate(
-                    score: HostRoutingPolicy.score(
-                    metrics: snapshot.metrics,
-                    modelLoaded: snapshot.hasLoaded(model: model),
-                    reservedRequests: unseenRequests(
-                        on: snapshot.id,
-                        since: snapshot.updatedAt
-                    ),
-                    roundTripSeconds: snapshot.roundTripSeconds,
-                    replicas: scheduler?.replicas ?? 1,
-                    capacity: scheduler?.capacity,
-                    activeRequests: scheduler?.activeRequests,
-                    queuedRequests: scheduler?.queuedRequests
-                    ),
-                    api: remote,
-                    profile: snapshot.profile,
-                    hostID: snapshot.id,
-                    hostName: snapshot.profile.hostName
+        members += remotes.compactMap { snapshot in
+            teamAPIs[snapshot.id].map { remote in
+                PoolMember(
+                    api: remote, profile: snapshot.profile, hostID: snapshot.id,
+                    hostName: snapshot.profile.hostName, metrics: snapshot.metrics, catalog: snapshot.catalog,
+                    instance: HostRoutingPolicy.instance(of: model, loaded: snapshot.loadedModels, catalog: snapshot.catalog),
+                    roundTripSeconds: snapshot.roundTripSeconds, reportedAt: snapshot.updatedAt
                 )
+            }
+        }
+        let typical = HostRoutingPolicy.typicalServiceSeconds(members.compactMap {
+            HostRoutingPolicy.serviceSeconds($0.metrics, names: HostRoutingPolicy.names(of: model, catalog: $0.catalog))
+        })
+        let conversationHost = conversationID.flatMap { conversationHosts[$0]?.host }
+        let candidates = members.map { member in
+            let names = HostRoutingPolicy.names(of: model, catalog: member.catalog)
+            let reading = HostRoutingPolicy.promptSeconds(member.metrics, names: names, characters: promptCharacters)
+            let score = HostRoutingPolicy.score(
+                metrics: member.metrics,
+                modelLoaded: member.instance != nil,
+                reservedRequests: unseenRequests(on: member.hostID, since: member.reportedAt),
+                roundTripSeconds: member.roundTripSeconds,
+                replicas: member.instance?.scheduler.replicas ?? 1,
+                capacity: member.instance?.scheduler.capacity,
+                activeRequests: member.instance?.scheduler.activeRequests,
+                queuedRequests: member.instance?.scheduler.queuedRequests,
+                names: names,
+                typicalServiceSeconds: typical,
+                // The host that has the conversation does not read it again.
+                promptSeconds: member.hostID == conversationHost ? -HostPoolSettings.affinityMargin : reading
+            )
+            return InferenceCandidate(
+                score: score, api: member.api, profile: member.profile,
+                hostID: member.hostID, hostName: member.hostName
             )
         }
         guard !candidates.isEmpty else {
@@ -1714,6 +1728,13 @@ final class AppState {
         }
     }
 
+    private func remember(_ conversation: UUID, on host: UUID) {
+        conversationHosts[conversation] = (host, .now)
+        if conversationHosts.count > 256, let oldest = conversationHosts.min(by: { $0.value.at < $1.value.at }) {
+            conversationHosts[oldest.key] = nil
+        }
+    }
+
     private func recordCompletedRoute(requestID: String, candidate: InferenceCandidate) {
         completedRequestRoutes[requestID] = InferenceRouteRecord(
             hostID: candidate.hostID == Self.localPoolID
@@ -1728,7 +1749,7 @@ final class AppState {
         }
     }
 
-    private func markRouteFailed(_ candidate: InferenceCandidate, outcome: HostOutcome) {
+    private func markRouteFailed(_ candidate: InferenceCandidate, outcome: HostOutcome, model: String) {
         switch outcome {
         case .hostFailed:
             let failures = (hostFailureCounts[candidate.hostID] ?? 0) + 1
@@ -1741,7 +1762,9 @@ final class AppState {
                 hostCooldownUntil[candidate.hostID] ?? .distantPast,
                 Date().addingTimeInterval(HostPoolSettings.busyCooldown)
             )
-        case .denied, .requestFailed, .suspect:
+        case .denied:
+            hostDeniedUntil[model, default: [:]][candidate.hostID] = Date().addingTimeInterval(HostPoolSettings.deniedFor)
+        case .requestFailed, .suspect:
             break
         }
     }
