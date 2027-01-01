@@ -17,7 +17,12 @@ from urllib.error import HTTPError
 
 from machboost.connections import ConnectionStore
 from machboost.models import resolve_model
-from machboost.pool import ConnectionHostSource, PoolGateway, StaticHostSource
+from machboost.pool import (
+    ConnectionHostSource,
+    PoolGateway,
+    StaticHostSource,
+    names_local_files,
+)
 from machboost.team import TeamAccessError
 from tests.pool_cluster import MODEL, PEER_TOKEN, Cluster, Host, answer, wait_until
 
@@ -92,6 +97,62 @@ class PoolRoutingTests(unittest.TestCase):
         for names in (openai, ollama):
             self.assertIn(MODEL, names)
             self.assertIn("qwen2.5:3b", names)
+
+    def test_instructions_saved_on_the_gateway_go_along_to_a_peer(self):
+        with Cluster(Host("peer")) as cluster:
+            cluster.json(
+                "/api/skills", {"name": "Tone", "instructions": "Be brief.", "enabled": True}
+            )
+            messages = [{"role": "user", "content": "x"}]
+            for path, extra in (
+                ("/api/chat", {"messages": messages}),
+                ("/v1/chat/completions", {"messages": messages}),
+                ("/v1/messages", {"messages": messages, "system": "Speak French.", "max_tokens": 9}),
+                ("/v1/messages", {
+                    "messages": messages, "max_tokens": 9,
+                    "system": [{"type": "text", "text": "Speak French."}],
+                }),
+                ("/v1/responses", {"input": "x", "instructions": "Speak French."}),
+            ):
+                with self.subTest(path=path, extra=extra):
+                    with cluster.request(path, {"model": MODEL, "stream": False, **extra}) as response:
+                        response.read()
+                        self.assertEqual(response.headers["X-MachBoost-Host"], "peer")
+                    system = json.dumps(cluster.peers["peer"].prompts[-1])
+                    self.assertEqual(system.count("Be brief."), 1, system)
+                    self.assertIn("Speak French." if len(extra) > 1 else "x", system)
+            off = {"model": MODEL, "stream": False, "messages": messages, "machboost": {"skills": "off"}}
+            cluster.json("/api/chat", off)
+            self.assertNotIn("Be brief.", json.dumps(cluster.peers["peer"].prompts[-1]))
+
+    def test_requests_wait_for_room_when_a_peer_takes_only_a_few(self):
+        peer = Host("peer", slots=8, tokens=5, token_delay=0.02, key={"max_concurrent": 2, "requests_per_minute": 6000})
+        with Cluster(peer) as cluster:
+            with ThreadPoolExecutor(10) as clients:
+                results = list(clients.map(cluster.chat, map(str, range(10))))
+            status = cluster.json("/api/pool/status")
+
+        self.assertEqual([item.text for item in results], [answer(5)] * 10, [item.error for item in results])
+        self.assertEqual(status["requests"]["failed"], 0)
+        self.assertEqual([host["reserved_requests"] for host in status["hosts"]], [0, 0])
+
+    def test_waiting_for_room_ends_when_it_takes_too_long(self):
+        peer = Host("peer", slots=8, tokens=40, token_delay=0.05, key={"max_concurrent": 1, "requests_per_minute": 6000})
+        with Cluster(peer, environment={"MACHBOOST_POOL_BUSY_WAIT": "0.5"}) as cluster:
+            with ThreadPoolExecutor(3) as clients:
+                results = list(clients.map(cluster.chat, map(str, range(3))))
+
+        self.assertEqual(sorted(item.status for item in results), [200, 429, 429])
+        self.assertLess(sorted(item.seconds for item in results)[1], 1.5)
+
+    def test_one_server_saved_twice_gets_one_share(self):
+        peers = [Host(name, slots=2, tokens=10, token_delay=0.03) for name in ("a", "b")]
+        with Cluster(*peers, also={"a again": "a"}) as cluster:
+            wait_until(lambda: not cluster.host_status("a again")["online"])
+            with ThreadPoolExecutor(8) as clients:
+                list(clients.map(cluster.chat, map(str, range(8))))
+            self.assertEqual([len(peer.executed) for peer in peers], [4, 4])
+            self.assertIn("same server as a", cluster.host_status("a again")["error"])
 
     def test_workspace_requests_stay_on_the_gateway(self):
         with Cluster(Host("peer")) as cluster:
@@ -189,15 +250,45 @@ class PoolSecurityTests(unittest.TestCase):
                 payload = {"model": MODEL, **payload}
                 self.assertFalse(gateway.handle_post(self.handler(), "/api/chat", payload))
                 self.assertEqual(gateway.status()["kept_local"], {"restricted_input": 1})
-                self.assertTrue(
-                    gateway.handle_post(self.handler(kind="admin"), "/api/chat", payload)
-                    or payload.get("workspace_id")
-                )
+                # Its owner may name files, but a peer could not open one that is here.
+                here = "/etc/hosts" in json.dumps(payload)
+                owner = self.handler(kind="admin", scopes=("inference", "models:write"))
+                self.assertEqual(gateway.handle_post(owner, "/api/chat", payload), not here)
+                self.assertEqual(gateway.status()["kept_local"].get("local_file", 0), int(here))
 
         gateway = PoolGateway(StaticHostSource(()))
         gateway._serve = Mock(return_value=True)
         payload = {"model": MODEL, "messages": text, "options": {"temperature": 0}}
         self.assertTrue(gateway.handle_post(self.handler(), "/api/chat", payload))
+
+    def test_a_limited_key_cannot_make_a_peer_fetch_another_model(self):
+        for place in ("options", "machboost"):
+            payload = {
+                "model": MODEL,
+                "messages": [{"role": "user", "content": "x"}],
+                place: {"backend": "dflash", "draft_model": "stranger/model"},
+            }
+            for scopes, pooled in ((("inference",), False), (("inference", "models:write"), True)):
+                with self.subTest(place=place, scopes=scopes):
+                    gateway = PoolGateway(StaticHostSource(()))
+                    gateway._serve = Mock(return_value=True)
+                    handler = self.handler(scopes=scopes)
+                    self.assertEqual(gateway.handle_post(handler, "/api/chat", payload), pooled)
+
+    def test_only_pictures_and_context_are_looked_up_as_files(self):
+        with tempfile.NamedTemporaryFile(suffix=".png") as picture:
+            part = {"type": "image_url", "image_url": {"url": f"file://{picture.name}"}}
+            for payload, here in (
+                ({"images": [picture.name]}, True),
+                ({"messages": [{"role": "user", "content": "x", "images": [picture.name]}]}, True),
+                ({"messages": [{"role": "user", "content": [part]}]}, True),
+                ({"messages": [{"role": "user", "content": picture.name}]}, False),
+                ({"prompt": picture.name}, False),
+                ({"images": ["aGVsbG8="]}, False),
+                ({"images": ["https://example.com/a.png"]}, False),
+            ):
+                with self.subTest(payload=payload):
+                    self.assertEqual(names_local_files(payload), here)
 
     def test_scopes_and_model_limits_apply_before_choosing_a_host(self):
         payload = {"model": MODEL, "messages": [{"role": "user", "content": "x"}]}
