@@ -43,6 +43,8 @@ def serve(config: dict[str, Any]) -> None:
         def generate_chat(self, messages, *, max_tokens, on_text=None, **_: Any):
             with executed.open("a") as log:
                 log.write(json.dumps(messages[-1]["content"]) + "\n")
+            with (home / "prompts.log").open("a") as log:
+                log.write(json.dumps(messages) + "\n")
             if config.get("generation_error"):
                 raise RuntimeError(config["generation_error"])
             time.sleep(config.get("prefill", 0.0))
@@ -76,7 +78,8 @@ def serve(config: dict[str, Any]) -> None:
     if config.get("peers") is not None:
         gateway = pool.PoolGateway(
             pool.StaticHostSource(
-                HostTarget(name, name, url, PEER_TOKEN) for name, url in config["peers"].items()
+                HostTarget(name, name, url, config.get("peer_keys", {}).get(name, PEER_TOKEN))
+                for name, url in config["peers"].items()
             )
         )
     manager = server.RuntimeManager(
@@ -84,6 +87,12 @@ def serve(config: dict[str, Any]) -> None:
     )
     if config.get("loaded", True):
         manager.get_or_load(config["models"][0])
+    team_store = None
+    if config.get("key"):
+        from machboost.team import TeamStore
+
+        team_store = TeamStore(home / "team.sqlite3")
+        (home / "key").write_text(team_store.create_key("gateway", **config["key"]).token)
     server.serve(
         "127.0.0.1",
         config["port"],
@@ -91,6 +100,7 @@ def serve(config: dict[str, Any]) -> None:
         api_token=config["token"],
         require_auth=True,
         pool=gateway,
+        team_store=team_store,
         ready=lambda running: print(running.server_port, flush=True),
     )
 
@@ -119,6 +129,16 @@ class Host:
     def executed(self) -> list[str]:
         path = Path(self.home.name) / "executed.log"
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    @property
+    def prompts(self) -> list[list[dict[str, Any]]]:
+        path = Path(self.home.name) / "prompts.log"
+        return [json.loads(line) for line in path.read_text().splitlines()]
+
+    @property
+    def key(self) -> Optional[str]:
+        path = Path(self.home.name) / "key"
+        return path.read_text() if path.exists() else None
 
     def start(self) -> Host:
         environment = {
@@ -170,7 +190,8 @@ class Host:
 class Cluster:
     """A gateway process and its peers."""
 
-    def __init__(self, *peers: Host, **gateway: Any) -> None:
+    def __init__(self, *peers: Host, also: Optional[dict[str, str]] = None, **gateway: Any) -> None:
+        """`also` saves a peer once more, under another name and address."""
         self.peers = {host.name: host for host in peers}
         workers = [threading.Thread(target=host.start) for host in peers]
         for worker in workers:
@@ -185,7 +206,14 @@ class Cluster:
         }
         self.gateway = Host(
             "gateway",
-            peers={host.name: host.url for host in peers},
+            peers={
+                **{host.name: host.url for host in peers},
+                **{
+                    name: self.peers[peer].url.replace("127.0.0.1", "localhost")
+                    for name, peer in (also or {}).items()
+                },
+            },
+            peer_keys={host.name: host.key for host in peers if host.key},
             token=ADMIN_TOKEN,
             environment=environment,
             # The gateway joins the pool only when a test gives it the model.
