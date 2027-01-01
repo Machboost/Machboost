@@ -137,7 +137,7 @@ FINAL_STEP = (
     "briefly what is still open."
 )
 UNKEPT_PROMISE = re.compile(
-    r"\b(?:let me|i['’]ll|i will|i need to|i['’]m going to|i am going to)(?! know)\b"
+    r"\b(?:let me|i['’]ll|i will|i need to|i['’]m going to|i am going to)(?! know| need)\b"
     r"[^.?!\n]{0,120}\b(?:now|begin|proceed|do that|assign|check|create|delete|find|look|open|"
     r"read|request|search)\b",
     re.IGNORECASE,
@@ -145,7 +145,8 @@ UNKEPT_PROMISE = re.compile(
 PROMISE_CHARS = 400
 KEEP_PROMISE = (
     "You said what you will do but did not do it, and you stop working when you reply. If it "
-    "needs a tool, call the tool now. Otherwise give your complete answer."
+    "needs a tool, call the tool now. Otherwise write the complete answer for your owner, who "
+    "does not see this note."
 )
 CONTINUE = (
     "Your last reply was empty. Continue from the tool result above: call the next tool, or give "
