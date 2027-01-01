@@ -182,8 +182,9 @@ final class MacControl {
 
     /// Does one thing and describes the window afterwards.
     func perform(_ action: BotMacAction) async -> BotMacOutcome {
-        guard permission.isGranted else {
-            return BotMacOutcome(.error, message: "macOS does not let MachBoost use other apps yet. Ask your owner to open the Mac tab beside this conversation, which shows how to allow it.")
+        // Seeing which apps there are, and opening one, work without asking macOS.
+        guard permission.isGranted || [.apps, .open].contains(action.kind) else {
+            return BotMacOutcome(.error, message: Self.needsPermission)
         }
         guard !stopped.contains(action.botID) else { return BotMacOutcome(.error, message: "Your owner stopped this.") }
         if action.kind == .apps { return await BotMacOutcome(.done, page: BotMacScreen(apps: driver.apps())) }
@@ -193,6 +194,15 @@ final class MacControl {
         while current != nil { try? await Task.sleep(for: timing.watch) }
         guard begin(action.botID), await isReady() else { return BotMacOutcome(.held) }
         session?.activity = Self.sentence(action)
+        if !permission.isGranted {
+            defer { session?.activity = nil }
+            do {
+                try await driver.launch(appID)
+                return BotMacOutcome(.done, message: "It is open now. \(Self.needsPermission)")
+            } catch {
+                return BotMacOutcome(.error, message: (error as? MacProblem)?.message ?? error.localizedDescription)
+            }
+        }
         let progress = Progress()
         let task = Task { try await carryOut(action, in: appID, progress) }
         current = task
@@ -215,6 +225,9 @@ final class MacControl {
             return BotMacOutcome(.error, message: message, page: try? await driver.read(appID))
         }
     }
+
+    private static let needsPermission = "MachBoost may open apps, but macOS does not let it read or use them yet. If that is needed, "
+        + "ask your owner to press Allow beside Mac apps under Tools."
 
     /// How far an action got before it was interrupted.
     private final class Progress {
