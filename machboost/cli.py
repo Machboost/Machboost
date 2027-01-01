@@ -27,6 +27,13 @@ from .agent_context import (
     AgentContext,
     is_context_overflow,
 )
+from .agent_launch import (
+    TERMINAL_AGENTS,
+    TerminalAgent,
+    agent_executable,
+    choose_model,
+    start_agent,
+)
 from .adapters.ollama import OllamaHTTPAdapter, OllamaHTTPError
 from .bot_cli import add_bot_commands, run_bot
 from .image_cli import add_image_command, print_image_models, run_image
@@ -923,6 +930,13 @@ def run_launch(args: argparse.Namespace, *, output_stream=None, error_stream=Non
             output_stream=output_stream,
             error_stream=error_stream,
         )
+    if args.integration in TERMINAL_AGENTS:
+        return _run_terminal_agent(
+            TERMINAL_AGENTS[args.integration],
+            args,
+            output_stream=output_stream,
+            error_stream=error_stream,
+        )
     print(
         f"machboost launch error: unsupported integration {args.integration!r}",
         file=error_stream,
@@ -1126,6 +1140,39 @@ def _run_codex_launch(
     return 0
 
 
+def _run_terminal_agent(
+    agent: TerminalAgent,
+    args: argparse.Namespace,
+    *,
+    output_stream,
+    error_stream,
+) -> int:
+    if args.status:
+        installed = agent_executable(agent) is not None
+        status = {"integration": args.integration, "installed": installed}
+        text = f"{agent.label}: {'installed' if installed else 'not installed'}"
+        print(json.dumps(status, indent=2) if args.json else text, file=output_stream)
+        return 0
+    if args.restore or args.config_only:
+        print(
+            f"{agent.label} keeps its own settings: MachBoost only sets its model for the "
+            f"session it starts. Run `{agent.command}` to use it as before.",
+            file=output_stream,
+        )
+        return 0
+    try:
+        endpoint, token, _ = _launch_gateway(args)
+        client = MachBoostClient(endpoint, api_token=token, timeout=args.timeout)
+        rows = select_model_rows(client.catalog(), args.model or ())
+        model = choose_model(rows, asked=bool(args.model))
+        print(f"Starting {agent.label} with {model.name}.", file=output_stream, flush=True)
+        start_agent(agent, endpoint, token, model, args.extra_args)
+    except (MachBoostAPIError, OSError, RuntimeError, ValueError) as exc:
+        print(f"machboost launch error: {exc}", file=error_stream)
+        return 2
+    return 0
+
+
 def _restart_desktop_integration(manager, args: argparse.Namespace) -> bool:
     if args.no_restart or not manager.status().get("installed"):
         return False
@@ -1144,7 +1191,13 @@ def _launch_gateway(args: argparse.Namespace) -> tuple[str, str, bool]:
         raise ValueError("use either --connection or --endpoint, not both")
     if args.connection:
         store = ConnectionStore()
-        profile = store.get(args.connection)
+        try:
+            profile = store.get(args.connection)
+        except KeyError:
+            raise ValueError(
+                f"no saved connection is named {args.connection!r}; "
+                "see `machboost connections`"
+            ) from None
         token = store.token(profile)
         if not token:
             raise ValueError(f"saved connection {profile.name!r} has no API key")
@@ -1171,7 +1224,13 @@ def _claude_desktop_gateway(args: argparse.Namespace) -> tuple[str, str, bool]:
         raise ValueError("use either --connection or --endpoint, not both")
     if args.connection:
         store = ConnectionStore()
-        profile = store.get(args.connection)
+        try:
+            profile = store.get(args.connection)
+        except KeyError:
+            raise ValueError(
+                f"no saved connection is named {args.connection!r}; "
+                "see `machboost connections`"
+            ) from None
         token = store.token(profile)
         if not token:
             raise ValueError(f"saved connection {profile.name!r} has no API key")
@@ -4019,6 +4078,7 @@ def build_parser() -> argparse.ArgumentParser:
             "codex-app",
             "codex-desktop",
             "codex",
+            *TERMINAL_AGENTS,
         ],
     )
     launch.add_argument("--endpoint", help="MachBoost server root URL. Defaults to this Mac.")
