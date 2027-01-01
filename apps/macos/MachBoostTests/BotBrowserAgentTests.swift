@@ -177,6 +177,22 @@ final class BotBrowserAgentTests: XCTestCase {
         XCTAssertTrue(gone.message.contains("changed"), gone.message)
     }
 
+    func testAButtonThatWasDrawnAgainIsFoundUnlessThereAreTwo() async throws {
+        let page = try await open("/changing")
+        let button = try XCTUnwrap(page.elements.first { $0.value.name == "Cancel" })
+        let again = "(() => { const old = document.querySelector('button'), made = old.cloneNode(true); "
+            + "made.onclick = () => { document.title = 'pressed again'; }; old.replaceWith(made); return made; })()"
+        _ = try await browser.webView.evaluateJavaScript("\(again); 0")
+        let pressed = await click(button)
+        XCTAssertEqual(pressed.status, .done, pressed.message)
+        XCTAssertEqual(browser.webView.title, "pressed again")
+
+        _ = try await browser.webView.evaluateJavaScript("document.title = ''; const one = \(again); one.after(one.cloneNode(true)); 0")
+        let unclear = await click(button)
+        XCTAssertTrue(unclear.message.contains("changed"), unclear.message)
+        XCTAssertNotEqual(browser.webView.title, "pressed again")
+    }
+
     func testFormThatHidesItsOwnPartsIsStillReadCorrectly() async throws {
         let page = try await open("/clobbered")
         let button = try XCTUnwrap(page.elements.values.first { $0.name == "Send" })
