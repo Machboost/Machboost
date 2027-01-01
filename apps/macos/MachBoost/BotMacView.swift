@@ -262,7 +262,14 @@ struct BotMacRequest: BotActionRequest, Equatable {
             guard let id = take("adds") else { return nil }
             action = "use \(app)"
             rows.append(("App ID", id))
-            warning = "If you approve, \(app) is added to the apps this bot may look at. It still asks before it acts there."
+            var actsAlone = false
+            if case let .boolean(value) = values["acts"] {
+                values["acts"] = nil
+                actsAlone = value
+            }
+            warning = actsAlone
+                ? "This bot acts by itself. If you approve, it may press buttons and type in \(app) without asking, except for things like sending, buying, or deleting."
+                : "If you approve, \(app) is added to the apps this bot may look at. It still asks before it acts there."
         case "mac_press":
             guard let control = take("control") else { return nil }
             action = "press something in \(app)"
