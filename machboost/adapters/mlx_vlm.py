@@ -16,6 +16,12 @@ from typing import Any, Callable, Iterable, Optional, Sequence
 
 from ..accelerator import StopStringFilter, truncate_at_stop_strings
 from .mlx import _load_source
+from ..batched_pictures import (
+    PICTURE_BATCH_TYPES,
+    PicturePrompt,
+    picture_key,
+    picture_prompt,
+)
 from ..batched_vision import GEMMA_THINKING, stream_text_rows, vision_batch_backend
 from ..batching import BatchEngine, PromptCacheSettings
 from ..draft_catalog import draft_pair_for
@@ -616,19 +622,27 @@ class MLXVLMAccelerator:
     ) -> tuple[str, VisionRunStats]:
         if self._closed:
             raise RuntimeError("MLX vision accelerator is closed")
-        # Text turns share the decode batch; image turns own the model thread.
-        # The random state is global, so seeded sampling also runs alone.
+        # Turns share the decode batch. The random state is global, so seeded sampling
+        # runs alone, as do turns with pictures that a batch cannot go on from.
         seeded = bool(temperature) and (generation_options or {}).get("seed") is not None
-        shared = (
-            not images
-            and not seeded
-            and getattr(self._executor, "backend", None) is not None
-        )
+        shared = not seeded and getattr(self._executor, "backend", None) is not None
+        picture = None
+        vision_before = self.vision_cache.info()
+        if shared and images:
+            whole = use_vision_cache and {cold_vision_mode, vision_token_mode} <= {"off"}
+            if whole and config_value(self.model.config, "model_type", "") in PICTURE_BATCH_TYPES:
+                picture = self._executor.call(self._picture_prompt, prompt, images)
+                prompt_cache = replace(
+                    prompt_cache, namespace=f"{prompt_cache.namespace}|{picture_key(images)}"
+                )
+            shared = picture is not None
         run = _call_now if shared else self._executor.submit
         result = run(
             self._generate_on_worker,
             prompt,
             shared=shared,
+            picture=picture,
+            vision_before=vision_before,
             prompt_cache=prompt_cache,
             cancel_event=cancel_event,
             images=images,
@@ -679,6 +693,8 @@ class MLXVLMAccelerator:
         stop_strings: Optional[Sequence[str]],
         generation_options: Optional[dict[str, Any]],
         shared: bool = False,
+        picture: Optional[PicturePrompt] = None,
+        vision_before: Any = None,
         prompt_cache: PromptCacheSettings = PromptCacheSettings(),
         cancel_event: Optional[threading.Event] = None,
     ) -> tuple[str, VisionRunStats]:
@@ -716,7 +732,7 @@ class MLXVLMAccelerator:
                     "post-fusion visual tokens cannot be combined with cold vision resizing"
                 )
             effective_vision_cache = use_vision_cache and not post_fusion_enabled
-            cache_before = self.vision_cache.info()
+            cache_before = vision_before or self.vision_cache.info()
             started = time.perf_counter()
             first_text_at: Optional[float] = None
             parts: list[str] = []
@@ -817,6 +833,7 @@ class MLXVLMAccelerator:
                     },
                     prompt_cache=prompt_cache,
                     cancel_event=cancel_event,
+                    picture=picture,
                     **{
                         key: value
                         for key, value in stream_options.items()
@@ -1012,6 +1029,10 @@ class MLXVLMAccelerator:
             tokenizer=self._tokenizer,
             prompt_tokens=len(encode(prompt)),
         )
+
+    def _picture_prompt(self, prompt: str, images: Sequence[str]) -> Optional[PicturePrompt]:
+        prepared = self._prepare_cached_vision(prompt, images)
+        return None if prepared is None else picture_prompt(self.model, prepared[1])
 
     def _guide(self, prompt: str, options: Optional[dict[str, Any]]) -> Any:
         """What keeps an unshared reply within its format. None if it has no format."""
