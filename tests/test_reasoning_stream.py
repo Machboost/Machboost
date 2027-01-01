@@ -40,6 +40,15 @@ class ReasoningStreamTests(unittest.TestCase):
         self.assertEqual(delta.reasoning, "Uses <|end|> here.")
         self.assertEqual(delta.content, "Done.")
 
+    def test_a_closing_marker_without_a_thought_is_not_shown(self):
+        text = "<channel|>It costs $300."
+        for size in range(1, len(text) + 1):
+            with self.subTest(size=size):
+                splitter = ThinkingStreamSplitter()
+                deltas = [splitter.feed(text[at:at + size]) for at in range(0, len(text), size)]
+                deltas.append(splitter.feed("", final=True))
+                self.assertEqual("".join(delta.content for delta in deltas), "It costs $300.")
+
     def test_similar_but_non_protocol_text_survives(self):
         splitter = ThinkingStreamSplitter()
         text = "Compare x < y and <turn> elements."
