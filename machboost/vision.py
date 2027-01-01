@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import binascii
 import hashlib
+import os
 import re
 import threading
 from collections import OrderedDict
@@ -104,7 +105,7 @@ class ContentAddressedVisionCache:
             if data_url is not None:
                 return digest_key(data_url[1])
             path = Path(image_source).expanduser()
-            if path.is_file():
+            if os.path.isfile(path):
                 return self._file_key(path)
             return f"ref:{image_source}"
         if hasattr(image_source, "tobytes"):
@@ -168,7 +169,7 @@ class VisualAssetStore:
         if parsed.scheme in {"http", "https"}:
             return source
         path = Path(source).expanduser()
-        if path.is_file():
+        if os.path.isfile(path):
             return self._local_path(path)
 
         try:
