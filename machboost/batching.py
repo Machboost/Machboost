@@ -263,6 +263,8 @@ class ThinkingBudget:
 
     limit: int
     end_token: int
+    # For models that choose whether to think: the token with which they start.
+    start_token: Optional[int] = None
 
 
 @dataclass(frozen=True)
@@ -1022,7 +1024,11 @@ class MLXBatchBackend:
         def force_end(tokens: Any, logits: Any) -> Any:
             if tokens.shape[0] - prompt_length < budget.limit:
                 return logits
-            still_open = mx.all(tokens[prompt_length:] != budget.end_token)
+            written = tokens[prompt_length:]
+            still_open = mx.all(written != budget.end_token)
+            if budget.start_token is not None:
+                # Without this, the end would land in the middle of a plain answer.
+                still_open = still_open & mx.any(written == budget.start_token)
             forced = mx.where(
                 mx.arange(logits.shape[-1]) == budget.end_token, 0.0, -mx.inf
             ).astype(logits.dtype)
