@@ -31,6 +31,9 @@ class Braces:
     """Allows { and then }, and nothing after."""
 
     def __init__(self) -> None:
+        self.restart()
+
+    def restart(self) -> None:
         self.next = [4, 5]
 
     def allowed(self):
@@ -74,6 +77,18 @@ class ReplyGuideTests(unittest.TestCase):
             steps([6, 7, 8, 6, 4], waits=True, markers=["to=user<|message|>"]),
             [None, None, None, None, [4], [5]],
         )
+
+
+    def test_a_reply_goes_on_after_what_was_already_written(self) -> None:
+        guide = ReplyGuide(
+            Braces(), mask=lambda _logits, words: words[0], decode=TEXTS.__getitem__, openers=[1]
+        )
+        for _ in range(2):
+            guide.restart([1, 2, 3, 4])
+            self.assertEqual(guide(Tokens([99, 1, 2, 3, 4]), "logits"), 1 << 5)
+        guide.restart([1, 2])
+        self.assertEqual(guide(Tokens([99, 1, 2]), "logits"), "logits")
+        self.assertEqual(guide(Tokens([99, 1, 2, 3]), "logits"), 1 << 4)
 
 
 class FormatTests(unittest.TestCase):
@@ -135,9 +150,17 @@ class LLGuidanceTests(unittest.TestCase):
 
     def test_each_step_allows_what_the_schema_allows(self) -> None:
         schema = {"type": "object", "properties": {"mood": {"enum": ["good", "bad"]}}, "required": ["mood"]}
-        self.assertEqual(self.rules(schema, ""), {"{"})
+        self.assertIn("{", self.rules(schema, ""))
+        self.assertNotIn("[", self.rules(schema, ""))
         self.assertEqual(self.rules(schema, '{"mood": "'), {"g", "b"})
-        self.assertEqual(self.rules(schema, '{"mood": "bad"'), {"}"})
+        after = self.rules(schema, '{"mood": "bad"')
+        self.assertIn("}", after)
+        self.assertNotIn(",", after)
+
+    def test_a_model_chooses_its_own_layout(self) -> None:
+        schema = {"type": "object", "properties": {"a": {"type": "integer"}}}
+        for text in ('{"a":1', '{ "a": 1', '{\n  "a": 1\n'):
+            self.assertIn("}", self.rules(schema, text))
 
     def test_a_finished_object_can_only_end(self) -> None:
         for schema in ("json", {"type": "object", "properties": {"a": {"type": "integer"}}}):
