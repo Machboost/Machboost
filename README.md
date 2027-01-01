@@ -1500,15 +1500,21 @@ embeddings, images, tools, streaming, cancellation, and keep-alive behavior.
 | Ollama options | `num_ctx`, `num_predict`, `num_keep`, truncation policy, seed, temperature, top-k/top-p/min-p, repetition/presence/frequency penalties, stop strings, format/schema |
 | Not equivalent | GGUF Modelfile builds, Ollama registry push, Ollama's internal model format, and every undocumented client assumption |
 
-`/api/push` returns `501` rather than pretending to publish weights. Structured
-output is validated after generation. Without `num_predict` or `max_tokens`,
-output continues until the model stops or its context window is full. Context limits are enforced with the
-loaded tokenizer, preserving system content and the latest user turn while
-dropping older turns when truncation is enabled.
+`/api/push` returns `501` rather than pretending to publish weights. Without
+`num_predict` or `max_tokens`, output continues until the model stops or its
+context window is full. Context limits are enforced with the loaded tokenizer,
+preserving system content and the latest user turn while dropping older turns
+when truncation is enabled.
 
-The native CLI uses that same validator. `json` requires any valid JSON value;
-an inline schema or `@schema.json` additionally enforces the schema after
-generation:
+With a `format` or `response_format`, MLX models can only write tokens that fit
+the schema, so an answer always parses. Thinking is not restricted. Objects have
+no properties beyond those the schema names, unless it sets
+`additionalProperties`. `json` means any JSON object. An answer that reaches
+its token limit is returned as far as it got, with `done_reason` `length`. Other
+backends, turns with tools, and schemas that the grammar engine does not support
+are checked after generation instead, and return an error if they do not match.
+
+The native CLI takes `json`, an inline schema, or `@schema.json`:
 
 ```sh
 machboost complete qwen2.5:7b "Return a deployment status." --format json
