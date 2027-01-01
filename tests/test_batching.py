@@ -1,11 +1,13 @@
+from concurrent.futures import ThreadPoolExecutor
 import importlib.util
 import threading
 import time
 from types import SimpleNamespace
 import unittest
-from types import SimpleNamespace
+from unittest import mock
 
 from machboost.batching import (
+    MAX_RESUMES,
     BatchCancelled,
     BatchEngine,
     BatchRequest,
@@ -78,6 +80,9 @@ class CountingBackend:
         self.trims = 0
         self.room = room
         self.fail_next = False
+        # Steps after which the GPU gives up, as it does when memory runs out.
+        self.gpu_failures = set()
+        self.steps = 0
         self.gate = threading.Event()
         self.gate.set()
 
@@ -85,11 +90,17 @@ class CountingBackend:
         if request.prompt[0] < 0:
             raise ValueError("bad prompt")
         uid, self.next_uid = self.next_uid, self.next_uid + 1
-        self.active[uid] = [request, 0]
+        self.active[uid] = [request, len(request.written)]
         return uid
+
+    def recoverable(self, error):
+        return "out of memory" in str(error)
 
     def step(self):
         self.gate.wait(5)
+        self.steps += 1
+        if self.steps in self.gpu_failures:
+            raise RuntimeError("out of memory")
         if self.fail_next:
             self.fail_next = False
             raise RuntimeError("metal error")
@@ -202,6 +213,34 @@ class BatchEngineTests(unittest.TestCase):
             list(engine.stream(BatchRequest((0,), 5)))
         self.assertEqual(backend.resets, 1)
         self.assertEqual(len(list(engine.stream(BatchRequest((0,), 5)))), 5)
+
+    def test_replies_go_on_where_they_stopped_when_the_gpu_gives_up(self):
+        engine, backend = self.engine()
+        backend.gpu_failures = {3, 5}
+        backend.gate.clear()
+        with mock.patch("machboost.batching.RESUME_PAUSE_SECONDS", 0):
+            threads, results = self.run_all(engine, (100, 200, 300, 400))
+            time.sleep(0.05)
+            backend.gate.set()
+            for thread in threads:
+                thread.join(5)
+            for start in (100, 200, 300, 400):
+                self.assertEqual(results[start], [start + n for n in range(1, 6)])
+            self.assertEqual(backend.resets, 2)
+            # Half as many at a time, until there is nothing left to do.
+            self.assertEqual(max(backend.widths[2:]), 2)
+            deadline = time.monotonic() + 5
+            while not backend.idles and time.monotonic() < deadline:
+                time.sleep(0.005)
+        self.assertEqual(engine._limit, 4)
+
+    def test_a_reply_is_not_resumed_forever(self):
+        engine, backend = self.engine()
+        backend.gpu_failures = set(range(100))
+        with mock.patch("machboost.batching.RESUME_PAUSE_SECONDS", 0):
+            with self.assertRaisesRegex(RuntimeError, "out of memory"):
+                list(engine.stream(BatchRequest((0,), 5)))
+        self.assertEqual(backend.resets, MAX_RESUMES + 1)
 
     def test_an_engine_that_cannot_recover_tells_everyone(self):
         engine, backend = self.engine()
@@ -576,7 +615,7 @@ class BatchedAcceleratorTests(unittest.TestCase):
 
 @unittest.skipUnless(importlib.util.find_spec("mlx_lm"), "MLX is not installed")
 class SharedBatchOptionsTests(unittest.TestCase):
-    def test_penalties_reach_requests_that_follow_plain_ones(self):
+    def engine(self):
         import mlx.core as mx
         from mlx_lm.models.cache import KVCache
 
@@ -597,12 +636,39 @@ class SharedBatchOptionsTests(unittest.TestCase):
         service = SimpleNamespace(model=AlwaysFive(), tokenizer=tokenizer)
         self.assertTrue(engine.enable(MLXBatchBackend, service), engine.disabled_reason)
 
-        def tokens(**options):
-            request = BatchRequest((1, 2), 4, generation_options=options)
+        def tokens(count=4, **options):
+            request = BatchRequest((1, 2), count, generation_options=options)
             return [item.token for item in engine.stream(request)]
 
+        return engine, tokens
+
+    def test_penalties_reach_requests_that_follow_plain_ones(self):
+        _, tokens = self.engine()
         self.assertEqual(tokens(), [5, 5, 5, 5])
         self.assertEqual(len(set(tokens(presence_penalty=9.0))), 4)
+
+    def test_penalties_and_plain_requests_share_a_batch(self):
+        _, tokens = self.engine()
+        with ThreadPoolExecutor(6) as pool:
+            penalties = [9.0, None, None, 9.0, None, None]
+            results = list(pool.map(lambda value: tokens(8, presence_penalty=value), penalties))
+        for penalty, result in zip(penalties, results):
+            self.assertEqual(len(set(result)), 8 if penalty else 1)
+
+    def test_a_penalty_still_knows_what_was_written_before_a_gpu_failure(self):
+        engine, tokens = self.engine()
+        step, calls = engine.backend.step, []
+
+        def failing():
+            calls.append(None)
+            if len(calls) == 4:
+                raise RuntimeError("[METAL] Command buffer execution failed: Insufficient Memory")
+            return step()
+
+        expected = tokens(8, presence_penalty=9.0)
+        engine.backend.step = failing
+        self.assertEqual(tokens(8, presence_penalty=9.0), expected)
+        self.assertGreater(len(calls), 8)
 
 
 class ReplicaCapacityTests(unittest.TestCase):
