@@ -27,6 +27,7 @@ from machboost.drafting import (
     SoloDrafting,
     measure_round_seconds,
 )
+from machboost.guided import guide_for
 from machboost.lanes import PaddingBudget, PromptState, RowSlots, laned_generator
 from machboost.prompt_end import single_pass_end
 from machboost.row_slots import MLXRowSlots
@@ -275,6 +276,8 @@ class BatchRequest:
     generation_options: dict[str, Any] = field(default_factory=dict)
     prompt_cache: PromptCacheSettings = PromptCacheSettings()
     thinking_budget: Optional[ThinkingBudget] = None
+    # Keeps this reply within a format. It follows the reply, so it serves only one.
+    guide: Optional[Callable[[Any, Any], Any]] = None
 
 
 @dataclass(frozen=True)
@@ -849,6 +852,8 @@ class MLXBatchBackend:
         if self._drafting is None or len(self._requests) != 1 or not self._reported:
             return None
         ((uid, (request, _)),) = self._requests.items()
+        if request.guide is not None:
+            return None  # It cannot take back what it read of a wrong guess.
         try:
             with self._mx.stream(self._stream):
                 result = self._drafting.step(self._batch._generation_batch.only(), request)
@@ -987,6 +992,8 @@ class MLXBatchBackend:
         )
         if request.thinking_budget is not None:
             processors = [*processors, self._budget_processor(request, prompt_length)]
+        if request.guide is not None:
+            processors = [*processors, request.guide]
         return sampler, processors
 
     def _sampler_options(self, options: dict[str, Any]) -> dict[str, Any]:
@@ -1201,12 +1208,15 @@ class _BatchedService:
         if not prompt_tokens or max_tokens <= 0:
             return ()
         stops = tuple(sorted({int(token) for token in stop_tokens or ()}))
+        with self._owner.tokenizer_lock:
+            guide = guide_for(self.tokenizer, generation_options, prompt_tokens, stops)
         request = BatchRequest(
             prompt=tuple(int(token) for token in prompt_tokens),
             max_tokens=max_tokens,
             stop_tokens=stops,
             generation_options=dict(generation_options or {}),
             prompt_cache=self._prompt_cache,
+            guide=guide,
         )
         detokenizer = None if on_text is None else new_detokenizer(self.tokenizer)
         generated: list[int] = []
