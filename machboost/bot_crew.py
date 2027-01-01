@@ -20,6 +20,7 @@ import time
 from typing import Any, Callable, Optional, Protocol, Sequence
 import uuid
 
+from .bot_online import ONLINE_PREFIX
 from .bot_pages import PageStore, SHOW_DASHBOARD, SHOW_PAGE, objects
 from .bots import (
     ASK_TEAMMATE,
@@ -725,7 +726,9 @@ class CrewTools:
     def _model(self, value: Any) -> Optional[str]:
         if not isinstance(value, str) or not value.strip():
             return None
-        installed = list(dict.fromkeys([*self.models(), *(bot.model for bot in self.store.list())]))
+        # Only the owner moves a bot to an online model, because its data then leaves this Mac.
+        names = dict.fromkeys([*self.models(), *(bot.model for bot in self.store.list())])
+        installed = [name for name in names if not name.startswith(ONLINE_PREFIX)]
         wanted = value.strip().casefold()
         exact = [name for name in installed if name.casefold() == wanted]
         close = exact or [name for name in installed if wanted in name.casefold()]
