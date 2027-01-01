@@ -264,9 +264,14 @@ the models of every online host, and `/api/cancel` reaches the host running the
 request. `GET /api/pool/status` is limited to administrators.
 
 A request goes to the host expected to finish it first, considering whether the
-model is resident, measured tokens per second, free batch slots, and queue
-length. Later turns of a conversation return to the host that holds their prompt
-cache unless waiting there costs more than evaluating the prompt again.
+model is resident, how fast that host reads prompts and writes with that model,
+free batch slots, and queue length. Speeds are measured from completed requests.
+Later turns of a conversation return to the host that holds their prompt cache
+unless waiting there costs more than evaluating the prompt again.
+
+When every host is at its limit, a request waits for the first one with room, for
+up to two minutes, instead of failing. A Mac saved under two addresses counts
+once: `machboost pool status` shows the second as the same server as the first.
 
 ### What Happens When A Host Fails
 
@@ -286,11 +291,16 @@ completed request clears the count.
 
 - Requests that depend on the gateway's own data stay on it: repository
   workspaces, team memory, external providers, `machboost create` aliases, and
-  enabled reusable instructions. `machboost pool status` counts them.
+  files on that Mac. So do employee requests that carry images or name files.
+  `machboost pool status` counts them. Enabled reusable instructions travel with
+  a request, so peers receive their text.
+- An employee key without `models:write` cannot make a peer load another model,
+  for example with `draft_model`. Such requests stay on the gateway.
 - A peer sees one key for all gateway traffic. Give the gateway a key with a high
-  `max_concurrent`, because the default of 2 throttles the pool. Employee limits
-  still apply at the gateway, where the administrator key allows 64 concurrent
-  requests.
+  `max_concurrent`, because requests above the default of 2 wait for a turn.
+  Employee limits still apply at the gateway, where the administrator key allows
+  64 concurrent requests.
+- Bots always run on the Mac they live on, and never use the pool.
 - Traces for forwarded requests record timing and the host, not token counts.
 - The gateway is a single point of failure. Pooling spreads whole requests; it
   does not split one model across Macs.
