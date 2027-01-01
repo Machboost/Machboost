@@ -61,13 +61,16 @@ struct BotAccessMenu<More: View>: View {
     @State private var isOpen = false
 
     var body: some View {
-        // Without room for words, the symbols still show what is on.
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 6) { items(showsText: true) }
-            HStack(spacing: 2) { items(showsText: false) }
-            AppFlowLayout(spacing: 2, rowSpacing: 4) { items(showsText: false) }
+        Button { isOpen.toggle() } label: {
+            ComposerPill(text: "Tools", symbol: "switch.2")
         }
-        .layoutPriority(1)
+        .buttonStyle(.plain)
+        .fixedSize()
+        .popover(isPresented: $isOpen, arrowEdge: .top) { panel }
+        .accessibilityLabel("What this bot can use")
+        .accessibilityValue(summary)
+        .accessibilityIdentifier("bot-access")
+        .help(summary)
 #if DEBUG
         .onAppear { isOpen = ProcessInfo.processInfo.environment["MACHBOOST_UI_TEST_TOOLS"] == "1" }
 #endif
@@ -81,24 +84,8 @@ struct BotAccessMenu<More: View>: View {
         }
     }
 
-    @ViewBuilder
-    private func items(showsText: Bool) -> some View {
-        opener { ComposerPill(symbol: "switch.2") }
-            .popover(isPresented: $isOpen, arrowEdge: .top) { panel }
-            .accessibilityLabel("What this bot can use")
-            .accessibilityValue(summary)
-            .accessibilityIdentifier("bot-access")
-            .help("Choose what this bot can use")
-        ForEach(chips, id: \.text) { chip in
-            opener { ComposerPill(text: showsText ? chip.text : "", symbol: chip.symbol) }
-                .accessibilityHidden(true)
-                .help(chip.help)
-        }
-        if isRisky {
-            opener { ComposerPill(symbol: "exclamationmark.shield", isWarning: true) }
-                .accessibilityHidden(true)
-                .help("This access has a risk when combined. See About for what could happen.")
-        }
+    private var needsMacPermission: Bool {
+        mac.map { $0 != .off } == true && !appState.bots.mac.permission.isGranted
     }
 
     private var summary: String {
@@ -106,36 +93,6 @@ struct BotAccessMenu<More: View>: View {
             fileRoot: fileRoot, web: web, tools: tools, teammates: teammates, browser: browser ?? .off,
             mac: mac ?? .off, images: images == true, files: files ?? .read, filesAsk: filesAsk
         )
-    }
-
-    private var chips: [(text: String, symbol: String, help: String)] {
-        var chips: [(String, String, String)] = []
-        if let fileRoot {
-            let symbol = switch files ?? .read {
-            case .read: "folder"
-            case .edit: "square.and.pencil"
-            case .run: "terminal"
-            }
-            let help = BotFormat.files(files ?? .read, asks: filesAsk) + " " + fileRoot
-            chips.append((URL(fileURLWithPath: fileRoot).lastPathComponent, symbol, help))
-        }
-        if let browser, browser != .off {
-            chips.append(("Browser", "macwindow", browser == .act ? "Uses its browser by itself" : "Uses its browser, and asks before it acts"))
-        }
-        if let mac, mac != .off {
-            chips.append(("Mac", "cursorarrow.rays", mac == .act ? "Uses its Mac apps by itself" : "Uses Mac apps, and asks before it acts"))
-        }
-        if web != .off { chips.append(("Web", "globe", BotFormat.web(web))) }
-        if images == true { chips.append(("Pictures", "photo", "Can make pictures")) }
-        if tools > 0 { chips.append(("\(tools)", "puzzlepiece.extension", BotFormat.count(tools, "connected tool"))) }
-        if teammates > 0 { chips.append(("\(teammates) ", "person.2", BotFormat.count(teammates, "teammate"))) }
-        return chips
-    }
-
-    private func opener(@ViewBuilder label: () -> some View) -> some View {
-        Button { isOpen.toggle() } label: { label() }
-            .buttonStyle(.plain)
-            .fixedSize()
     }
 
     /// The risk is read over the window, so the panel makes room for it.
@@ -161,9 +118,19 @@ struct BotAccessMenu<More: View>: View {
             }
             if let mac {
                 ToolRow(
-                    title: "Mac apps", detail: "Reads windows, presses buttons, and types in apps you choose.",
+                    title: "Mac apps",
+                    detail: needsMacPermission
+                        ? "Can open apps. To read and use them, MachBoost needs Accessibility in System Settings."
+                        : "Reads windows, presses buttons, and types in apps you choose.",
                     symbol: "cursorarrow.rays", isOn: mac != .off
                 ) {
+                    if needsMacPermission {
+                        Button("Allow…") {
+                            isOpen = false
+                            appState.bots.mac.permission.openSettings()
+                        }
+                        .controlSize(.small)
+                    }
                     ToolChoice(
                         label: "Mac apps", selection: mac,
                         options: [(.off, "Off"), (.ask, "Asks before it acts"), (.act, "Acts by itself")]
@@ -207,9 +174,19 @@ struct BotAccessMenu<More: View>: View {
                 ) { EmptyView() }
             }
         } footer: {
-            HStack { more }
-                .buttonStyle(AppButtonStyle(kind: .secondary))
-                .controlSize(.small)
+            VStack(alignment: .leading, spacing: 10) {
+                if isRisky {
+                    Label(
+                        "It can go online and read private things. A bad page could try to trick it into leaking them. About this bot says how.",
+                        systemImage: "exclamationmark.shield"
+                    )
+                    .foregroundStyle(AppStyle.amber)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                HStack { more }
+                    .buttonStyle(AppButtonStyle(kind: .secondary))
+                    .controlSize(.small)
+            }
         }
     }
 
@@ -266,6 +243,7 @@ struct BotAccessMenu<More: View>: View {
 struct BotModelButton: View {
     @Environment(AppState.self) private var appState
     @State private var isOpen = false
+    @State private var search = ""
     let selection: String
     let select: (String) -> Void
     /// Nil on servers that decide this themselves.
@@ -275,40 +253,50 @@ struct BotModelButton: View {
 
     var body: some View {
         Button { isOpen.toggle() } label: {
-            ComposerPill(text: current?.displayName ?? (selection.isEmpty ? "No model" : selection), detail: thinking.flatMap { $0 == .off ? nil : $0.rawValue.capitalized } ?? "", showsArrow: true)
+            ComposerPill(text: selectedName, detail: thinking.flatMap { $0 == .off ? nil : $0.rawValue.capitalized } ?? "", showsArrow: true)
         }
         .buttonStyle(.plain)
         .frame(maxWidth: 260)
         .fixedSize()
         .accessibilityLabel("Model")
-        .accessibilityValue(current?.displayName ?? selection)
+        .accessibilityValue(selectedName)
         .accessibilityIdentifier("bot-model")
         .popover(isPresented: $isOpen, arrowEdge: .top) { list }
+        .onChange(of: isOpen) { if isOpen { search = "" } }
     }
 
     private var current: CatalogModel? { appState.botModels.first { $0.name == selection } }
+    private var selectedName: String {
+        current?.displayName ?? OnlineModel(selection)?.model ?? (selection.isEmpty ? "No model" : selection)
+    }
+    private var localModels: [CatalogModel] { appState.botModels.filter { $0.matches(search) } }
+    private var onlineModels: [OnlineModel] { appState.onlineModels.filter { $0.matches(search) } }
 
     private var list: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text("On this Mac")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(AppStyle.inkMuted)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-            if appState.botModels.isEmpty {
-                Text("Bots need a downloaded model.")
-                    .font(.system(size: 12))
-                    .foregroundStyle(AppStyle.inkMuted)
-                    .padding(10)
-            }
+            ModelSearchField(text: $search, placeholder: "Search models", accessibilityIdentifier: "bot-model-search")
+                .frame(height: 30)
+                .padding(.bottom, 6)
             ScrollView {
-                VStack(spacing: 2) {
-                    ForEach(appState.botModels) { model in row(model) }
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    heading("On this Mac")
+                    ForEach(localModels) { model in row(model) }
+                    if localModels.isEmpty {
+                        note(search.isEmpty ? "No downloaded model yet." : "Nothing on this Mac matches.")
+                    }
+                    heading("Online")
+                    ForEach(onlineModels) { model in row(model) }
+                    if onlineModels.isEmpty {
+                        note(appState.onlineModels.isEmpty
+                            ? "Add a provider under Server, and its models appear here."
+                            : "No online model matches.")
+                    } else {
+                        note("Everything the bot reads goes to the provider, which may charge for it.")
+                    }
                 }
             }
-            .frame(maxHeight: 320)
-            .fixedSize(horizontal: false, vertical: true)
-            if let thinking, current?.supportsReasoning == true {
+            .frame(height: 340)
+            if let thinking, current?.supportsReasoning == true || OnlineModel(selection) != nil {
                 Divider().padding(.vertical, 4)
                 VStack(alignment: .leading, spacing: 6) {
                     Label("Thinking", systemImage: "lightbulb")
@@ -320,7 +308,7 @@ struct BotModelButton: View {
                         options: BotThinking.allCases.map { .init(value: $0, title: $0.rawValue.capitalized) }
                     )
                     .controlSize(.small)
-                    Text("More thinking is slower and usually more careful.")
+                    Text("Off answers fastest. More thinking is slower and usually more careful.")
                         .font(.system(size: 11))
                         .foregroundStyle(AppStyle.inkMuted)
                 }
@@ -338,28 +326,56 @@ struct BotModelButton: View {
             }
         }
         .padding(8)
-        .frame(width: 290)
+        .frame(width: 340)
         .background(AppStyle.surface)
     }
 
+    private func heading(_ title: String) -> some View {
+        Text(title)
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(AppStyle.inkMuted)
+            .padding(.horizontal, 10)
+            .padding(.top, 8)
+            .padding(.bottom, 4)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private func note(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 11.5))
+            .foregroundStyle(AppStyle.inkMuted)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+    }
+
     private func row(_ model: CatalogModel) -> some View {
+        row(model.name, title: model.displayName, detail: detail(model))
+    }
+
+    private func row(_ model: OnlineModel) -> some View {
+        row(model.id, title: model.model, detail: model.hasSecret ? model.providerName : "\(model.providerName) needs an API key")
+            .disabled(!model.hasSecret)
+    }
+
+    private func row(_ name: String, title: String, detail: String) -> some View {
         Button {
-            select(model.name)
+            select(name)
             isOpen = false
         } label: {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(model.displayName)
+                    Text(title)
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(AppStyle.ink)
                         .lineLimit(1)
-                    Text(detail(model))
+                    Text(detail)
                         .font(.system(size: 11))
                         .foregroundStyle(AppStyle.inkMuted)
                         .lineLimit(1)
                 }
                 Spacer(minLength: 0)
-                if model.name == selection {
+                if name == selection {
                     Image(systemName: "checkmark")
                         .font(.system(size: 11, weight: .bold))
                         .foregroundStyle(AppStyle.accent)
@@ -369,8 +385,8 @@ struct BotModelButton: View {
             .padding(.vertical, 8)
             .contentShape(Rectangle())
         }
-        .buttonStyle(AppRowButtonStyle(selected: model.name == selection))
-        .accessibilityAddTraits(model.name == selection ? .isSelected : [])
+        .buttonStyle(AppRowButtonStyle(selected: name == selection))
+        .accessibilityAddTraits(name == selection ? .isSelected : [])
     }
 
     private func detail(_ model: CatalogModel) -> String {
