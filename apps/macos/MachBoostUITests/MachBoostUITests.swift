@@ -65,6 +65,8 @@ final class MachBoostUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Claude Desktop"].waitForExistence(timeout: 3))
         XCTAssertTrue(app.staticTexts["Codex CLI"].exists)
         XCTAssertTrue(app.staticTexts["Claude Code"].exists)
+        XCTAssertTrue(app.buttons["launch-opencode"].exists)
+        XCTAssertTrue(app.buttons["launch-copilot"].exists)
         XCTAssertTrue(
             app.descendants(matching: .any)["chatgpt-desktop-toggle"].exists
         )
