@@ -439,6 +439,16 @@ class ChangeTests(CrewTestCase):
         self.assertEqual((writer.instructions, writer.enabled), ("Summarise.", True))
         self.assertEqual(writer.schedule.kind, "manual")
 
+    def test_a_bot_cannot_move_another_one_online(self) -> None:
+        local = self.service.configure({"name": "Reader", "instructions": "Read.", "model": "test-model"})
+        self.service.configure({"name": "Writer", "instructions": "Write.", "model": "online:p1:maker/large"})
+        for model in ("online:p1:maker/large", "large"):
+            run = self.ask(tool_reply(CHANGE_BOT, {"name": "Reader", "model": model}), BotReply("No."))
+            self.assertIn("no single installed model matches", self.results(run)[-1])
+            self.assertNotIn("online:", self.results(run)[-1].partition("Installed")[2])
+        self.assertEqual(self.store.get(local.id).model, "test-model")
+        self.assertEqual(self.service.approvals(), [])
+
     def test_changing_a_bot_with_access_needs_approval_but_pausing_does_not(self) -> None:
         self.bot(name="Reader", web="allow")
         self.ask(
