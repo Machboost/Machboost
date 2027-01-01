@@ -21,6 +21,7 @@ from .bot_memory import (
     SQLiteMemoryStore,
     is_loaded,
 )
+from .bot_online import BotModels, OnlineBotModel
 from .bot_pages import (
     SHARE_HEADERS,
     SHARE_PATH,
@@ -56,6 +57,7 @@ def local_bot_service(
     teams: Any = None,
     own_ports: Sequence[int] = (),
     images: Any = None,
+    providers: Any = None,
 ) -> BotService:
     """Build the service for a resident server. Nothing runs until start()."""
     store = SQLiteBotStore(path)
@@ -63,7 +65,7 @@ def local_bot_service(
     model = RuntimeBotModel(runtime, store.settings, models=models, teams=teams)
     service = BotService(
         store,
-        model,
+        BotModels(model, OnlineBotModel(providers)),
         GrantedBotTools(store, connectors, browser=browser),
         IdleInferenceGate(interactive_activity(runtime), store.settings),
         browser=browser,
