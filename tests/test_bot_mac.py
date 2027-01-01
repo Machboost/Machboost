@@ -77,6 +77,7 @@ class FakeDriver:
     def __init__(self, screen=SCREEN) -> None:
         self.screen = screen
         self.is_connected = True
+        self.apps = APP_LIST
         self.actions: list[dict] = []
 
     def connected(self) -> bool:
@@ -87,7 +88,7 @@ class FakeDriver:
 
     def perform(self, _bot_id, action, _cancel_event) -> BrowserResult:
         self.actions.append(action)
-        page = APP_LIST if action["kind"] == "apps" else self.screen
+        page = self.apps if action["kind"] == "apps" else self.screen
         listed = action["kind"] == "menu" and len(action["path"]) == 1
         return BrowserResult("done", "“File” has: New Note, Close." if listed else "", page)
 
@@ -179,9 +180,29 @@ class PolicyTests(unittest.TestCase):
         self.driver.screen = APP_LIST
         self.assertEqual(self.check(OPEN, app="Mail").shown, {"app": "Mail", "adds": "com.apple.mail"})
         self.assertEqual(self.check(OPEN, app="Mail").verdict, "ask")
-        self.assertIn("add it", self.check(OPEN, "act", app="Mail").reason)
+        alone = self.check(OPEN, "act", app="Mail")
+        self.assertEqual((alone.verdict, alone.shown["acts"]), ("ask", True))
         self.assertIn("no bot may use Terminal", self.check(OPEN, app="Terminal").reason)
         self.assertEqual(self.check(OPEN, app="Photoshop").verdict, "deny")
+
+    def test_an_app_is_looked_up_without_listing_the_apps_first(self) -> None:
+        self.driver.apps = MacScreen.from_dict({"apps": [
+            {"id": "com.openai.chat", "name": "ChatGPT"}, {"id": "com.google.Chrome", "name": "Google Chrome"},
+            {"id": "com.microsoft.Word", "name": "Microsoft Word"}, {"id": "com.microsoft.Excel", "name": "Microsoft Excel"},
+            TERMINAL,
+        ]})
+        for mode in ("ask", "act"):
+            for said, found in (("chatgpt", "ChatGPT"), ("ChatGPT app", "ChatGPT"), ("Chrome", "Google Chrome")):
+                with self.subTest(mode=mode, said=said):
+                    checked = self.check(OPEN, mode, app=said)
+                    self.assertEqual((checked.verdict, checked.shown["app"]), ("ask", found))
+        # A Mac that cannot list its apps says why, not that the app is missing.
+        self.driver.perform = lambda *_: BrowserResult("error", "The screen is locked.", None)
+        self.assertEqual(self.check(OPEN, "act", app="ChatGPT").reason, "The screen is locked.")
+        del self.driver.perform
+        # Two apps fit, so the owner is not asked about a guess.
+        self.assertIn("no app called Microsoft", self.check(OPEN, "act", app="Microsoft").reason)
+        self.assertIn("no bot may use Terminal", self.check(OPEN, "act", app="Terminal").reason)
 
     def test_blocked_app_stays_blocked_however_it_got_listed(self) -> None:
         terminal = {"id": "com.apple.Terminal", "name": "Notes"}
