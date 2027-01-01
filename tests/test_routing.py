@@ -19,7 +19,7 @@ from machboost.routing import (
     expected_delay_score,
     probe_host,
 )
-from machboost.server import LoadedModel, ModelConfig, OperationRegistry
+from machboost.server import LoadedModel, ModelConfig, OperationRegistry, _prompt_tokens_read
 
 
 class FakeHostClient:
@@ -379,11 +379,14 @@ class RouterTests(unittest.TestCase):
             self.targets, clock=lambda: self.now, choose=lambda probes: probes[0]
         )
 
-    def host(self, name, *, active=0, queued=0, capacity=1, rate=50.0, loaded=True, **row):
+    def host(
+        self, name, *, active=0, queued=0, capacity=1, rate=50.0, reading=None, loaded=True, **row
+    ):
         scheduler = {"active_requests": active, "queued_requests": queued, "replicas": 1}
         if capacity is not None:
             scheduler["capacity"] = capacity
-        by_model = {"coder": {"requests": 5, "tokens_per_second": rate}} if rate else {}
+        speed = {"requests": 5, "tokens_per_second": rate, "prompt_tokens_per_second": reading}
+        by_model = {"coder": speed} if rate else {}
         self.router.observe(
             name,
             HostSnapshot(
@@ -414,7 +417,7 @@ class RouterTests(unittest.TestCase):
         )
         operations = OperationRegistry()
         operation = operations.begin("one", "chat", "coder")
-        operations.finish(operation, status="completed", generated_tokens=10)
+        operations.finish(operation, status="completed", generated_tokens=40, generation_seconds=1.0)
         payload = {"models": [entry.to_dict(0)], "operations": operations.snapshot()}
         self.host("a")
         self.router.observe(
@@ -546,6 +549,83 @@ class RouterTests(unittest.TestCase):
         for _ in range(5):
             self.router.observe("a", probe_host(LoadingClient()))
         self.assertEqual(self.choose(), "a")
+
+    def speeds(self, **finish):
+        operations = OperationRegistry()
+        operation = operations.begin("one", "chat", "coder")
+        operations.finish(operation, status="completed", **finish)
+        return operations.snapshot()["by_model"]
+
+    def test_speed_is_measured_while_writing_and_reading_only(self):
+        # It waited a minute and loaded a model, and then wrote 100 tokens in two seconds.
+        now = [0.0]
+        operations = OperationRegistry(clock=lambda: now[0])
+        operation = operations.begin("one", "chat", "coder")
+        now[0] = 60.0
+        operations.finish(
+            operation, status="completed", generated_tokens=100, generation_seconds=2.0,
+            prompt_tokens=1_000, prompt_seconds=0.5,
+        )
+        self.assertEqual(
+            operations.snapshot()["by_model"],
+            {"coder": {"requests": 1, "tokens_per_second": 50.0, "prompt_tokens_per_second": 2_000.0}},
+        )
+
+    def test_short_answers_and_prompts_say_nothing_about_speed(self):
+        self.assertEqual(self.speeds(generated_tokens=2, generation_seconds=0.5), {})
+        self.assertEqual(self.speeds(generated_tokens=100, generation_seconds=0.0), {})
+        speed = self.speeds(
+            generated_tokens=100, generation_seconds=1.0, prompt_tokens=9, prompt_seconds=1.0
+        )
+        self.assertIsNone(speed["coder"]["prompt_tokens_per_second"])
+
+    def test_text_from_the_cache_was_not_read(self):
+        self.assertEqual(_prompt_tokens_read({"prompt_tokens": 900, "prompt_eval_tokens": 100}), 100)
+        self.assertEqual(
+            _prompt_tokens_read({"prompt_tokens": 900, "prompt_cache_prefix_tokens": 700}), 200
+        )
+        self.assertEqual(_prompt_tokens_read({}), 0)
+
+    def test_a_slow_spell_is_forgotten(self):
+        operations = OperationRegistry()
+        for index, seconds in enumerate([10.0] * 40 + [1.0] * 20):
+            operation = operations.begin(str(index), "chat", "coder")
+            operations.finish(
+                operation, status="completed", generated_tokens=100, generation_seconds=seconds
+            )
+        self.assertEqual(operations.snapshot()["by_model"]["coder"]["tokens_per_second"], 100.0)
+
+    def test_a_long_prompt_goes_to_the_host_that_reads_faster(self):
+        self.host("a", rate=60, reading=200)
+        self.host("b", rate=40, reading=2_000)
+        self.assertEqual(self.choose(prompt_characters=100), "a")
+        self.assertEqual(self.choose(prompt_characters=40_000), "b")
+
+    def test_a_full_host_gets_the_next_request_as_soon_as_one_ends(self):
+        self.host("a", capacity=8)
+        self.host("b", loaded=False, capacity=8)
+        request = RouteRequest(model="coder")
+        held = [self.router.select(request, exclude=("b",)) for _ in range(3)]
+        self.router.report(held[2], Outcome.BUSY)
+        self.router.release(held[2])
+        self.assertIsNone(self.router.select(request, exclude=("b",)))
+        self.assertTrue(self.router.wait_for_room(request, 0.0, exclude=("b",)))
+        # Another host may be used meanwhile, even one that has to load the model first.
+        self.assertEqual(self.choose(), "b")
+        self.router.release(held[0])
+        self.assertFalse(self.router.wait_for_room(request, 0.0, exclude=("b",)))
+        self.assertEqual(self.router.select(request, exclude=("b",)).target.id, "a")
+
+    def test_waiting_for_room_ends_when_a_request_does(self):
+        self.host("a")
+        request = RouteRequest(model="coder")
+        held = [self.router.select(request, exclude=("b",)) for _ in range(2)]
+        self.router.report(held[1], Outcome.BUSY)
+        self.router.release(held[1])
+        threading.Timer(0.05, self.router.release, (held[0],)).start()
+        started = time.monotonic()
+        self.assertTrue(self.router.wait_for_room(request, 5.0, exclude=("b",)))
+        self.assertLess(time.monotonic() - started, 2.0)
 
     def test_failures_are_attributed_to_the_right_side(self):
         cases = {
