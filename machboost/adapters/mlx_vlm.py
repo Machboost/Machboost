@@ -21,6 +21,7 @@ from ..batching import BatchEngine, PromptCacheSettings
 from ..draft_catalog import draft_pair_for
 from ..drafting import DraftModel
 from ..generation import output_token_limit
+from ..guided import OUTPUT_FORMAT, guide_for
 from ..models import cached_repo_path
 from ..ollama_compat import fit_messages
 from ..reasoning import (
@@ -823,6 +824,9 @@ class MLXVLMAccelerator:
                     },
                 )
             else:
+                guide = self._guide(prompt, generation_options)
+                if guide is not None:
+                    stream_options["logits_processors"] = [guide]
                 rows = self._stream_generate(
                     self.model,
                     self.processor,
@@ -1007,6 +1011,16 @@ class MLXVLMAccelerator:
             model=self.model,
             tokenizer=self._tokenizer,
             prompt_tokens=len(encode(prompt)),
+        )
+
+    def _guide(self, prompt: str, options: Optional[dict[str, Any]]) -> Any:
+        """What keeps an unshared reply within its format. None if it has no format."""
+        if not (options or {}).get(OUTPUT_FORMAT):
+            return None
+        tokenizer = getattr(self.processor, "tokenizer", self.processor)
+        stops = tuple(int(token) for token in tokenizer.stopping_criteria.eos_token_ids)
+        return guide_for(
+            tokenizer, options, tokenizer.encode(prompt, add_special_tokens=False), stops
         )
 
     def _decode_complete_generation(
