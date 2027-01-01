@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections import deque
 import copy
 from concurrent.futures import Future
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import math
 import os
 import queue
@@ -27,7 +27,7 @@ from machboost.drafting import (
     SoloDrafting,
     measure_round_seconds,
 )
-from machboost.guided import guide_for
+from machboost.guided import ReplyGuide, guide_for
 from machboost.lanes import PaddingBudget, PromptState, RowSlots, laned_generator
 from machboost.prompt_end import single_pass_end
 from machboost.row_slots import MLXRowSlots
@@ -50,6 +50,11 @@ ARRIVAL_WINDOW_SECONDS = 0.05
 POOL_KEEP_SECONDS = 30.0
 PREFILL_SLICE_ENV = "MACHBOOST_PREFILL_SLICE_SECONDS"
 DEFAULT_PREFILL_SLICE_SECONDS = 0.25
+# How often a reply is resumed after the GPU gave up on a batch. Other programs can take
+# the memory it needs, and that passes.
+MAX_RESUMES = 4
+GPU_FAILURES = ("[METAL] Command buffer execution failed", "[metal::malloc]")
+RESUME_PAUSE_SECONDS = 0.25
 # Finished conversations kept so that their next turn starts at once: how many, and the
 # share of the GPU's memory they may take.
 PROMPT_CACHE_ENTRIES = 32
@@ -277,7 +282,9 @@ class BatchRequest:
     prompt_cache: PromptCacheSettings = PromptCacheSettings()
     thinking_budget: Optional[ThinkingBudget] = None
     # Keeps this reply within a format. It follows the reply, so it serves only one.
-    guide: Optional[Callable[[Any, Any], Any]] = None
+    guide: Optional[ReplyGuide] = None
+    # What an earlier batch wrote of this reply before it failed.
+    written: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -301,6 +308,9 @@ class BatchBackend(Protocol):
 
     def reset(self) -> None: ...
 
+    def recoverable(self, error: Exception) -> bool:
+        """Whether the same requests may well succeed in a new batch."""
+
     def idle(self) -> None: ...
 
     def trim(self) -> None: ...
@@ -313,6 +323,8 @@ class _Submission:
         self.request = request
         self.events: queue.SimpleQueue[BatchToken | BaseException] = queue.SimpleQueue()
         self.cancelled = threading.Event()
+        self.written: list[int] = []
+        self.resumes = 0
 
 
 class BatchEngine:
@@ -334,6 +346,8 @@ class BatchEngine:
         self._inbox: queue.SimpleQueue[Any] = queue.SimpleQueue()
         self._waiting: deque[_Submission] = deque()
         self._active: dict[int, _Submission] = {}
+        # Replies at once. Less than max_batch for a while after the GPU gave up.
+        self._limit = self.max_batch
         self._closed = False
         # Why the engine can no longer serve anyone, if that ever happens.
         self._broken: Optional[Exception] = None
@@ -435,6 +449,7 @@ class BatchEngine:
         while True:
             if self._worked and not (self._active or self._waiting):
                 self._worked = False
+                self._limit = self.max_batch
                 self._guard(lambda backend: backend.idle())
                 if not self._rest():
                     break
@@ -519,7 +534,7 @@ class BatchEngine:
             self._guard(lambda backend: backend.remove(cancelled))
 
     def _admit(self) -> None:
-        while self._waiting and len(self._active) < self.max_batch:
+        while self._waiting and len(self._active) < self._limit:
             # Always admit one request; otherwise wait for memory to free up.
             if self._active and not self.backend.has_room():
                 return
@@ -541,6 +556,7 @@ class BatchEngine:
             if submission is None:
                 continue
             self._decoded += 1
+            submission.written.append(token.token)
             if token.finish_reason is not None:
                 del self._active[uid]
             submission.events.put(token)
@@ -551,15 +567,37 @@ class BatchEngine:
         except Exception as exc:
             # A failed step leaves the shared batch in an unknown state.
             active, self._active = list(self._active.values()), {}
-            for submission in active:
-                submission.events.put(exc)
             try:
+                resumes = self.backend.recoverable(exc)
                 self.backend.reset()
+                if resumes:
+                    self._resume(active, exc)
+                else:
+                    self._refuse(active, exc)
             except Exception as failure:
                 # Without a batch nothing can be served. Say so to everyone, rather than
                 # leave them waiting for a thread that is gone.
+                self._refuse(active, exc)
                 self._broken = failure
             return None
+
+    @staticmethod
+    def _refuse(submissions: Iterable[_Submission], error: Exception) -> None:
+        for submission in submissions:
+            submission.events.put(error)
+
+    def _resume(self, submissions: Sequence[_Submission], error: Exception) -> None:
+        """Let replies go on where they stopped, in a batch half as large."""
+        lost = [item for item in submissions if item.resumes >= MAX_RESUMES]
+        self._refuse(lost, error)
+        going_on = [item for item in submissions if item.resumes < MAX_RESUMES]
+        for item in going_on:
+            item.resumes += 1
+            item.request = replace(item.request, written=tuple(item.written))
+        self._waiting.extendleft(reversed(going_on))
+        self._limit = max(1, len(submissions) // 2)
+        if going_on:
+            time.sleep(RESUME_PAUSE_SECONDS * max(item.resumes for item in going_on))
 
     def _close_inbox(self, error: BaseException) -> None:
         """Refuse new work, and answer what arrived before the refusal."""
@@ -758,7 +796,9 @@ class MLXBatchBackend:
         if self._drafting is not None:
             with self._mx.stream(self._stream):
                 self._drafting.rejoin()
-        prompt = list(request.prompt)
+        prompt = [*request.prompt, *request.written]
+        if request.guide is not None:
+            request.guide.restart(request.written)
         cache, rest = None, prompt
         store = self._store(request.prompt_cache)
         if store is not None:
@@ -780,7 +820,7 @@ class MLXBatchBackend:
         ):
             segments = [rest[:-tail], rest[-tail:]]
         checkpointed = len(segments) > 1
-        sampler, processors = self._sampler(request, len(prompt))
+        sampler, processors = self._sampler(request, len(request.prompt))
         machine = self._generate.SequenceStateMachine(
             {"normal": [((token,), None) for token in request.stop_tokens]}
             if request.stop_tokens
@@ -789,7 +829,7 @@ class MLXBatchBackend:
         )
         (uid,) = self._batch.insert_segments(
             segments=[segments],
-            max_tokens=[request.max_tokens],
+            max_tokens=[request.max_tokens - len(request.written)],
             caches=[cache],
             all_tokens=[prompt[:cached]],
             samplers=[sampler],
@@ -935,6 +975,15 @@ class MLXBatchBackend:
         self._checkpoints.clear()
         self._finished.clear()
         self._batch = self._new_batch()
+
+    def recoverable(self, error: Exception) -> bool:
+        if not any(text in str(error) for text in GPU_FAILURES):
+            return False
+        # Kept prompts only save time, and the memory may be what was missing.
+        if self._prompt_caches is not None:
+            self._prompt_caches.trim_to(n_sequences=0, n_bytes=0)
+        self._mx.clear_cache()
+        return True
 
     def idle(self) -> None:
         self._file_finished()
